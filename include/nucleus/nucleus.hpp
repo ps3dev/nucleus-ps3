@@ -1,0 +1,20 @@
+#ifndef NUCLEUS_NUCLEUS_HPP
+#define NUCLEUS_NUCLEUS_HPP
+
+// Umbrella header for the nucleus render engine.
+#include <nucleus/result.hpp>
+#include <nucleus/math.hpp>
+#include <nucleus/color.hpp>
+#include <nucleus/system.hpp>
+#include <nucleus/clock.hpp>
+#include <nucleus/input.hpp>
+#include <nucleus/renderer.hpp>
+#include <nucleus/shader.hpp>
+#include <nucleus/builtin_shaders.hpp>
+#include <nucleus/mesh.hpp>
+#include <nucleus/primitives.hpp>
+#include <nucleus/camera.hpp>
+#include <nucleus/debug_text.hpp>
+#include <nucleus/application.hpp>
+
+#endif

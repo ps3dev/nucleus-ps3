@@ -1,0 +1,128 @@
+#include <nucleus/application.hpp>
+
+#include <stdio.h>
+
+#include <nucleus/system.hpp>
+
+namespace nucleus {
+
+int Application::run(const AppConfig &config)
+{
+	config_ = config;
+	if (config_.fixedStep <= 0.0f)
+		config_.fixedStep = 1.0f / 60.0f;
+	if (config_.maxStepsPerFrame == 0)
+		config_.maxStepsPerFrame = 1;
+	showStats_ = config_.showStats;
+
+	Result r = initEngine();
+	if (ok(r)) {
+		r = onInit();
+		if (!ok(r))
+			printf("nucleus: onInit: %s\n", resultString(r));
+	}
+	if (!ok(r)) {
+		shutdownEngine();
+		return 1;
+	}
+
+	clock_.reset();
+	accumulator_ = 0.0f;
+	running_ = true;
+	while (running_ && !System::quitRequested())
+		frame();
+
+	onShutdown();
+	shutdownEngine();
+	return 0;
+}
+
+Result Application::initEngine()
+{
+	Result r = System::init();
+	if (!ok(r)) {
+		printf("nucleus: System::init: %s\n", resultString(r));
+		return r;
+	}
+	r = renderer_.init(config_.renderer);
+	if (!ok(r)) {
+		printf("nucleus: Renderer::init: %s\n", resultString(r));
+		return r;
+	}
+	r = input_.init();
+	if (!ok(r)) {
+		printf("nucleus: Input::init: %s\n", resultString(r));
+		return r;
+	}
+	r = debugText_.init(renderer_);
+	if (!ok(r)) {
+		printf("nucleus: DebugText::init: %s\n", resultString(r));
+		return r;
+	}
+	return Result::Ok;
+}
+
+void Application::shutdownEngine()
+{
+	// Order: GPU users first, then the renderer (waits for RSX idle), then the rest.
+	if (renderer_.initialized())
+		rsxFinish(renderer_.context(), 1);
+	debugText_.release();
+	renderer_.shutdown();
+	input_.shutdown();
+	System::shutdown();
+}
+
+void Application::frame()
+{
+	const f32 dt = clock_.tick();
+	const u64 cpuStart = Clock::now();
+
+	System::pollEvents();
+	input_.update();
+	if (input_.pressed(BtnSelect))
+		showStats_ = !showStats_;
+
+	accumulator_ += dt;
+	u32 steps = 0;
+	while (accumulator_ >= config_.fixedStep && steps < config_.maxStepsPerFrame) {
+		onFixedUpdate(config_.fixedStep);
+		accumulator_ -= config_.fixedStep;
+		++steps;
+	}
+	if (steps == config_.maxStepsPerFrame && accumulator_ >= config_.fixedStep)
+		accumulator_ = 0.0f;	// too far behind: drop the backlog instead of slowing down further
+	stepsLastFrame_ = steps;
+
+	onUpdate(dt);
+
+	renderer_.beginFrame();
+	onRender(accumulator_ / config_.fixedStep);
+	if (showStats_)
+		drawStats();
+	debugText_.flush();
+
+	cpuMs_ = static_cast<f32>(Clock::toSeconds(Clock::now() - cpuStart) * 1000.0);
+	renderer_.endFrame();
+
+	frameMs_ = dt * 1000.0f;
+	statTime_ += dt;
+	++statFrames_;
+	if (statTime_ >= 0.5f) {
+		fps_ = static_cast<f32>(statFrames_) / statTime_;
+		statTime_ = 0.0f;
+		statFrames_ = 0;
+	}
+}
+
+void Application::drawStats()
+{
+	DebugText &t = debugText_;
+	t.setColor(1.0f, 1.0f, 0.2f);
+	const RenderStats &rs = renderer_.lastFrameStats();
+	t.printf(0, 0, "FPS %5.1f  frame %5.2f ms  cpu %5.2f ms  steps %u  draws %u  tris %u",
+			 fps_, frameMs_, cpuMs_, stepsLastFrame_, rs.drawCalls, rs.triangles);
+	t.setColor(1.0f, 1.0f, 1.0f);
+}
+
+} // namespace nucleus

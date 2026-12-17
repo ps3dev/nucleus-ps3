@@ -1,0 +1,29 @@
+#ifndef NUCLEUS_RESULT_HPP
+#define NUCLEUS_RESULT_HPP
+
+namespace nucleus {
+
+// Error reporting without exceptions: every fallible call returns a Result.
+enum class Result {
+	Ok = 0,
+	ErrAlreadyInitialized,
+	ErrNotInitialized,
+	ErrHostAlloc,		// host (main memory) buffer for RSX could not be allocated
+	ErrRsxInit,			// rsxInit failed
+	ErrNoResolution,	// no supported video resolution available
+	ErrVideoConfigure,	// videoConfigure / videoGetState failed
+	ErrRsxAlloc,		// RSX local memory exhausted
+	ErrSysutil,			// sysutil callback registration failed
+	ErrPadInit,			// ioPadInit failed
+	ErrShaderCompile,	// Cg compilation failed (log printed to TTY)
+	ErrInvalidArgument,
+	ErrFileRead,
+};
+
+const char *resultString(Result r);
+
+inline bool ok(Result r) { return r == Result::Ok; }
+
+} // namespace nucleus
+
+#endif
