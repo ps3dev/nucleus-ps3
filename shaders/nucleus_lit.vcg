@@ -1,0 +1,21 @@
+void main(float3 position : POSITION,
+		  float3 normal : NORMAL,
+		  float4 color : COLOR0,
+		  uniform float4x4 modelViewProj,
+		  uniform float4x4 modelView,
+		  uniform float4x4 normalMatrix,
+		  uniform float4 materialDiffuse,
+		  uniform float4 materialSpecular,
+		  out float4 oPosition : POSITION,
+		  out float3 oViewPos : TEXCOORD0,
+		  out float3 oNormal : TEXCOORD1,
+		  out float4 oSpecular : TEXCOORD2,
+		  out float4 oDiffuse : COLOR0)
+{
+	float4 p = float4(position, 1.0f);
+	oPosition = mul(modelViewProj, p);
+	oViewPos = mul(modelView, p).xyz;
+	oNormal = mul((float3x3)normalMatrix, normal);
+	oDiffuse = color * materialDiffuse;
+	oSpecular = materialSpecular;
+}

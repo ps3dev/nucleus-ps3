@@ -41,6 +41,22 @@ f32 maxScale(const Matrix4 &m)
 	return sqrtf(std::max(sx, std::max(sy, sz)));
 }
 
+void setColor(f32 out[4], const Color &c, f32 intensity)
+{
+	out[0] = c.r * intensity;
+	out[1] = c.g * intensity;
+	out[2] = c.b * intensity;
+	out[3] = 1.0f;
+}
+
+void setVector(f32 out[4], const Vector3 &v, f32 w)
+{
+	out[0] = v.getX();
+	out[1] = v.getY();
+	out[2] = v.getZ();
+	out[3] = w;
+}
+
 } // namespace
 
 Matrix4 SceneNode::localMatrix() const
@@ -209,6 +225,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 
 	const Matrix4 view = camera.view();
 	const Frustum frustum(camera.projection() * view);
+	prepareLights(view);
 
 	drawCount_ = 0;
 	for (const SceneNode *n = firstRoot_; n; n = n->nextSibling_)
@@ -221,22 +238,74 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	stats_.drawn = drawCount_;
 }
 
+void Scene::prepareLights(const Matrix4 &view)
+{
+	FrameLights &f = frameLights_;
+	setColor(f.ambient, lighting_.ambient, 1.0f);
+
+	// Shaders want the direction towards the light; a zero direction would make NaNs.
+	const DirectionalLight &d = lighting_.directional;
+	const Vector3 toLight = view.getUpper3x3() * -d.direction;
+	if (d.enabled && lengthSqr(toLight) > 1e-12f) {
+		setVector(f.dirDirection, normalize(toLight), 0.0f);
+		setColor(f.dirColor, d.color, d.intensity);
+	} else {
+		setVector(f.dirDirection, Vector3::zAxis(), 0.0f);
+		setColor(f.dirColor, Colors::Black, 0.0f);
+	}
+
+	for (u32 i = 0; i < kMaxPointLights; ++i) {
+		const PointLight &p = lighting_.points[i];
+		Point3 world = p.position;
+		if (p.node)
+			world = Point3((p.node->worldMatrix() * p.position).getXYZ());
+		const Vector3 viewPos = (view * world).getXYZ();
+		if (p.enabled && p.range > 0.0f) {
+			setVector(f.pointPosition[i], viewPos, 1.0f / (p.range * p.range));
+			setColor(f.pointColor[i], p.color, p.intensity);
+		} else {
+			// Far away with no reach: contributes nothing and avoids a zero distance.
+			setVector(f.pointPosition[i], Vector3(0.0f, 0.0f, 1.0e4f), 1.0f);
+			setColor(f.pointColor[i], Colors::Black, 0.0f);
+		}
+	}
+}
+
+void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
+{
+	const ShaderProgram::StandardParams &p = shader.standardParams();
+	const FrameLights &f = frameLights_;
+	shader.setFragmentConst(ctx, p.ambientColor, f.ambient);
+	shader.setFragmentConst(ctx, p.dirLightDirection, f.dirDirection);
+	shader.setFragmentConst(ctx, p.dirLightColor, f.dirColor);
+	for (u32 i = 0; i < kMaxPointLights; ++i) {
+		shader.setFragmentConst(ctx, p.pointLightPosition[i], f.pointPosition[i]);
+		shader.setFragmentConst(ctx, p.pointLightColor[i], f.pointColor[i]);
+	}
+}
+
 void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 {
 	gcmContextData *ctx = renderer.context();
 	const Matrix4 view = camera.view();
 	const Matrix4 projection = camera.projection();
 
+	const u64 frame = renderer.frameIndex();
 	const ShaderProgram *boundShader = nullptr;
 	const Material *boundMaterial = nullptr;
 
 	for (u32 i = 0; i < drawCount_; ++i) {
 		const SceneNode *node = draws_[i].node;
 		const Material *mat = node->material_;
-		const ShaderProgram *shader = mat->shader;
+		ShaderProgram *shader = mat->shader;
 		const ShaderProgram::StandardParams &p = shader->standardParams();
 
+		// Draws are sorted by shader, so each shader is bound once per frame: patch its
+		// per-frame fragment constants into this frame's ucode copy, then load it.
 		if (shader != boundShader) {
+			shader->setFrame(frame);
+			if (p.usesLighting())
+				uploadLights(ctx, *shader);
 			shader->bind(ctx);
 			boundShader = shader;
 			boundMaterial = nullptr;	// constants are per program: re-send the material

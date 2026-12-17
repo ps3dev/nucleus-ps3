@@ -15,6 +15,7 @@
 #include <nucleus/primitives.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/frustum.hpp>
+#include <nucleus/light.hpp>
 #include <nucleus/material.hpp>
 #include <nucleus/scene.hpp>
 #include <nucleus/debug_text.hpp>

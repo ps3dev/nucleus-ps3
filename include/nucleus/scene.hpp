@@ -2,7 +2,9 @@
 #define NUCLEUS_SCENE_HPP
 
 #include <ppu-types.h>
+#include <rsx/gcm_sys.h>
 
+#include <nucleus/light.hpp>
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
 
@@ -12,6 +14,7 @@ class Camera;
 class Material;
 class Mesh;
 class Renderer;
+class ShaderProgram;
 
 // A transform in the scene hierarchy, optionally drawing a mesh with a material.
 // Nodes live in their Scene's fixed pool: create and destroy them through the Scene.
@@ -73,8 +76,10 @@ struct SceneStats {
 
 // Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
 //
-// render(): update world matrices -> frustum-cull bounding spheres -> sort draws by
-// (shader, material, front-to-back depth) -> draw, binding each shader and material once per run.
+// render(): update world matrices -> move the lights into view space -> frustum-cull bounding
+// spheres -> sort draws by (shader, material, front-to-back depth) -> draw, binding each shader
+// and material once per run. A shader that declares the light constants gets them each frame
+// right before it is bound.
 class Scene {
 public:
 	Scene() = default;
@@ -94,6 +99,10 @@ public:
 	void updateTransforms();
 	void render(Renderer &renderer, const Camera &camera);
 
+	// Lights for every lit shader the scene draws; change them freely between frames.
+	Lighting &lighting() { return lighting_; }
+	const Lighting &lighting() const { return lighting_; }
+
 	const SceneStats &stats() const { return stats_; }
 	u32 capacity() const { return capacity_; }
 
@@ -108,6 +117,17 @@ private:
 	void updateNode(SceneNode *node, const Matrix4 &parentWorld, bool parentChanged);
 	void collect(const SceneNode *node, const class Frustum &frustum, const Matrix4 &view);
 	void drawQueue(Renderer &renderer, const Camera &camera);
+	void prepareLights(const Matrix4 &view);
+	void uploadLights(gcmContextData *context, const ShaderProgram &shader) const;
+
+	// Lighting in view space for the current frame, as the fragment constants take it.
+	struct FrameLights {
+		f32 ambient[4];
+		f32 dirDirection[4];
+		f32 dirColor[4];
+		f32 pointPosition[kMaxPointLights][4];
+		f32 pointColor[kMaxPointLights][4];
+	};
 
 	SceneNode *nodes_ = nullptr;
 	u32 capacity_ = 0;
@@ -117,6 +137,9 @@ private:
 	DrawItem *draws_ = nullptr;
 	u32 maxDraws_ = 0;
 	u32 drawCount_ = 0;
+
+	Lighting lighting_;
+	FrameLights frameLights_ = {};
 
 	SceneStats stats_;
 };

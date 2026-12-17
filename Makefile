@@ -5,6 +5,8 @@
 #   make lib        library only
 #   make samples    samples only (builds the library first)
 #   make clean
+#
+# Built-in shaders: shaders/*.vcg and *.fcg, compiled offline and linked into the library.
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 
@@ -17,6 +19,7 @@ include $(PSL1GHT)/ppu_rules
 TARGET		:=	libnucleus
 BUILD		:=	build
 SOURCES		:=	src
+SHADERS		:=	shaders
 INCLUDES	:=	include
 
 SAMPLES		:=	samples/camera_demo
@@ -32,12 +35,19 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/lib/$(TARGET)
-export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export VPATH	:=	$(foreach dir,$(SOURCES) $(SHADERS),$(CURDIR)/$(dir))
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 export BUILDDIR	:=	$(CURDIR)/$(BUILD)
 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-export OFILES	:=	$(CPPFILES:.cpp=.o)
+VCGFILES	:=	$(foreach dir,$(SHADERS),$(notdir $(wildcard $(dir)/*.vcg)))
+FCGFILES	:=	$(foreach dir,$(SHADERS),$(notdir $(wildcard $(dir)/*.fcg)))
+
+# Built-in shaders are compiled offline (rsx-cgc) and linked in as data: <name>.vpo.o / .fpo.o
+# define the symbols <name>_vpo / <name>_fpo, declared in the generated <name>_vpo.h / _fpo.h.
+export SHADER_OFILES	:=	$(VCGFILES:.vcg=.vpo.o) $(FCGFILES:.fcg=.fpo.o)
+export CPP_OFILES		:=	$(CPPFILES:.cpp=.o)
+export OFILES			:=	$(SHADER_OFILES) $(CPP_OFILES)
 
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(LIBPSL1GHT_INC) \
@@ -70,6 +80,18 @@ else
 DEPENDS	:=	$(OFILES:.o=.d)
 
 $(OUTPUT).a: $(OFILES)
+
+# The sources include the headers bin2o writes next to the shader objects: those must exist
+# first (order-only; the .d files track which source includes which).
+$(CPP_OFILES): | $(SHADER_OFILES)
+
+%.vpo.o: %.vpo
+	@echo $(notdir $<)
+	@$(bin2o)
+
+%.fpo.o: %.fpo
+	@echo $(notdir $<)
+	@$(bin2o)
 
 -include $(DEPENDS)
 

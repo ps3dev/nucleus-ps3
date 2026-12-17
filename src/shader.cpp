@@ -1,5 +1,9 @@
 #include <nucleus/shader.hpp>
 
+#include <rsx/rsx_shader_program.h>
+
+#include <nucleus/clock.hpp>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,15 +63,34 @@ Result compileOne(const char *name, const char *source, const char *profile,
 		args[n++] = defineArgs[i];
 	}
 
+	const u64 start = Clock::now();
 	rsxCgcCompile(name, source, args, static_cast<int>(n), res);
+	const f64 ms = Clock::toSeconds(Clock::now() - start) * 1000.0;
+
+	const bool failed = res->errors != 0 || !res->program;
+	printf("nucleus: %s (%s): %s in %.2f ms\n", name, profile, failed ? "failed" : "compiled", ms);
 	if (res->log && res->log[0])
-		printf("nucleus: %s (%s):\n%s", name, profile, res->log);
-	if (res->errors != 0 || !res->program)
-		return Result::ErrShaderCompile;
-	return Result::Ok;
+		printf("%s", res->log);
+	return failed ? Result::ErrShaderCompile : Result::Ok;
+}
+
+bool isProgram(const void *data, u16 profile)
+{
+	const rsxShaderProgram *p = static_cast<const rsxShaderProgram *>(data);
+	return p && p->magic == RSX_SHADER_MAGIC && p->version == RSX_SHADER_VERSION && p->profile == profile;
 }
 
 } // namespace
+
+bool ShaderProgram::StandardParams::usesLighting() const
+{
+	if (ambientColor || dirLightDirection || dirLightColor)
+		return true;
+	for (u32 i = 0; i < kMaxPointLights; ++i)
+		if (pointLightPosition[i] || pointLightColor[i])
+			return true;
+	return false;
+}
 
 ShaderProgram::~ShaderProgram()
 {
@@ -94,19 +117,40 @@ Result ShaderProgram::compile(const char *name, const char *vertexSource, const 
 
 	vp_ = static_cast<rsxVertexProgram *>(vpResult_.program);
 	fp_ = static_cast<rsxFragmentProgram *>(fpResult_.program);
+	return finishSetup();
+}
 
+Result ShaderProgram::load(const char *name, const void *vertexProgram, const void *fragmentProgram)
+{
+	if (!isProgram(vertexProgram, RSX_SHADER_VERTEX) || !isProgram(fragmentProgram, RSX_SHADER_FRAGMENT)) {
+		printf("nucleus: %s: not a precompiled vertex + fragment program\n", name ? name : "shader");
+		return Result::ErrInvalidArgument;
+	}
+	release();
+	// librsx only reads the containers; its API takes them non-const.
+	vp_ = static_cast<rsxVertexProgram *>(const_cast<void *>(vertexProgram));
+	fp_ = static_cast<rsxFragmentProgram *>(const_cast<void *>(fragmentProgram));
+	return finishSetup();
+}
+
+// Shared by compile() and load(): the fragment ucode copies and the parameter lookups.
+Result ShaderProgram::finishSetup()
+{
 	u32 size = 0;
 	rsxVertexProgramGetUCode(vp_, &vpUcode_, &size);
 
 	void *ucode = nullptr;
 	rsxFragmentProgramGetUCode(fp_, &ucode, &size);
-	fpUcode_ = rsxMemalign(kUcodeAlignment, size);
-	if (!fpUcode_) {
-		release();
-		return Result::ErrRsxAlloc;
+	for (u32 i = 0; i < kFragmentCopies; ++i) {
+		fpUcode_[i] = rsxMemalign(kUcodeAlignment, size);
+		if (!fpUcode_[i]) {
+			release();
+			return Result::ErrRsxAlloc;
+		}
+		memcpy(fpUcode_[i], ucode, size);
+		rsxAddressToOffset(fpUcode_[i], &fpOffset_[i]);
 	}
-	memcpy(fpUcode_, ucode, size);
-	rsxAddressToOffset(fpUcode_, &fpOffset_);
+	fpCopy_ = 0;
 
 	standard_.modelViewProj = vertexConst("modelViewProj");
 	standard_.modelView = vertexConst("modelView");
@@ -114,6 +158,16 @@ Result ShaderProgram::compile(const char *name, const char *vertexSource, const 
 	standard_.normalMatrix = vertexConst("normalMatrix");
 	standard_.materialDiffuse = vertexConst("materialDiffuse");
 	standard_.materialSpecular = vertexConst("materialSpecular");
+	standard_.ambientColor = fragmentConst("ambientColor");
+	standard_.dirLightDirection = fragmentConst("dirLightDirection");
+	standard_.dirLightColor = fragmentConst("dirLightColor");
+	for (u32 i = 0; i < kMaxPointLights; ++i) {
+		char name[32];
+		snprintf(name, sizeof(name), "pointLight%uPosition", i);
+		standard_.pointLightPosition[i] = fragmentConst(name);
+		snprintf(name, sizeof(name), "pointLight%uColor", i);
+		standard_.pointLightColor[i] = fragmentConst(name);
+	}
 
 	static u16 nextId = 1;
 	id_ = nextId++;
@@ -139,10 +193,13 @@ Result ShaderProgram::compileFiles(const char *vertexPath, const char *fragmentP
 
 void ShaderProgram::release()
 {
-	if (fpUcode_) {
-		rsxFree(fpUcode_);
-		fpUcode_ = nullptr;
+	for (u32 i = 0; i < kFragmentCopies; ++i) {
+		if (fpUcode_[i])
+			rsxFree(fpUcode_[i]);
+		fpUcode_[i] = nullptr;
+		fpOffset_[i] = 0;
 	}
+	fpCopy_ = 0;
 	// rsxCgcFreeResult accepts a zeroed result.
 	rsxCgcFreeResult(&vpResult_);
 	rsxCgcFreeResult(&fpResult_);
@@ -151,7 +208,6 @@ void ShaderProgram::release()
 	vp_ = nullptr;
 	fp_ = nullptr;
 	vpUcode_ = nullptr;
-	fpOffset_ = 0;
 	standard_ = StandardParams();
 	id_ = 0;
 }
@@ -161,7 +217,7 @@ void ShaderProgram::bind(gcmContextData *context) const
 	if (!valid())
 		return;
 	rsxLoadVertexProgram(context, vp_, vpUcode_);
-	rsxLoadFragmentProgramLocation(context, fp_, fpOffset_, GCM_LOCATION_RSX);
+	rsxLoadFragmentProgramLocation(context, fp_, fpOffset_[fpCopy_], GCM_LOCATION_RSX);
 }
 
 s32 ShaderProgram::vertexAttrib(const char *name) const
@@ -208,7 +264,7 @@ void ShaderProgram::setVertexConst(gcmContextData *context, const rsxProgramCons
 void ShaderProgram::setFragmentConst(gcmContextData *context, const rsxProgramConst *param, const f32 *value) const
 {
 	if (fp_ && param)
-		rsxSetFragmentProgramParameter(context, fp_, param, value, fpOffset_, GCM_LOCATION_RSX);
+		rsxSetFragmentProgramParameter(context, fp_, param, value, fpOffset_[fpCopy_], GCM_LOCATION_RSX);
 }
 
 } // namespace nucleus

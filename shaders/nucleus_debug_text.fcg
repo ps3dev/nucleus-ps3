@@ -1,0 +1,8 @@
+void main(float2 texcoord : TEXCOORD0,
+		  float4 color : COLOR0,
+		  uniform sampler2D fontTex,
+		  out float4 oColor : COLOR0)
+{
+	float coverage = tex2D(fontTex, texcoord).w > 0.5f ? 1.0f : 0.0f;
+	oColor = float4(color.rgb, color.a * coverage);
+}
