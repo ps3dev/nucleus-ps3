@@ -14,6 +14,7 @@
 #include <nucleus/mesh.hpp>
 #include <nucleus/primitives.hpp>
 #include <nucleus/camera.hpp>
+#include <nucleus/fly_camera.hpp>
 #include <nucleus/frustum.hpp>
 #include <nucleus/light.hpp>
 #include <nucleus/material.hpp>

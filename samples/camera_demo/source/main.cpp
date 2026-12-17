@@ -1,9 +1,11 @@
-// camera_demo — milestone 5: directional and point lights, per-pixel diffuse + specular.
+// camera_demo — milestone 6: gamepad fly camera in a lit scene.
 //   A row of the six primitives, a parent/child "orrery" (sun -> planet -> moon) and a wide
 //   field of cubes, lit by a directional light and four point lights: three coloured lights
 //   circle the row (small unlit spheres show where they are), the fourth sits in the sun.
+//   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //
-//   Left stick: move the orbit target   Right stick: orbit   L1 / R1: zoom
+//   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
+//   L3: boost   R3: reset camera   D-pad left: invert Y
 //   Circle: directional light   Cross: point lights   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
@@ -80,7 +82,9 @@ protected:
 			return r;
 
 		camera_.setPerspective(degToRad(60.0f), renderer().aspectRatio(), 0.1f, 200.0f);
-		updateCamera();
+		// Start above and in front of the row of shapes, looking at it.
+		camera_.lookAt(Point3(6.0f, 6.5f, 13.0f), Point3(0.0f, 0.0f, 0.0f));
+		fly_.setHome(camera_.position(), camera_.orientation());
 		return Result::Ok;
 	}
 
@@ -100,6 +104,8 @@ protected:
 			quit();
 		if (in.pressed(BtnSquare))
 			paused_ = !paused_;
+		if (in.pressed(BtnLeft))
+			fly_.settings().invertY = !fly_.settings().invertY;
 		if (in.pressed(BtnCircle))
 			scene_.lighting().directional.enabled = !scene_.lighting().directional.enabled;
 		if (in.pressed(BtnCross)) {
@@ -121,23 +127,7 @@ protected:
 								   : m == CullMode::Front ? CullMode::None : CullMode::Back);
 		}
 
-		// Orbit camera around a movable target.
-		const Stick l = in.leftStick();
-		const Stick r = in.rightStick();
-		yaw_ -= r.x * degToRad(90.0f) * dt;
-		pitch_ += r.y * degToRad(90.0f) * dt;
-		const f32 limit = degToRad(85.0f);
-		pitch_ = pitch_ > limit ? limit : pitch_ < -limit ? -limit : pitch_;
-		if (in.held(BtnL1)) distance_ += 10.0f * dt;
-		if (in.held(BtnR1)) distance_ -= 10.0f * dt;
-		distance_ = distance_ < 2.0f ? 2.0f : distance_ > 80.0f ? 80.0f : distance_;
-
-		// Move the target in the camera's ground plane.
-		const f32 speed = 12.0f * dt;
-		const f32 s = sinf(yaw_), c = cosf(yaw_);
-		targetX_ += (l.x * c - l.y * s) * speed;
-		targetZ_ += (-l.x * s - l.y * c) * speed;
-		updateCamera();
+		fly_.update(in, dt, camera_);
 
 		if (!paused_)
 			animate(dt);
@@ -151,7 +141,7 @@ protected:
 		const s32 line = t.lineHeight();
 		s32 y = 2 * line;
 		t.setColor(0.6f, 0.9f, 1.0f);
-		y = t.print(0, y, "nucleus camera_demo - milestone 5 (directional + point lights)");
+		y = t.print(0, y, "nucleus camera_demo - milestone 6 (fly camera)");
 		t.setColor(1.0f, 1.0f, 1.0f);
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
@@ -159,12 +149,20 @@ protected:
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f",
 					 scene_.lighting().directional.enabled ? "on" : "off", pointLightsOn_ ? "on" : "off",
 					 shininess_);
-		y = t.printf(0, y, "target (%.1f %.1f)  yaw %.0f  pitch %.0f  dist %.1f  cull %s%s",
-					 targetX_, targetZ_, radToDeg(yaw_), radToDeg(pitch_), distance_,
-					 cullModeName(renderer().cullMode()), paused_ ? "  [paused]" : "");
+		const Point3 &pos = camera_.position();
+		const Vector3 fwd = camera_.forward();
+		const Vector3 up = camera_.up();
+		y = t.printf(0, y, "pos (%.1f %.1f %.1f)  fwd (%.2f %.2f %.2f)  up (%.2f %.2f %.2f)",
+					 static_cast<f32>(pos.getX()), static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()),
+					 static_cast<f32>(fwd.getX()), static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()),
+					 static_cast<f32>(up.getX()), static_cast<f32>(up.getY()), static_cast<f32>(up.getZ()));
+		y = t.printf(0, y, "speed %.1f  cull %s%s%s", static_cast<f32>(length(fly_.linearVelocity())),
+					 cullModeName(renderer().cullMode()), fly_.settings().invertY ? "  [invert Y]" : "",
+					 paused_ ? "  [paused]" : "");
 		t.setColor(0.7f, 0.7f, 0.7f);
-		y = t.print(0, y, "L stick: move  R stick: orbit  L1/R1: zoom  O: directional  X: point lights");
-		t.print(0, y, "UP/DOWN: shininess  TRI: cull  SQ: pause  START: quit");
+		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost  R3: reset");
+		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: invert Y");
+		t.print(0, y, "TRI: cull  SQ: pause  START: quit");
 	}
 
 private:
@@ -282,15 +280,6 @@ private:
 		}
 	}
 
-	void updateCamera()
-	{
-		const Point3 target(targetX_, 0.0f, targetZ_);
-		const Vector3 offset(distance_ * cosf(pitch_) * sinf(yaw_),
-							 distance_ * sinf(pitch_),
-							 distance_ * cosf(pitch_) * cosf(yaw_));
-		camera_.lookAt(target + offset, target);
-	}
-
 	ShaderProgram unlit_;
 	ShaderProgram lit_;
 	Mesh meshes_[MeshCount];
@@ -309,11 +298,7 @@ private:
 	SceneNode *markers_[kOrbitLights] = {};
 
 	Camera camera_;
-	f32 yaw_ = degToRad(25.0f);
-	f32 pitch_ = degToRad(25.0f);
-	f32 distance_ = 16.0f;
-	f32 targetX_ = 0.0f;
-	f32 targetZ_ = 0.0f;
+	FlyCameraController fly_;
 	f32 time_ = 0.0f;
 	f32 shininess_ = 32.0f;
 	bool pointLightsOn_ = true;

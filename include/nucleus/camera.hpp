@@ -16,6 +16,15 @@ public:
 
 	void setPosition(const Point3 &position) { position_ = position; }
 	void setOrientation(const Quat &orientation) { orientation_ = normalize(orientation); }
+	// Turns the camera about its own axes (local space): q is applied after the current
+	// orientation, so pitch / yaw / roll stay relative to where the camera looks.
+	void rotateLocal(const Quat &q) { orientation_ = normalize(orientation_ * q); }
+	void pitch(float radians) { rotateLocal(Quat::rotationX(radians)); }	// + looks up
+	void yaw(float radians) { rotateLocal(Quat::rotationY(radians)); }		// + turns left
+	void roll(float radians) { rotateLocal(Quat::rotationZ(radians)); }		// + tilts left
+	// Moves along the camera's own axes: x right, y up, -z forward.
+	void moveLocal(const Vector3 &offset) { position_ += rotate(orientation_, offset); }
+
 	// Places the camera at eye looking at target.
 	void lookAt(const Point3 &eye, const Point3 &target, const Vector3 &up = Vector3::yAxis());
 
