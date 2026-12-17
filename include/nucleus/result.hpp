@@ -18,6 +18,7 @@ enum class Result {
 	ErrShaderCompile,	// Cg compilation failed (log printed to TTY)
 	ErrInvalidArgument,
 	ErrFileRead,
+	ErrOutOfMemory,		// main memory (malloc) or a fixed pool exhausted
 };
 
 const char *resultString(Result r);

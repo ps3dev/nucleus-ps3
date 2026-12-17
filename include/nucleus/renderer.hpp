@@ -21,7 +21,10 @@ struct RenderStats {
 };
 
 struct RendererConfig {
-	u32 hostBufferSize = 128 * 1024 * 1024;	// main memory mapped for RSX (command buffer + IO)
+	// Main memory mapped for RSX: the command buffer plus room for RSX-visible main-memory data.
+	// All engine resources live in RSX local memory, so this stays small; it comes out of the
+	// ~200 MB the PPU heap and everything else share. Multiple of 1 MiB.
+	u32 hostBufferSize = 16 * 1024 * 1024;
 	u32 commandBufferSize = 0x80000;		// 512 KiB command buffer
 };
 

@@ -35,6 +35,9 @@ Result Renderer::init(const RendererConfig &config)
 	if (context_)
 		return Result::ErrAlreadyInitialized;
 
+	if (config.hostBufferSize < config.commandBufferSize || config.hostBufferSize % kHostAlignment != 0)
+		return Result::ErrInvalidArgument;
+
 	// The host buffer stays mapped to RSX for the life of the process: PSL1GHT has no
 	// rsx teardown that unmaps it, so it is never freed (also not by shutdown()).
 	if (!hostBuffer_) {

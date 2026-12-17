@@ -15,6 +15,17 @@ namespace nucleus {
 // the fragment ucode is copied to RSX local memory.
 class ShaderProgram {
 public:
+	// Constants the scene renderer fills when a program declares them (vertex program,
+	// matched by name; nullptr when absent). Write shaders against these names.
+	struct StandardParams {
+		rsxProgramConst *modelViewProj = nullptr;	// float4x4: projection * view * model
+		rsxProgramConst *modelView = nullptr;		// float4x4: view * model
+		rsxProgramConst *model = nullptr;			// float4x4: model (world)
+		rsxProgramConst *normalMatrix = nullptr;	// float4x4: inverse transpose of modelView, upper 3x3
+		rsxProgramConst *materialDiffuse = nullptr;	// float4
+		rsxProgramConst *materialSpecular = nullptr;	// float4: rgb, shininess in w
+	};
+
 	ShaderProgram() = default;
 	~ShaderProgram();
 
@@ -52,6 +63,10 @@ public:
 	// Patches a fragment program constant in the ucode in RSX memory; executed in command order.
 	void setFragmentConst(gcmContextData *context, const rsxProgramConst *param, const f32 *value) const;
 
+	const StandardParams &standardParams() const { return standard_; }
+	// Unique per successful compile, non-zero; used to sort draws by program.
+	u16 id() const { return id_; }
+
 	rsxVertexProgram *vertexProgram() const { return vp_; }
 	rsxFragmentProgram *fragmentProgram() const { return fp_; }
 
@@ -63,6 +78,8 @@ private:
 	void *vpUcode_ = nullptr;
 	void *fpUcode_ = nullptr;	// RSX local copy
 	u32 fpOffset_ = 0;
+	StandardParams standard_;
+	u16 id_ = 0;
 };
 
 } // namespace nucleus

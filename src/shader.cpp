@@ -107,6 +107,18 @@ Result ShaderProgram::compile(const char *name, const char *vertexSource, const 
 	}
 	memcpy(fpUcode_, ucode, size);
 	rsxAddressToOffset(fpUcode_, &fpOffset_);
+
+	standard_.modelViewProj = vertexConst("modelViewProj");
+	standard_.modelView = vertexConst("modelView");
+	standard_.model = vertexConst("model");
+	standard_.normalMatrix = vertexConst("normalMatrix");
+	standard_.materialDiffuse = vertexConst("materialDiffuse");
+	standard_.materialSpecular = vertexConst("materialSpecular");
+
+	static u16 nextId = 1;
+	id_ = nextId++;
+	if (nextId == 0)
+		nextId = 1;
 	return Result::Ok;
 }
 
@@ -140,6 +152,8 @@ void ShaderProgram::release()
 	fp_ = nullptr;
 	vpUcode_ = nullptr;
 	fpOffset_ = 0;
+	standard_ = StandardParams();
+	id_ = 0;
 }
 
 void ShaderProgram::bind(gcmContextData *context) const

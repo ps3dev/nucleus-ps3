@@ -1,0 +1,126 @@
+#ifndef NUCLEUS_SCENE_HPP
+#define NUCLEUS_SCENE_HPP
+
+#include <ppu-types.h>
+
+#include <nucleus/math.hpp>
+#include <nucleus/result.hpp>
+
+namespace nucleus {
+
+class Camera;
+class Material;
+class Mesh;
+class Renderer;
+
+// A transform in the scene hierarchy, optionally drawing a mesh with a material.
+// Nodes live in their Scene's fixed pool: create and destroy them through the Scene.
+class SceneNode {
+public:
+	void setPosition(const Vector3 &p) { position_ = p; dirty_ = true; }
+	void setRotation(const Quat &q) { rotation_ = normalize(q); dirty_ = true; }
+	void setScale(const Vector3 &s) { scale_ = s; dirty_ = true; }
+	void setScale(f32 s) { setScale(Vector3(s)); }
+
+	const Vector3 &position() const { return position_; }
+	const Quat &rotation() const { return rotation_; }
+	const Vector3 &scale() const { return scale_; }
+
+	// Mesh and material are not owned; they must outlive the node's use. nullptr: draws nothing.
+	void setRenderable(const Mesh *mesh, const Material *material) { mesh_ = mesh; material_ = material; }
+	const Mesh *mesh() const { return mesh_; }
+	const Material *material() const { return material_; }
+
+	// Hidden nodes skip drawing, together with their children.
+	void setVisible(bool visible) { visible_ = visible; }
+	bool visible() const { return visible_; }
+
+	SceneNode *parent() const { return parent_; }
+
+	// World matrix as of the last Scene::updateTransforms (Scene::render calls it).
+	const Matrix4 &worldMatrix() const { return world_; }
+
+private:
+	friend class Scene;
+
+	SceneNode() = default;
+	Matrix4 localMatrix() const;
+
+	Matrix4 world_ = Matrix4::identity();
+	Quat rotation_ = Quat::identity();
+	Vector3 position_ = Vector3(0.0f);
+	Vector3 scale_ = Vector3(1.0f);
+
+	SceneNode *parent_ = nullptr;
+	SceneNode *firstChild_ = nullptr;
+	SceneNode *nextSibling_ = nullptr;	// also the free-list link while unused
+
+	const Mesh *mesh_ = nullptr;
+	const Material *material_ = nullptr;
+
+	bool dirty_ = true;
+	bool visible_ = true;
+	bool used_ = false;
+};
+
+struct SceneStats {
+	u32 nodes = 0;		// nodes in use
+	u32 candidates = 0;	// renderable, visible nodes tested against the frustum
+	u32 culled = 0;		// rejected by the frustum test
+	u32 drawn = 0;		// queued and drawn
+	u32 dropped = 0;	// visible but beyond the render queue capacity
+};
+
+// Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
+//
+// render(): update world matrices -> frustum-cull bounding spheres -> sort draws by
+// (shader, material, front-to-back depth) -> draw, binding each shader and material once per run.
+class Scene {
+public:
+	Scene() = default;
+	~Scene();
+
+	Scene(const Scene &) = delete;
+	Scene &operator=(const Scene &) = delete;
+
+	Result init(u32 maxNodes = 1024, u32 maxDraws = 1024);
+	void release();
+
+	// nullptr when the pool is exhausted. parent nullptr: a root node.
+	SceneNode *createNode(SceneNode *parent = nullptr);
+	// Destroys the node and all its descendants.
+	void destroyNode(SceneNode *node);
+
+	void updateTransforms();
+	void render(Renderer &renderer, const Camera &camera);
+
+	const SceneStats &stats() const { return stats_; }
+	u32 capacity() const { return capacity_; }
+
+private:
+	struct DrawItem {
+		u64 key;
+		const SceneNode *node;
+	};
+
+	void link(SceneNode *node, SceneNode *parent);
+	void unlink(SceneNode *node);
+	void updateNode(SceneNode *node, const Matrix4 &parentWorld, bool parentChanged);
+	void collect(const SceneNode *node, const class Frustum &frustum, const Matrix4 &view);
+	void drawQueue(Renderer &renderer, const Camera &camera);
+
+	SceneNode *nodes_ = nullptr;
+	u32 capacity_ = 0;
+	SceneNode *freeList_ = nullptr;
+	SceneNode *firstRoot_ = nullptr;
+
+	DrawItem *draws_ = nullptr;
+	u32 maxDraws_ = 0;
+	u32 drawCount_ = 0;
+
+	SceneStats stats_;
+};
+
+} // namespace nucleus
+
+#endif
