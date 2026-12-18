@@ -85,6 +85,7 @@ Result DebugText::init(Renderer &renderer)
 	}
 
 	scale_ = renderer.height() >= 720 ? 2 : 1;
+	pixelAspect_ = renderer.width() < renderer.height() ? 2 : 1;	// 960x1080
 	glyphCount_ = 0;
 	flushedCount_ = 0;
 	frame_ = ~0ull;
@@ -148,7 +149,7 @@ void DebugText::emitGlyph(u8 c, f32 px, f32 py)
 
 	const f32 w = static_cast<f32>(renderer_->width());
 	const f32 h = static_cast<f32>(renderer_->height());
-	const f32 gw = static_cast<f32>(kGlyphWidth * scale_);
+	const f32 gw = static_cast<f32>(charWidth());
 	const f32 gh = static_cast<f32>(kGlyphHeight * scale_);
 
 	const f32 x0 = px / w * 2.0f - 1.0f;
@@ -183,7 +184,7 @@ s32 DebugText::print(s32 x, s32 y, const char *text)
 	const s32 left = static_cast<s32>(renderer_->width() * safeArea_);
 	const s32 top = static_cast<s32>(renderer_->height() * safeArea_);
 	const s32 right = static_cast<s32>(renderer_->width()) - left;
-	const s32 advance = charWidth() + static_cast<s32>(scale_);
+	const s32 advance = charWidth() + static_cast<s32>(scaleX());
 
 	s32 cx = x;
 	s32 cy = y;

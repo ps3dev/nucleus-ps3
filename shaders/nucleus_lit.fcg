@@ -1,9 +1,5 @@
 // Lit base pass: ambient plus the directional light, Blinn-Phong in view space.
 // Point lights are added afterwards, one additive pass each (nucleus_lit_point.fcg).
-//
-// rsx-cgc can drop the zero initialisation of an accumulator that a function adds to through
-// an inout parameter, leaving the register's previous contents in the sum. So: no inout
-// accumulators and no zero start; the directional light initialises the sums.
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,

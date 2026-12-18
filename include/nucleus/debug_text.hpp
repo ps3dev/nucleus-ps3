@@ -28,7 +28,9 @@ public:
 	Result init(Renderer &renderer);
 	void release();
 
-	// Integer pixel scale of the font (default: 2 at 720 lines and above, else 1).
+	// Integer pixel scale of the font (default: 2 at 720 lines and above, else 1). In modes with
+	// pixels twice as wide as tall (960x1080, stretched to 16:9) glyphs get half the horizontal
+	// scale, so text keeps its shape on screen.
 	void setScale(u32 scale);
 	u32 scale() const { return scale_; }
 	// Margin kept free on every side, as a fraction of the screen (default 0.05 for TV overscan).
@@ -41,7 +43,7 @@ public:
 	s32 printf(s32 x, s32 y, const char *format, ...) __attribute__((format(printf, 4, 5)));
 
 	s32 lineHeight() const { return static_cast<s32>((kGlyphHeight + 1) * scale_); }
-	s32 charWidth() const { return static_cast<s32>(kGlyphWidth * scale_); }
+	s32 charWidth() const { return static_cast<s32>(kGlyphWidth * scaleX()); }
 
 	// Draws the glyphs queued this frame. Changes blend / depth state; Renderer::beginFrame
 	// restores the defaults next frame.
@@ -71,6 +73,8 @@ private:
 	u64 frame_ = ~0ull;
 
 	u32 scale_ = 1;
+	u32 pixelAspect_ = 1;	// 2 when a pixel is twice as wide as tall
+	u32 scaleX() const { return scale_ > pixelAspect_ ? scale_ / pixelAspect_ : 1; }
 	f32 safeArea_ = 0.05f;
 	u8 color_[4] = { 255, 255, 255, 255 };
 };
