@@ -264,6 +264,7 @@ void DebugText::flush()
 	rsxTextureWrapMode(ctx, static_cast<u8>(texUnit_), GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
 					   GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_UNSIGNED_REMAP_NORMAL, GCM_TEXTURE_ZFUNC_LESS, 0);
 
+	renderer_->invalidateVertexBindings();	// replaces the mesh vertex arrays
 	const u32 base = vertexOffset_[slot_];
 	const u8 stride = sizeof(Vertex);
 	rsxBindVertexArrayAttrib(ctx, static_cast<u8>(posAttrib_), 0, base + offsetof(Vertex, x), stride, 2,

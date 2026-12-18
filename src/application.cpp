@@ -120,8 +120,8 @@ void Application::drawStats()
 	DebugText &t = debugText_;
 	t.setColor(1.0f, 1.0f, 0.2f);
 	const RenderStats &rs = renderer_.lastFrameStats();
-	t.printf(0, 0, "FPS %5.1f  frame %5.2f ms  cpu %5.2f ms  steps %u  draws %u  tris %u",
-			 fps_, frameMs_, cpuMs_, stepsLastFrame_, rs.drawCalls, rs.triangles);
+	t.printf(0, 0, "FPS %5.1f  frame %5.2f ms  cpu %5.2f ms  steps %u  draws %u  binds %u  tris %u",
+			 fps_, frameMs_, cpuMs_, stepsLastFrame_, rs.drawCalls, rs.vertexBinds, rs.triangles);
 	t.setColor(1.0f, 1.0f, 1.0f);
 }
 

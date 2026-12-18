@@ -19,6 +19,7 @@ enum class CullMode : u8 {
 struct RenderStats {
 	u32 drawCalls = 0;
 	u32 triangles = 0;
+	u32 vertexBinds = 0;	// draws that had to bind their vertex arrays (the rest reused them)
 };
 
 struct RendererConfig {
@@ -76,6 +77,14 @@ public:
 
 	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
 	void addDraw(u32 triangles) { ++frameStats_.drawCalls; frameStats_.triangles += triangles; }
+
+	// Vertex arrays bound by the last Mesh::draw, as the RSX offset of the vertex data (the
+	// vertex format is fixed, so the offset identifies the bindings). Mesh::draw skips binding
+	// when it matches. Code that binds vertex arrays itself calls invalidateVertexBindings();
+	// beginFrame() does too.
+	bool vertexBindingsMatch(u32 vertexOffset) const { return boundVertexOffset_ == vertexOffset; }
+	void setVertexBindings(u32 vertexOffset) { boundVertexOffset_ = vertexOffset; ++frameStats_.vertexBinds; }
+	void invalidateVertexBindings() { boundVertexOffset_ = kNoBinding; }
 	const RenderStats &frameStats() const { return frameStats_; }
 	const RenderStats &lastFrameStats() const { return lastStats_; }
 
@@ -131,6 +140,8 @@ private:
 	RenderStats frameStats_;
 	RenderStats lastStats_;
 	u32 labelValue_ = 1;
+	static constexpr u32 kNoBinding = ~0u;
+	u32 boundVertexOffset_ = kNoBinding;
 };
 
 } // namespace nucleus

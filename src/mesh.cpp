@@ -89,15 +89,19 @@ void Mesh::draw(Renderer &renderer) const
 		return;
 
 	gcmContextData *ctx = renderer.context();
-	const u8 stride = sizeof(Vertex);
-	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, vertexOffset_ + offsetof(Vertex, position),
-							 stride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_NORMAL, 0, vertexOffset_ + offsetof(Vertex, normal),
-							 stride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_COLOR0, 0, vertexOffset_ + offsetof(Vertex, color),
-							 stride, 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
-	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, vertexOffset_ + offsetof(Vertex, uv),
-							 stride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+	// Consecutive draws of the same mesh (or of meshes at the same offset) keep the arrays.
+	if (!renderer.vertexBindingsMatch(vertexOffset_)) {
+		const u8 stride = sizeof(Vertex);
+		rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, vertexOffset_ + offsetof(Vertex, position),
+								 stride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+		rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_NORMAL, 0, vertexOffset_ + offsetof(Vertex, normal),
+								 stride, 3, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+		rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_COLOR0, 0, vertexOffset_ + offsetof(Vertex, color),
+								 stride, 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
+		rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, vertexOffset_ + offsetof(Vertex, uv),
+								 stride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+		renderer.setVertexBindings(vertexOffset_);
+	}
 
 	rsxDrawIndexArray(ctx, GCM_TYPE_TRIANGLES, indexOffset_, indexCount_, GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
 	renderer.addDraw(triangleCount());

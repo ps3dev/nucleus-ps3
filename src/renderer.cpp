@@ -394,6 +394,7 @@ void Renderer::beginFrame()
 
 	inFrame_ = true;
 	frameStats_ = RenderStats();
+	invalidateVertexBindings();
 
 	// The GPU waits until the back buffer has left the screen, then claims it.
 	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
