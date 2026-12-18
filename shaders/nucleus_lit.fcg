@@ -1,26 +1,9 @@
-#ifndef POINT_LIGHTS
-#define POINT_LIGHTS 4
-#endif
-
-// Blinn-Phong for one light: l is the unit vector to the light, color already attenuated.
-void addLight(float3 n, float3 v, float3 l, float3 color, float shininess,
-			  inout float3 diffuse, inout float3 specular)
-{
-	float3 h = normalize(l + v);
-	float4 k = lit(dot(n, l), dot(n, h), shininess);
-	diffuse += k.y * color;
-	specular += k.z * color;
-}
-
-void addPointLight(float3 n, float3 v, float3 viewPos, float4 position, float3 color, float shininess,
-				   inout float3 diffuse, inout float3 specular)
-{
-	float3 d = position.xyz - viewPos;
-	float dist2 = dot(d, d);
-	float window = saturate(1.0f - dist2 * position.w);
-	float3 l = d * rsqrt(dist2);
-	addLight(n, v, l, color * (window * window), shininess, diffuse, specular);
-}
+// Lit base pass: ambient plus the directional light, Blinn-Phong in view space.
+// Point lights are added afterwards, one additive pass each (nucleus_lit_point.fcg).
+//
+// rsx-cgc can drop the zero initialisation of an accumulator that a function adds to through
+// an inout parameter, leaving the register's previous contents in the sum. So: no inout
+// accumulators and no zero start; the directional light initialises the sums.
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
@@ -29,43 +12,14 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform float4 ambientColor,
 		  uniform float4 dirLightDirection,
 		  uniform float4 dirLightColor,
-#if POINT_LIGHTS > 0
-		  uniform float4 pointLight0Position,
-		  uniform float4 pointLight0Color,
-#endif
-#if POINT_LIGHTS > 1
-		  uniform float4 pointLight1Position,
-		  uniform float4 pointLight1Color,
-#endif
-#if POINT_LIGHTS > 2
-		  uniform float4 pointLight2Position,
-		  uniform float4 pointLight2Color,
-#endif
-#if POINT_LIGHTS > 3
-		  uniform float4 pointLight3Position,
-		  uniform float4 pointLight3Color,
-#endif
 		  out float4 oColor : COLOR0)
 {
 	float3 n = normalize(normal);
 	float3 v = normalize(-viewPos);
-	float shininess = materialSpecular.w;
+	float3 h = normalize(dirLightDirection.xyz + v);
+	float4 k = lit(dot(n, dirLightDirection.xyz), dot(n, h), materialSpecular.w);
 
-	float3 diffuse = ambientColor.rgb;
-	float3 specular = float3(0.0f, 0.0f, 0.0f);
-	addLight(n, v, dirLightDirection.xyz, dirLightColor.rgb, shininess, diffuse, specular);
-#if POINT_LIGHTS > 0
-	addPointLight(n, v, viewPos, pointLight0Position, pointLight0Color.rgb, shininess, diffuse, specular);
-#endif
-#if POINT_LIGHTS > 1
-	addPointLight(n, v, viewPos, pointLight1Position, pointLight1Color.rgb, shininess, diffuse, specular);
-#endif
-#if POINT_LIGHTS > 2
-	addPointLight(n, v, viewPos, pointLight2Position, pointLight2Color.rgb, shininess, diffuse, specular);
-#endif
-#if POINT_LIGHTS > 3
-	addPointLight(n, v, viewPos, pointLight3Position, pointLight3Color.rgb, shininess, diffuse, specular);
-#endif
-
+	float3 diffuse = ambientColor.rgb + k.y * dirLightColor.rgb;
+	float3 specular = k.z * dirLightColor.rgb;
 	oColor = float4(materialDiffuse.rgb * diffuse + materialSpecular.rgb * specular, materialDiffuse.a);
 }

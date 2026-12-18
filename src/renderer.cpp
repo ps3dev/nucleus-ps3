@@ -365,6 +365,12 @@ void Renderer::setCullMode(CullMode mode)
 		applyCullMode();
 }
 
+void Renderer::setScissor(u32 x, u32 y, u32 w, u32 h)
+{
+	if (context_ && inFrame_)
+		rsxSetScissor(context_, static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(w), static_cast<u16>(h));
+}
+
 void Renderer::applyCullMode()
 {
 	switch (cullMode_) {

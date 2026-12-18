@@ -1,0 +1,26 @@
+// Point light pass: one point light's Blinn-Phong diffuse and specular, blended additively
+// (ONE, ONE) over the lit base pass. Runs with nucleus_lit.vcg, which passes the light in:
+//   lightPosition: view space xyz, w = 1 / range^2
+//   lightColor:    rgb, premultiplied by intensity
+// Falloff (1 - (d / range)^2)^2 reaches exactly zero at range, so the pass adds nothing
+// outside the light's sphere. No uniforms: nothing to patch per light.
+
+void main(float3 viewPos : TEXCOORD0,
+		  float3 normal : TEXCOORD1,
+		  float4 materialSpecular : TEXCOORD2,
+		  float4 lightPosition : TEXCOORD3,
+		  float4 lightColor : TEXCOORD4,
+		  float4 materialDiffuse : COLOR0,
+		  out float4 oColor : COLOR0)
+{
+	float3 n = normalize(normal);
+	float3 v = normalize(-viewPos);
+	float3 d = lightPosition.xyz - viewPos;
+	float3 l = normalize(d);
+	float3 h = normalize(l + v);
+	float4 k = lit(dot(n, l), dot(n, h), materialSpecular.w);
+
+	float window = saturate(1.0f - dot(d, d) * lightPosition.w);
+	float3 c = lightColor.rgb * (window * window);
+	oColor = float4((materialDiffuse.rgb * k.y + materialSpecular.rgb * k.z) * c, 0.0f);
+}

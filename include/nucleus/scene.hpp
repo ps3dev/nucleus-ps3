@@ -72,14 +72,23 @@ struct SceneStats {
 	u32 culled = 0;		// rejected by the frustum test
 	u32 drawn = 0;		// queued and drawn
 	u32 dropped = 0;	// visible but beyond the render queue capacity
+	u32 lightPasses = 0;	// point lights that drew a pass (reached the view and an object)
+	u32 lightDraws = 0;		// draws in those passes
 };
 
 // Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
 //
 // render(): update world matrices -> move the lights into view space -> frustum-cull bounding
-// spheres -> sort draws by (shader, material, front-to-back depth) -> draw, binding each shader
-// and material once per run. A shader that declares the light constants gets them each frame
-// right before it is bound.
+// spheres -> sort draws by (shader, material, front-to-back depth) -> base pass: draw, binding
+// each shader and material once per run; a shader that declares the ambient / directional
+// light constants gets them each frame right before it is bound -> point light passes.
+//
+// Point lights (multi-pass forward): for each enabled point light whose sphere is in view, the
+// objects its sphere reaches are drawn again with their material's lightShader, blended
+// additively (ONE, ONE) with depth test LEQUAL and depth writes off, so only the surfaces the
+// base pass left visible receive light. A scissor rectangle around the light's sphere limits
+// the pass to the pixels it can reach. The light goes in as vertex constants, so no fragment
+// ucode is patched per light.
 class Scene {
 public:
 	Scene() = default;
@@ -110,6 +119,8 @@ private:
 	struct DrawItem {
 		u64 key;
 		const SceneNode *node;
+		f32 centre[3];	// world bounding sphere, for the light passes
+		f32 radius;
 	};
 
 	void link(SceneNode *node, SceneNode *parent);
@@ -117,16 +128,18 @@ private:
 	void updateNode(SceneNode *node, const Matrix4 &parentWorld, bool parentChanged);
 	void collect(const SceneNode *node, const class Frustum &frustum, const Matrix4 &view);
 	void drawQueue(Renderer &renderer, const Camera &camera);
+	void drawLightPasses(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
+	void drawItem(gcmContextData *context, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
+				  const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer) const;
 	void prepareLights(const Matrix4 &view);
 	void uploadLights(gcmContextData *context, const ShaderProgram &shader) const;
 
-	// Lighting in view space for the current frame, as the fragment constants take it.
+	// Ambient and directional light in view space for the current frame, as the base pass
+	// fragment constants take them.
 	struct FrameLights {
 		f32 ambient[4];
 		f32 dirDirection[4];
 		f32 dirColor[4];
-		f32 pointPosition[kMaxPointLights][4];
-		f32 pointColor[kMaxPointLights][4];
 	};
 
 	SceneNode *nodes_ = nullptr;

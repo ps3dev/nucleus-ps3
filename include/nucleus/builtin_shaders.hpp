@@ -21,14 +21,17 @@ enum class Id {
 	// Shows the shape of unlit geometry and verifies normals before lighting.
 	//   uses modelViewProj, normalMatrix, materialDiffuse
 	Normals,
-	// Per-pixel Blinn-Phong in view space: ambient plus diffuse and specular from the
-	// directional light and kMaxPointLights point lights. Colour = vertex colour *
-	// materialDiffuse * light + materialSpecular.rgb * specular light (shininess in w).
-	// For fewer point lights (cheaper, about 18 fragment instructions each), compile
-	// shaders/nucleus_lit.fcg at run time with the define POINT_LIGHTS=0..4.
+	// Lit base pass: per-pixel Blinn-Phong in view space, ambient plus diffuse and specular
+	// from the directional light. Colour = vertex colour * materialDiffuse * light +
+	// materialSpecular.rgb * specular light (shininess in w).
 	//   uses modelViewProj, modelView, normalMatrix, materialDiffuse, materialSpecular,
-	//   ambientColor, dirLightDirection, dirLightColor, pointLight<i>Position, pointLight<i>Color
+	//   ambientColor, dirLightDirection, dirLightColor
 	Lit,
+	// Point light pass for Lit: one point light's diffuse and specular, drawn additively over
+	// the base pass (set it as Material::lightShader). Same vertex program as Lit.
+	//   uses modelViewProj, modelView, normalMatrix, materialDiffuse, materialSpecular,
+	//   lightPosition, lightColor
+	LitPoint,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

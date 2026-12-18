@@ -5,7 +5,6 @@
 #include <rsx/rsx.h>
 #include <rsx/rsxcgc.h>
 
-#include <nucleus/light.hpp>
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
 
@@ -34,17 +33,20 @@ public:
 		rsxProgramConst *normalMatrix = nullptr;	// float4x4: inverse transpose of modelView, upper 3x3
 		rsxProgramConst *materialDiffuse = nullptr;	// float4
 		rsxProgramConst *materialSpecular = nullptr;	// float4: rgb, shininess in w
+		// Vertex program, per point light pass (see Material::lightShader), view space.
+		rsxProgramConst *lightPosition = nullptr;		// float4: xyz, w = 1 / range^2
+		rsxProgramConst *lightColor = nullptr;			// float4: rgb
 
 		// Fragment program, per frame, view space (see Lighting). Colours are premultiplied
 		// by intensity; a disabled light has colour 0.
 		rsxProgramConst *ambientColor = nullptr;		// float4: rgb
 		rsxProgramConst *dirLightDirection = nullptr;	// float4: xyz unit vector towards the light
 		rsxProgramConst *dirLightColor = nullptr;		// float4: rgb
-		rsxProgramConst *pointLightPosition[kMaxPointLights] = {};	// pointLight<i>Position, float4:
-																	// xyz, w = 1 / range^2
-		rsxProgramConst *pointLightColor[kMaxPointLights] = {};		// pointLight<i>Color, float4: rgb
 
-		bool usesLighting() const;
+		// Takes the ambient and directional light (fragment constants, patched once per frame).
+		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor; }
+		// Can draw a point light pass: takes lightPosition and lightColor.
+		bool usesPointLight() const { return lightPosition && lightColor; }
 	};
 
 	ShaderProgram() = default;

@@ -10,8 +10,9 @@ namespace nucleus {
 
 class SceneNode;
 
-// Point lights a scene feeds to its shaders (the built-in lit shader handles up to this many).
-constexpr u32 kMaxPointLights = 4;
+// Point lights a scene holds. Each one that reaches the view costs one additive pass over the
+// objects inside its range (see Scene).
+constexpr u32 kMaxPointLights = 16;
 
 // Light from infinitely far away, e.g. the sun: the same direction everywhere.
 struct DirectionalLight {
@@ -33,8 +34,9 @@ struct PointLight {
 	const SceneNode *node = nullptr;
 };
 
-// Everything a scene lights its objects with. Lit shaders get it in view space, uploaded once
-// per frame per shader (see Scene and ShaderProgram::StandardParams).
+// Everything a scene lights its objects with, in view space: ambient and directional light go
+// into the base pass shader once per frame, each point light gets its own pass (see Scene and
+// ShaderProgram::StandardParams).
 struct Lighting {
 	Color ambient = Color(0.08f, 0.08f, 0.1f);
 	DirectionalLight directional;

@@ -75,6 +75,11 @@ public:
 	void setCullMode(CullMode mode);
 	CullMode cullMode() const { return cullMode_; }
 
+	// Limits drawing to a rectangle of the frame (pixels, origin top left), inside a frame.
+	// beginFrame() resets it to the whole frame, as does resetScissor().
+	void setScissor(u32 x, u32 y, u32 w, u32 h);
+	void resetScissor() { setScissor(0, 0, width_, height_); }
+
 	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
 	void addDraw(u32 triangles) { ++frameStats_.drawCalls; frameStats_.triangles += triangles; }
 

@@ -1,7 +1,8 @@
-// camera_demo — milestone 6: gamepad fly camera in a lit scene.
+// camera_demo — gamepad fly camera in a lit scene.
 //   A row of the six primitives, a parent/child "orrery" (sun -> planet -> moon) and a wide
-//   field of cubes, lit by a directional light and four point lights: three coloured lights
-//   circle the row (small unlit spheres show where they are), the fourth sits in the sun.
+//   field of cubes, lit by a directional light and twelve point lights (one additive pass
+//   each, multi-pass forward): three coloured lights circle the row (small unlit spheres show
+//   where they are), one sits in the sun and eight hover over the field of cubes.
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
@@ -11,6 +12,8 @@
 
 #include <math.h>
 #include <stdio.h>
+
+#include <initializer_list>
 
 #include <sys/process.h>
 
@@ -40,6 +43,13 @@ const Color kOrbitLightColors[kOrbitLights] = {
 	Color(1.0f, 0.25f, 0.2f), Color(0.25f, 1.0f, 0.3f), Color(0.3f, 0.45f, 1.0f),
 };
 constexpr u32 kSunLight = 3;	// point light index inside the sun
+// Lights over the field of cubes, in two rows of four.
+constexpr u32 kFieldLights = 8;
+constexpr u32 kFirstFieldLight = 4;
+const Color kFieldLightColors[kFieldLights] = {
+	Color(1.0f, 0.5f, 0.2f), Color(0.2f, 0.8f, 1.0f), Color(1.0f, 0.3f, 0.7f), Color(0.6f, 1.0f, 0.3f),
+	Color(0.4f, 0.4f, 1.0f), Color(1.0f, 0.9f, 0.3f), Color(0.3f, 1.0f, 0.8f), Color(1.0f, 0.4f, 0.4f),
+};
 
 class CameraDemo : public Application {
 protected:
@@ -51,6 +61,8 @@ protected:
 		Result r = BuiltinShaders::load(unlit_, BuiltinShaders::Id::Unlit);
 		if (ok(r))
 			r = BuiltinShaders::load(lit_, BuiltinShaders::Id::Lit);
+		if (ok(r))
+			r = BuiltinShaders::load(litPoint_, BuiltinShaders::Id::LitPoint);
 		if (ok(r))
 			r = createMeshes();
 		if (ok(r))
@@ -70,6 +82,9 @@ protected:
 		warmMat_.diffuse = Color(1.0f, 0.75f, 0.45f);
 		coolMat_.shader = &lit_;
 		coolMat_.diffuse = Color(0.55f, 0.75f, 1.0f);
+		// Point lights: each lit material draws one additive pass per light that reaches it.
+		for (Material *m : { &floorMat_, &shapeMat_, &warmMat_, &coolMat_ })
+			m->lightShader = &litPoint_;
 		sunMat_.shader = &unlit_;
 		sunMat_.diffuse = Color(1.0f, 0.8f, 0.4f);
 		for (u32 i = 0; i < kOrbitLights; ++i) {
@@ -93,6 +108,7 @@ protected:
 		scene_.release();
 		for (Mesh &m : meshes_)
 			m.release();
+		litPoint_.release();
 		lit_.release();
 		unlit_.release();
 	}
@@ -141,7 +157,7 @@ protected:
 		const s32 line = t.lineHeight();
 		s32 y = 2 * line;
 		t.setColor(0.6f, 0.9f, 1.0f);
-		y = t.print(0, y, "nucleus camera_demo - milestone 6 (fly camera)");
+		y = t.print(0, y, "nucleus camera_demo - fly camera, multi-pass lights");
 		t.setColor(1.0f, 1.0f, 1.0f);
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
@@ -149,6 +165,7 @@ protected:
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f",
 					 scene_.lighting().directional.enabled ? "on" : "off", pointLightsOn_ ? "on" : "off",
 					 shininess_);
+		y = t.printf(0, y, "light passes %u  light draws %u", st.lightPasses, st.lightDraws);
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
 		const Vector3 up = camera_.up();
@@ -241,6 +258,14 @@ private:
 		sunLight.intensity = 2.0f;
 		sunLight.range = 12.0f;
 		sunLight.enabled = true;
+		for (u32 i = 0; i < kFieldLights; ++i) {
+			PointLight &p = lighting.points[kFirstFieldLight + i];
+			p.position = Point3((static_cast<f32>(i % 4) - 1.5f) * 28.0f, 2.0f, i < 4 ? -28.0f : 52.0f);
+			p.color = kFieldLightColors[i];
+			p.intensity = 1.2f;
+			p.range = 16.0f;
+			p.enabled = true;
+		}
 		placeLights();
 
 		// Wide field of cubes: most are outside the view at any time.
@@ -282,6 +307,7 @@ private:
 
 	ShaderProgram unlit_;
 	ShaderProgram lit_;
+	ShaderProgram litPoint_;
 	Mesh meshes_[MeshCount];
 	Material floorMat_;
 	Material shapeMat_;

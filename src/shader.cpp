@@ -82,16 +82,6 @@ bool isProgram(const void *data, u16 profile)
 
 } // namespace
 
-bool ShaderProgram::StandardParams::usesLighting() const
-{
-	if (ambientColor || dirLightDirection || dirLightColor)
-		return true;
-	for (u32 i = 0; i < kMaxPointLights; ++i)
-		if (pointLightPosition[i] || pointLightColor[i])
-			return true;
-	return false;
-}
-
 ShaderProgram::~ShaderProgram()
 {
 	release();
@@ -158,16 +148,11 @@ Result ShaderProgram::finishSetup()
 	standard_.normalMatrix = vertexConst("normalMatrix");
 	standard_.materialDiffuse = vertexConst("materialDiffuse");
 	standard_.materialSpecular = vertexConst("materialSpecular");
+	standard_.lightPosition = vertexConst("lightPosition");
+	standard_.lightColor = vertexConst("lightColor");
 	standard_.ambientColor = fragmentConst("ambientColor");
 	standard_.dirLightDirection = fragmentConst("dirLightDirection");
 	standard_.dirLightColor = fragmentConst("dirLightColor");
-	for (u32 i = 0; i < kMaxPointLights; ++i) {
-		char name[32];
-		snprintf(name, sizeof(name), "pointLight%uPosition", i);
-		standard_.pointLightPosition[i] = fragmentConst(name);
-		snprintf(name, sizeof(name), "pointLight%uColor", i);
-		standard_.pointLightColor[i] = fragmentConst(name);
-	}
 
 	static u16 nextId = 1;
 	id_ = nextId++;

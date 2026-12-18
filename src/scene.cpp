@@ -57,6 +57,42 @@ void setVector(f32 out[4], const Vector3 &v, f32 w)
 	out[3] = w;
 }
 
+struct ScissorRect {
+	u32 x, y, w, h;
+};
+
+// Pixel rectangle that contains a view-space sphere's projection (conservative: projects the
+// sphere's bounding box). The whole frame when the sphere reaches the near plane; false when
+// the rectangle is empty.
+bool lightScissor(const Vector3 &c, f32 r, const Matrix4 &projection, f32 zNear, u32 width, u32 height,
+				  ScissorRect &rect)
+{
+	const f32 cx = c.getX(), cy = c.getY(), cz = c.getZ();
+	if (cz + r > -zNear) {
+		rect = { 0, 0, width, height };
+		return true;
+	}
+	// The camera looks down -Z: distances of the box's nearest and farthest faces.
+	const f32 zn = -(cz + r), zf = -(cz - r);
+	const f32 sx = projection.getCol0().getX(), sy = projection.getCol1().getY();
+	const f32 x0 = std::min((cx - r) / zn, (cx - r) / zf) * sx;
+	const f32 x1 = std::max((cx + r) / zn, (cx + r) / zf) * sx;
+	const f32 y0 = std::min((cy - r) / zn, (cy - r) / zf) * sy;
+	const f32 y1 = std::max((cy + r) / zn, (cy + r) / zf) * sy;
+
+	// NDC to pixels; the frame's y axis points down.
+	const f32 w = static_cast<f32>(width), h = static_cast<f32>(height);
+	const f32 left = std::max(0.0f, floorf((x0 * 0.5f + 0.5f) * w));
+	const f32 right = std::min(w, ceilf((x1 * 0.5f + 0.5f) * w));
+	const f32 top = std::max(0.0f, floorf((0.5f - y1 * 0.5f) * h));
+	const f32 bottom = std::min(h, ceilf((0.5f - y0 * 0.5f) * h));
+	if (right <= left || bottom <= top)
+		return false;
+	rect = { static_cast<u32>(left), static_cast<u32>(top), static_cast<u32>(right - left),
+			 static_cast<u32>(bottom - top) };
+	return true;
+}
+
 } // namespace
 
 Matrix4 SceneNode::localMatrix() const
@@ -202,9 +238,13 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 		} else {
 			// Camera looks down -Z: view-space depth is -z.
 			const f32 depth = -static_cast<f32>((view * centre).getZ());
-			draws_[drawCount_].key = makeKey(mat->shader->id(), mat->id(), depth);
-			draws_[drawCount_].node = node;
-			++drawCount_;
+			DrawItem &d = draws_[drawCount_++];
+			d.key = makeKey(mat->shader->id(), mat->id(), depth);
+			d.node = node;
+			d.centre[0] = centre.getX();
+			d.centre[1] = centre.getY();
+			d.centre[2] = centre.getZ();
+			d.radius = radius;
 		}
 	}
 
@@ -236,6 +276,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 
 	drawQueue(renderer, camera);
 	stats_.drawn = drawCount_;
+	drawLightPasses(renderer, camera, frustum);
 }
 
 void Scene::prepareLights(const Matrix4 &view)
@@ -253,22 +294,6 @@ void Scene::prepareLights(const Matrix4 &view)
 		setVector(f.dirDirection, Vector3::zAxis(), 0.0f);
 		setColor(f.dirColor, Colors::Black, 0.0f);
 	}
-
-	for (u32 i = 0; i < kMaxPointLights; ++i) {
-		const PointLight &p = lighting_.points[i];
-		Point3 world = p.position;
-		if (p.node)
-			world = Point3((p.node->worldMatrix() * p.position).getXYZ());
-		const Vector3 viewPos = (view * world).getXYZ();
-		if (p.enabled && p.range > 0.0f) {
-			setVector(f.pointPosition[i], viewPos, 1.0f / (p.range * p.range));
-			setColor(f.pointColor[i], p.color, p.intensity);
-		} else {
-			// Far away with no reach: contributes nothing and avoids a zero distance.
-			setVector(f.pointPosition[i], Vector3(0.0f, 0.0f, 1.0e4f), 1.0f);
-			setColor(f.pointColor[i], Colors::Black, 0.0f);
-		}
-	}
 }
 
 void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
@@ -278,10 +303,35 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 	shader.setFragmentConst(ctx, p.ambientColor, f.ambient);
 	shader.setFragmentConst(ctx, p.dirLightDirection, f.dirDirection);
 	shader.setFragmentConst(ctx, p.dirLightColor, f.dirColor);
-	for (u32 i = 0; i < kMaxPointLights; ++i) {
-		shader.setFragmentConst(ctx, p.pointLightPosition[i], f.pointPosition[i]);
-		shader.setFragmentConst(ctx, p.pointLightColor[i], f.pointColor[i]);
+}
+
+void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
+					 const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer) const
+{
+	const SceneNode *node = item.node;
+	const Material *mat = node->material_;
+	const ShaderProgram::StandardParams &p = shader.standardParams();
+	if (mat != boundMaterial) {
+		const Color &d = mat->diffuse;
+		const Color &s = mat->specular;
+		shader.setVertexConst(ctx, p.materialDiffuse, Vector4(d.r, d.g, d.b, d.a));
+		shader.setVertexConst(ctx, p.materialSpecular, Vector4(s.r, s.g, s.b, mat->shininess));
+		boundMaterial = mat;
 	}
+
+	const Matrix4 &world = node->world_;
+	const Matrix4 modelView = view * world;
+	shader.setVertexConst(ctx, p.modelViewProj, projection * modelView);
+	if (p.modelView)
+		shader.setVertexConst(ctx, p.modelView, modelView);
+	if (p.model)
+		shader.setVertexConst(ctx, p.model, world);
+	if (p.normalMatrix) {
+		const Matrix3 n = transpose(inverse(modelView.getUpper3x3()));
+		shader.setVertexConst(ctx, p.normalMatrix, Matrix4(n, Vector3(0.0f)));
+	}
+
+	node->mesh_->draw(renderer);
 }
 
 void Scene::drawQueue(Renderer &renderer, const Camera &camera)
@@ -295,42 +345,98 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 	const Material *boundMaterial = nullptr;
 
 	for (u32 i = 0; i < drawCount_; ++i) {
-		const SceneNode *node = draws_[i].node;
-		const Material *mat = node->material_;
-		ShaderProgram *shader = mat->shader;
-		const ShaderProgram::StandardParams &p = shader->standardParams();
+		ShaderProgram *shader = draws_[i].node->material_->shader;
 
 		// Draws are sorted by shader, so each shader is bound once per frame: patch its
 		// per-frame fragment constants into this frame's ucode copy, then load it.
 		if (shader != boundShader) {
 			shader->setFrame(frame);
-			if (p.usesLighting())
+			if (shader->standardParams().usesLighting())
 				uploadLights(ctx, *shader);
 			shader->bind(ctx);
 			boundShader = shader;
 			boundMaterial = nullptr;	// constants are per program: re-send the material
 		}
-		if (mat != boundMaterial) {
-			const Color &d = mat->diffuse;
-			const Color &s = mat->specular;
-			shader->setVertexConst(ctx, p.materialDiffuse, Vector4(d.r, d.g, d.b, d.a));
-			shader->setVertexConst(ctx, p.materialSpecular, Vector4(s.r, s.g, s.b, mat->shininess));
-			boundMaterial = mat;
-		}
+		drawItem(ctx, *shader, draws_[i], view, projection, boundMaterial, renderer);
+	}
+}
 
-		const Matrix4 &world = node->world_;
-		const Matrix4 modelView = view * world;
-		shader->setVertexConst(ctx, p.modelViewProj, projection * modelView);
-		if (p.modelView)
-			shader->setVertexConst(ctx, p.modelView, modelView);
-		if (p.model)
-			shader->setVertexConst(ctx, p.model, world);
-		if (p.normalMatrix) {
-			const Matrix3 n = transpose(inverse(modelView.getUpper3x3()));
-			shader->setVertexConst(ctx, p.normalMatrix, Matrix4(n, Vector3(0.0f)));
-		}
+void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frustum &frustum)
+{
+	gcmContextData *ctx = renderer.context();
+	const Matrix4 view = camera.view();
+	const Matrix4 projection = camera.projection();
+	const u64 frame = renderer.frameIndex();
+	bool passState = false;
 
-		node->mesh_->draw(renderer);
+	for (u32 li = 0; li < kMaxPointLights; ++li) {
+		const PointLight &light = lighting_.points[li];
+		if (!light.enabled || light.range <= 0.0f)
+			continue;
+		Point3 world = light.position;
+		if (light.node)
+			world = Point3((light.node->worldMatrix() * light.position).getXYZ());
+		if (!frustum.intersectsSphere(world, light.range))
+			continue;
+		const Vector3 viewPos = (view * world).getXYZ();
+		ScissorRect rect;
+		if (!lightScissor(viewPos, light.range, projection, camera.zNear(), renderer.width(), renderer.height(),
+						  rect))
+			continue;
+
+		f32 position[4], color[4];
+		setVector(position, viewPos, 1.0f / (light.range * light.range));
+		setColor(color, light.color, light.intensity);
+		const f32 lx = world.getX(), ly = world.getY(), lz = world.getZ();
+
+		const ShaderProgram *boundShader = nullptr;
+		const Material *boundMaterial = nullptr;
+		u32 lightDraws = 0;
+		for (u32 i = 0; i < drawCount_; ++i) {
+			const DrawItem &item = draws_[i];
+			ShaderProgram *shader = item.node->material_->lightShader;
+			if (!shader || !shader->valid() || !shader->standardParams().usesPointLight())
+				continue;
+			const f32 dx = item.centre[0] - lx, dy = item.centre[1] - ly, dz = item.centre[2] - lz;
+			const f32 reach = light.range + item.radius;
+			if (dx * dx + dy * dy + dz * dz >= reach * reach)
+				continue;
+
+			if (!passState) {
+				// Add light onto what the base pass left visible; keep alpha.
+				rsxSetBlendFunc(ctx, GCM_ONE, GCM_ONE, GCM_ZERO, GCM_ONE);
+				rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+				rsxSetBlendEnable(ctx, GCM_TRUE);
+				rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+				rsxSetDepthFunc(ctx, GCM_LEQUAL);
+				passState = true;
+			}
+			if (lightDraws == 0)
+				renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+			if (shader != boundShader) {
+				// Constant registers are per program layout: set the light after each load.
+				shader->setFrame(frame);
+				shader->bind(ctx);
+				const ShaderProgram::StandardParams &p = shader->standardParams();
+				shader->setVertexConst(ctx, p.lightPosition, position);
+				shader->setVertexConst(ctx, p.lightColor, color);
+				boundShader = shader;
+				boundMaterial = nullptr;
+			}
+			drawItem(ctx, *shader, item, view, projection, boundMaterial, renderer);
+			++lightDraws;
+		}
+		if (lightDraws) {
+			++stats_.lightPasses;
+			stats_.lightDraws += lightDraws;
+		}
+	}
+
+	if (passState) {
+		rsxSetBlendEnable(ctx, GCM_FALSE);
+		rsxSetDepthWriteEnable(ctx, GCM_TRUE);
+		rsxSetDepthFunc(ctx, GCM_LESS);
+		renderer.resetScissor();
 	}
 }
 
