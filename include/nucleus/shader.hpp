@@ -22,7 +22,7 @@ namespace nucleus {
 // before bind(); per-object data goes through vertex constants.
 class ShaderProgram {
 public:
-	static constexpr u32 kFragmentCopies = 2;	// frames in flight (Renderer::kFrameBufferCount)
+	static constexpr u32 kFragmentCopies = 2;	// frames in flight (Renderer::kFramesInFlight)
 
 	// Constants the scene renderer fills when a program declares them (matched by name;
 	// nullptr when absent). Write shaders against these names.

@@ -3,12 +3,12 @@
 
 #include <ppu-types.h>
 
+#include <nucleus/renderer.hpp>
 #include <nucleus/result.hpp>
 #include <nucleus/shader.hpp>
 
 namespace nucleus {
 
-class Renderer;
 
 // Immediate-mode on-screen text with the built-in 8x9 bitmap font.
 // print() during the frame queues glyphs; flush() draws them all in one call before the flip.
@@ -63,8 +63,8 @@ private:
 	u8 *texture_ = nullptr;
 	u32 textureOffset_ = 0;
 
-	Vertex *vertices_[2] = {};		// one slot per frame in flight
-	u32 vertexOffset_[2] = {};
+	Vertex *vertices_[Renderer::kFramesInFlight] = {};	// host memory, one slot per frame in flight
+	u32 vertexOffset_[Renderer::kFramesInFlight] = {};
 	u32 slot_ = 0;
 	u32 glyphCount_ = 0;
 	u32 flushedCount_ = 0;

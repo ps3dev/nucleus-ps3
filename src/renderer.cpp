@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#include <ppu-asm.h>
 #include <sysutil/video.h>
 
 namespace nucleus {
@@ -11,9 +12,20 @@ namespace nucleus {
 namespace {
 
 constexpr u32 kHostAlignment = 1024 * 1024;	// RSX IO mappings are 1 MiB granular
-constexpr u32 kSurfaceAlignment = 64;
-constexpr u32 kLabelIndex = 255;
+constexpr u32 kStateBufferSize = 64 * 1024;
 constexpr u32 kBytesPerPixel = 4;				// X8R8G8B8 colour, Z24S8 depth
+
+// Labels 0-63 belong to the system.
+constexpr u32 kLabelFrameDone = 128;			// frameIndex + 1 of the last frame the GPU finished
+constexpr u32 kLabelPrepared = 129;				// seq << 16 | buffer << 8 | flip queue id
+constexpr u32 kLabelBufferStatus = 130;			// + buffer: kBufferIdle / kBufferBusy
+constexpr u32 kLabelWait = 255;
+constexpr u32 kBufferIdle = 0;
+constexpr u32 kBufferBusy = 1;
+
+constexpr u8 kColorTile = 0;
+constexpr u8 kDepthTile = 1;
+constexpr u8 kZcull = 0;
 
 // Preferred first; 960x1080 is the 1080 mode RSX fill rate copes with.
 const u32 kResolutionIds[] = {
@@ -22,6 +34,20 @@ const u32 kResolutionIds[] = {
 	VIDEO_RESOLUTION_480,
 	VIDEO_RESOLUTION_576,
 };
+
+u32 alignUp(u32 v, u32 a) { return (v + a - 1) & ~(a - 1); }
+
+vu32 *label(u32 index) { return reinterpret_cast<vu32 *>(gcmGetLabelAddress(static_cast<u8>(index))); }
+
+// Shared with the vblank and flip handlers, which run on libgcm's interrupt thread.
+struct FlipState {
+	volatile bool active;
+	volatile bool pending;		// a flip was issued and has not happened yet
+	volatile u32 displayed;		// buffer on screen
+	volatile u32 flipping;		// buffer of the pending flip
+	volatile u32 lastFlipped;	// kLabelPrepared value of the last flip issued
+};
+FlipState gFlip = {};
 
 } // namespace
 
@@ -35,7 +61,8 @@ Result Renderer::init(const RendererConfig &config)
 	if (context_)
 		return Result::ErrAlreadyInitialized;
 
-	if (config.hostBufferSize < config.commandBufferSize || config.hostBufferSize % kHostAlignment != 0)
+	if (config.hostBufferSize % kHostAlignment != 0 ||
+		config.hostBufferSize < config.commandBufferSize + kStateBufferSize)
 		return Result::ErrInvalidArgument;
 
 	// The host buffer stays mapped to RSX for the life of the process: PSL1GHT has no
@@ -51,21 +78,31 @@ Result Renderer::init(const RendererConfig &config)
 		return Result::ErrRsxInit;
 	}
 
+	// Host buffer layout: [command buffer][state command buffer][host heap].
+	u8 *host = static_cast<u8 *>(hostBuffer_);
+	stateBuffer_ = reinterpret_cast<u32 *>(host + config.commandBufferSize);
+	rsxAddressToOffset(stateBuffer_, &stateBufferOffset_);
+	const u32 heapStart = config.commandBufferSize + kStateBufferSize;
+	hostHeapReady_ = false;
+	if (config.hostBufferSize > heapStart)
+		hostHeapReady_ = heapInit(&hostHeap_, host + heapStart, config.hostBufferSize - heapStart) != 0;
+
 	Result r = initVideo();
 	if (ok(r)) {
 		waitIdle();
-		gcmSetFlipMode(GCM_FLIP_VSYNC);
 		r = allocSurfaces();
 	}
 	if (!ok(r)) {
 		shutdown();
 		return r;
 	}
+	recordDefaultState();
+	initFlip();
 
-	backBuffer_ = 0;
-	firstFlip_ = true;
 	frameIndex_ = 0;
-	printf("nucleus: renderer %ux%u, aspect %.3f\n", width_, height_, aspect_);
+	printf("nucleus: renderer %ux%u, aspect %.3f, pitch %u, tiled colour %d depth %d, zcull %d, host heap %u KiB\n",
+		   width_, height_, aspect_, colorPitch_, colorTiled_, depthTiled_, zcullBound_,
+		   hostHeapReady_ ? (config.hostBufferSize - heapStart) / 1024 : 0);
 	return Result::Ok;
 }
 
@@ -84,11 +121,19 @@ Result Renderer::initVideo()
 	if (resId < 0)
 		return Result::ErrNoResolution;
 
+	width_ = res.width;
+	height_ = res.height;
+	// Tiled surfaces need one of the pitches the tile unit supports; the display uses the same.
+	const u32 linearPitch = width_ * kBytesPerPixel;
+	const u32 tiledPitch = gcmGetTiledPitchSize(linearPitch);
+	colorPitch_ = tiledPitch ? tiledPitch : linearPitch;
+	depthPitch_ = colorPitch_;
+
 	videoConfiguration vconfig = {};
 	vconfig.resolution = static_cast<u8>(resId);
 	vconfig.format = VIDEO_BUFFER_FORMAT_XRGB;
 	vconfig.aspect = VIDEO_ASPECT_AUTO;
-	vconfig.pitch = static_cast<u32>(res.width) * kBytesPerPixel;
+	vconfig.pitch = colorPitch_;
 	if (videoConfigure(VIDEO_PRIMARY, &vconfig, nullptr, 0) != 0)
 		return Result::ErrVideoConfigure;
 
@@ -97,29 +142,151 @@ Result Renderer::initVideo()
 		return Result::ErrVideoConfigure;
 
 	aspect_ = (state.displayMode.aspect == VIDEO_ASPECT_4_3) ? 4.0f / 3.0f : 16.0f / 9.0f;
-	width_ = res.width;
-	height_ = res.height;
 	return Result::Ok;
 }
 
 Result Renderer::allocSurfaces()
 {
-	colorPitch_ = width_ * kBytesPerPixel;
-	depthPitch_ = width_ * kBytesPerPixel;
+	// Heights padded for Zcull (64 lines); every buffer starts on a 64 KiB tile boundary.
+	const u32 paddedHeight = alignUp(height_, GCM_ZCULL_ALIGN_HEIGHT);
+	const bool tileable = gcmGetTiledPitchSize(colorPitch_) == colorPitch_;	// a pitch the tile unit supports
 
+	// Colour: all buffers in one region, one tile.
+	const u32 frameSize = alignUp(colorPitch_ * paddedHeight, GCM_TILE_ALIGN_OFFSET);
+	const u32 colorSize = frameSize * kFrameBufferCount;
+	colorRegion_ = rsxMemalign(GCM_TILE_ALIGN_OFFSET, colorSize);
+	if (!colorRegion_)
+		return Result::ErrRsxAlloc;
+	u32 colorBase = 0;
+	rsxAddressToOffset(colorRegion_, &colorBase);
+	if (tileable && gcmSetTileInfo(kColorTile, GCM_LOCATION_RSX, colorBase, colorSize, colorPitch_,
+								   GCM_COMPMODE_DISABLED, 0, 0) == 0)
+		colorTiled_ = gcmBindTile(kColorTile) == 0;
 	for (u32 i = 0; i < kFrameBufferCount; ++i) {
-		colorBuffer_[i] = static_cast<u32 *>(rsxMemalign(kSurfaceAlignment, height_ * colorPitch_));
-		if (!colorBuffer_[i])
-			return Result::ErrRsxAlloc;
-		rsxAddressToOffset(colorBuffer_[i], &colorOffset_[i]);
-		gcmSetDisplayBuffer(i, colorOffset_[i], colorPitch_, width_, height_);
+		colorOffset_[i] = colorBase + i * frameSize;
+		gcmSetDisplayBuffer(static_cast<u8>(i), colorOffset_[i], colorPitch_, width_, height_);
 	}
 
-	depthBuffer_ = static_cast<u32 *>(rsxMemalign(kSurfaceAlignment, height_ * depthPitch_));
-	if (!depthBuffer_)
+	// Depth: its own tile with Z compression (tag memory from 0: colour is not compressed), on
+	// another memory bank than colour; Zcull on top.
+	const u32 depthSize = alignUp(depthPitch_ * paddedHeight, GCM_TILE_ALIGN_OFFSET);
+	depthRegion_ = rsxMemalign(GCM_TILE_ALIGN_OFFSET, depthSize);
+	if (!depthRegion_)
 		return Result::ErrRsxAlloc;
-	rsxAddressToOffset(depthBuffer_, &depthOffset_);
+	rsxAddressToOffset(depthRegion_, &depthOffset_);
+	if (tileable && gcmSetTileInfo(kDepthTile, GCM_LOCATION_RSX, depthOffset_, depthSize, depthPitch_,
+								   GCM_COMPMODE_Z32_SEPSTENCIL_REGULAR, 0, 2) == 0)
+		depthTiled_ = gcmBindTile(kDepthTile) == 0;
+	if (depthTiled_)
+		zcullBound_ = gcmBindZcull(kZcull, depthOffset_, alignUp(width_, GCM_ZCULL_ALIGN_WIDTH), paddedHeight, 0,
+								   GCM_ZCULL_Z24S8, GCM_SURFACE_CENTER_1, GCM_ZCULL_LESS, GCM_ZCULL_LONES,
+								   GCM_SCULL_SFUNC_LESS, 1, 0xff) == 0;
 	return Result::Ok;
+}
+
+void Renderer::releaseSurfaces()
+{
+	if (zcullBound_)
+		gcmUnbindZcull(kZcull);
+	if (depthTiled_)
+		gcmUnbindTile(kDepthTile);
+	if (colorTiled_)
+		gcmUnbindTile(kColorTile);
+	zcullBound_ = depthTiled_ = colorTiled_ = false;
+	if (colorRegion_)
+		rsxFree(colorRegion_);
+	if (depthRegion_)
+		rsxFree(depthRegion_);
+	colorRegion_ = depthRegion_ = nullptr;
+}
+
+// The state every frame starts from, recorded once into the state command buffer; beginFrame()
+// calls it. Cull mode and render target change at run time and are set outside it.
+void Renderer::recordDefaultState()
+{
+	gcmContextData rec;
+	rec.begin = stateBuffer_;
+	rec.current = stateBuffer_;
+	rec.end = stateBuffer_ + kStateBufferSize / sizeof(u32) - 1;
+	rec.callback = 0;	// never reached: the state is a few hundred bytes
+
+	rsxSetColorMask(&rec, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
+	rsxSetColorMaskMrt(&rec, 0);
+
+	const u16 x = 0, y = 0;
+	const u16 w = static_cast<u16>(width_), h = static_cast<u16>(height_);
+	const f32 zmin = 0.0f, zmax = 1.0f;
+	f32 scale[4] = { w * 0.5f, h * -0.5f, (zmax - zmin) * 0.5f, 0.0f };
+	f32 offset[4] = { x + w * 0.5f, y + h * 0.5f, (zmax + zmin) * 0.5f, 0.0f };
+
+	rsxSetViewport(&rec, x, y, w, h, zmin, zmax, scale, offset);
+	rsxSetScissor(&rec, x, y, w, h);
+	for (u32 i = 0; i < 8; ++i)
+		rsxSetViewportClip(&rec, i, w, h);
+
+	rsxSetDepthTestEnable(&rec, GCM_TRUE);
+	rsxSetDepthFunc(&rec, GCM_LESS);
+	rsxSetDepthWriteEnable(&rec, GCM_TRUE);
+	rsxSetZMinMaxControl(&rec, GCM_FALSE, GCM_TRUE, GCM_FALSE);
+	if (zcullBound_) {
+		rsxSetZCullControl(&rec, GCM_ZCULL_LESS, GCM_ZCULL_LONES);
+		rsxSetZCullEnable(&rec, GCM_TRUE, GCM_FALSE);
+	}
+	rsxSetBlendEnable(&rec, GCM_FALSE);
+	rsxSetShadeModel(&rec, GCM_SHADE_MODEL_SMOOTH);
+	rsxSetFrontFace(&rec, GCM_FRONTFACE_CCW);
+	rsxSetReturnCommand(&rec);
+}
+
+void Renderer::initFlip()
+{
+	for (u32 i = 0; i < kFrameBufferCount; ++i)
+		*label(kLabelBufferStatus + i) = kBufferIdle;
+	// Buffer 0 is on screen (display buffer 0 after videoConfigure); rendering starts in 1.
+	*label(kLabelBufferStatus + 0) = kBufferBusy;
+	*label(kLabelPrepared) = 0;
+	*label(kLabelFrameDone) = 0;
+	backBuffer_ = 1;
+	lastPreparedBuffer_ = 0;
+
+	gFlip.displayed = 0;
+	gFlip.flipping = 0;
+	gFlip.pending = false;
+	gFlip.lastFlipped = 0;
+	__sync();
+	gFlip.active = true;
+
+	gcmSetFlipMode(GCM_FLIP_HSYNC);		// the flip is issued in vblank: no tearing
+	gcmSetVBlankHandler(vblankHandler);
+	gcmSetFlipHandler(flipHandler);
+}
+
+// At every vblank: show the newest frame the GPU has finished, if it is not on screen yet.
+void Renderer::vblankHandler(u32)
+{
+	if (!gFlip.active || gFlip.pending)
+		return;
+	const u32 prepared = *label(kLabelPrepared);
+	if (prepared == gFlip.lastFlipped)
+		return;
+	if (gcmSetFlipImmediate(static_cast<u8>(prepared & 0xff)) != 0)
+		return;
+	gFlip.flipping = (prepared >> 8) & 0xff;
+	gFlip.lastFlipped = prepared;
+	gFlip.pending = true;
+}
+
+// After a flip: the buffers from the old screen buffer up to the new one (frames shown and
+// frames skipped) may be rendered into again.
+void Renderer::flipHandler(u32)
+{
+	if (!gFlip.active)
+		return;
+	const u32 shown = gFlip.flipping;
+	for (u32 i = gFlip.displayed; i != shown; i = (i + 1) % kFrameBufferCount)
+		*label(kLabelBufferStatus + i) = kBufferIdle;
+	gFlip.displayed = shown;
+	gFlip.pending = false;
 }
 
 void Renderer::shutdown()
@@ -127,20 +294,32 @@ void Renderer::shutdown()
 	if (!context_)
 		return;
 
-	gcmSetWaitFlip(context_);
-	rsxFinish(context_, 1);
-
-	for (u32 i = 0; i < kFrameBufferCount; ++i) {
-		if (colorBuffer_[i]) {
-			rsxFree(colorBuffer_[i]);
-			colorBuffer_[i] = nullptr;
-		}
+	waitIdle();
+	if (gFlip.active) {
+		// Let the last frame reach the screen (at most a few vblanks), then stop flipping.
+		for (u32 i = 0; i < 200 && (gFlip.displayed != lastPreparedBuffer_ || gFlip.pending); ++i)
+			usleep(1000);
+		gFlip.active = false;
+		gcmSetVBlankHandler(nullptr);
+		gcmSetFlipHandler(nullptr);
 	}
-	if (depthBuffer_) {
-		rsxFree(depthBuffer_);
-		depthBuffer_ = nullptr;
-	}
+	releaseSurfaces();
+	hostHeapReady_ = false;
+	stateBuffer_ = nullptr;
 	context_ = nullptr;
+}
+
+void *Renderer::allocHostMemory(u32 size, u32 alignment)
+{
+	if (!context_ || !hostHeapReady_ || size == 0)
+		return nullptr;
+	return heapAllocateAligned(&hostHeap_, size, alignment < 16 ? 16 : alignment);
+}
+
+void Renderer::freeHostMemory(void *ptr)
+{
+	if (ptr && context_ && hostHeapReady_)
+		heapFree(&hostHeap_, ptr);
 }
 
 void Renderer::setClearColor(f32 r, f32 g, f32 b, f32 a)
@@ -179,31 +358,6 @@ void Renderer::setRenderTarget(u32 index)
 	rsxSetSurface(context_, &sf);
 }
 
-void Renderer::setDefaultState()
-{
-	rsxSetColorMask(context_, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
-	rsxSetColorMaskMrt(context_, 0);
-
-	const u16 x = 0, y = 0;
-	const u16 w = static_cast<u16>(width_), h = static_cast<u16>(height_);
-	const f32 zmin = 0.0f, zmax = 1.0f;
-	f32 scale[4] = { w * 0.5f, h * -0.5f, (zmax - zmin) * 0.5f, 0.0f };
-	f32 offset[4] = { x + w * 0.5f, y + h * 0.5f, (zmax + zmin) * 0.5f, 0.0f };
-
-	rsxSetViewport(context_, x, y, w, h, zmin, zmax, scale, offset);
-	rsxSetScissor(context_, x, y, w, h);
-	for (u32 i = 0; i < 8; ++i)
-		rsxSetViewportClip(context_, i, w, h);
-
-	rsxSetDepthTestEnable(context_, GCM_TRUE);
-	rsxSetDepthFunc(context_, GCM_LESS);
-	rsxSetDepthWriteEnable(context_, GCM_TRUE);
-	rsxSetZMinMaxControl(context_, GCM_FALSE, GCM_TRUE, GCM_FALSE);
-	rsxSetShadeModel(context_, GCM_SHADE_MODEL_SMOOTH);
-	rsxSetFrontFace(context_, GCM_FRONTFACE_CCW);
-	applyCullMode();
-}
-
 void Renderer::setCullMode(CullMode mode)
 {
 	cullMode_ = mode;
@@ -233,11 +387,21 @@ void Renderer::beginFrame()
 	if (!context_)
 		return;
 
+	// Per-frame data of frame N - kFramesInFlight is about to be reused: the GPU must be done
+	// with that frame.
+	if (frameIndex_ >= kFramesInFlight)
+		waitLabel(kLabelFrameDone, static_cast<u32>(frameIndex_ - kFramesInFlight + 1));
+
 	inFrame_ = true;
 	frameStats_ = RenderStats();
 
+	// The GPU waits until the back buffer has left the screen, then claims it.
+	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
+	rsxSetWriteCommandLabel(context_, kLabelBufferStatus + backBuffer_, kBufferBusy);
+
 	setRenderTarget(backBuffer_);
-	setDefaultState();
+	rsxSetCallCommand(context_, stateBufferOffset_);
+	applyCullMode();
 
 	// Mesh data is written by the PPU between frames; drop stale vertex cache lines once per frame.
 	rsxInvalidateVertexCache(context_);
@@ -253,39 +417,40 @@ void Renderer::endFrame()
 	if (!context_)
 		return;
 
-	// Wait for the flip queued last frame before queueing the next one.
-	if (firstFlip_)
-		gcmResetFlipStatus();
-	else
-		waitFlip();
+	// Queue the flip; the queue is full only while several frames wait for vblanks.
+	s32 qid;
+	while ((qid = static_cast<s32>(gcmSetPrepareFlip(context_, static_cast<u8>(backBuffer_)))) < 0)
+		usleep(100);
 
-	gcmSetFlip(context_, backBuffer_);
+	// Written by the GPU once everything before it is rendered: the vblank handler then flips.
+	const u32 seq = static_cast<u32>((frameIndex_ + 1) & 0xffff);
+	rsxSetWriteBackendLabel(context_, kLabelPrepared, seq << 16 | backBuffer_ << 8 | (static_cast<u32>(qid) & 0xff));
+	rsxSetWriteBackendLabel(context_, kLabelFrameDone, static_cast<u32>(frameIndex_ + 1));
 	rsxFlushBuffer(context_);
-	gcmSetWaitFlip(context_);
 
-	backBuffer_ ^= 1;
-	firstFlip_ = false;
+	lastPreparedBuffer_ = backBuffer_;
+	backBuffer_ = (backBuffer_ + 1) % kFrameBufferCount;
 	++frameIndex_;
 	inFrame_ = false;
 	lastStats_ = frameStats_;
 }
 
-void Renderer::waitFlip()
+// Until the label reaches value (wrap-safe), polled.
+void Renderer::waitLabel(u32 index, u32 value)
 {
-	while (gcmGetFlipStatus() != 0)
-		usleep(200);
-	gcmResetFlipStatus();
+	while (static_cast<s32>(*label(index) - value) < 0)
+		usleep(100);
 }
 
 void Renderer::waitIdle()
 {
-	rsxSetWriteBackendLabel(context_, kLabelIndex, labelValue_);
-	rsxSetWaitLabel(context_, kLabelIndex, labelValue_);
+	rsxSetWriteBackendLabel(context_, kLabelWait, labelValue_);
+	rsxSetWaitLabel(context_, kLabelWait, labelValue_);
 	++labelValue_;
 
-	rsxSetWriteBackendLabel(context_, kLabelIndex, labelValue_);
+	rsxSetWriteBackendLabel(context_, kLabelWait, labelValue_);
 	rsxFlushBuffer(context_);
-	while (*reinterpret_cast<vu32 *>(gcmGetLabelAddress(kLabelIndex)) != labelValue_)
+	while (*label(kLabelWait) != labelValue_)
 		usleep(30);
 	++labelValue_;
 }

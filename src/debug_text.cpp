@@ -72,17 +72,18 @@ Result DebugText::init(Renderer &renderer)
 	memcpy(texture_, kFontData, sizeof(kFontData));
 	rsxAddressToOffset(texture_, &textureOffset_);
 
+	// Rewritten every frame by the PPU: in RSX-visible main memory, one slot per frame in flight.
+	renderer_ = &renderer;
 	const u32 bytes = kMaxGlyphs * kVertsPerGlyph * sizeof(Vertex);
-	for (u32 i = 0; i < 2; ++i) {
-		vertices_[i] = static_cast<Vertex *>(rsxMemalign(128, bytes));
+	for (u32 i = 0; i < Renderer::kFramesInFlight; ++i) {
+		vertices_[i] = static_cast<Vertex *>(renderer.allocHostMemory(bytes, 128));
 		if (!vertices_[i]) {
 			release();
-			return Result::ErrRsxAlloc;
+			return Result::ErrHostAlloc;
 		}
 		rsxAddressToOffset(vertices_[i], &vertexOffset_[i]);
 	}
 
-	renderer_ = &renderer;
 	scale_ = renderer.height() >= 720 ? 2 : 1;
 	glyphCount_ = 0;
 	flushedCount_ = 0;
@@ -92,9 +93,10 @@ Result DebugText::init(Renderer &renderer)
 
 void DebugText::release()
 {
-	for (u32 i = 0; i < 2; ++i) {
+	for (u32 i = 0; i < Renderer::kFramesInFlight; ++i) {
 		if (vertices_[i]) {
-			rsxFree(vertices_[i]);
+			if (renderer_)
+				renderer_->freeHostMemory(vertices_[i]);
 			vertices_[i] = nullptr;
 		}
 	}
@@ -128,12 +130,12 @@ void DebugText::setColor(f32 r, f32 g, f32 b, f32 a)
 
 void DebugText::beginFrameIfNeeded()
 {
-	// The renderer double-buffers: when frame N is built, frame N-2's flip has completed, so
-	// the slot it used is free again.
+	// When frame N begins, the GPU has finished frame N - kFramesInFlight, so the slot it used
+	// is free again.
 	const u64 frame = renderer_->frameIndex();
 	if (frame != frame_) {
 		frame_ = frame;
-		slot_ = static_cast<u32>(frame & 1);
+		slot_ = static_cast<u32>(frame % Renderer::kFramesInFlight);
 		glyphCount_ = 0;
 		flushedCount_ = 0;
 	}
@@ -265,11 +267,11 @@ void DebugText::flush()
 	const u32 base = vertexOffset_[slot_];
 	const u8 stride = sizeof(Vertex);
 	rsxBindVertexArrayAttrib(ctx, static_cast<u8>(posAttrib_), 0, base + offsetof(Vertex, x), stride, 2,
-							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
 	rsxBindVertexArrayAttrib(ctx, static_cast<u8>(uvAttrib_), 0, base + offsetof(Vertex, u), stride, 2,
-							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
 	rsxBindVertexArrayAttrib(ctx, static_cast<u8>(colorAttrib_), 0, base + offsetof(Vertex, rgba), stride, 4,
-							 GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
+							 GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_CELL);
 
 	rsxInvalidateVertexCache(ctx);
 	// Glyphs already drawn this frame stay in the slot (RSX may still read them); a second

@@ -3,6 +3,7 @@
 
 #include <ppu-types.h>
 #include <rsx/rsx.h>
+#include <sys/heap.h>
 
 #include <nucleus/color.hpp>
 #include <nucleus/result.hpp>
@@ -21,19 +22,30 @@ struct RenderStats {
 };
 
 struct RendererConfig {
-	// Main memory mapped for RSX: the command buffer plus room for RSX-visible main-memory data.
-	// All engine resources live in RSX local memory, so this stays small; it comes out of the
-	// ~200 MB the PPU heap and everything else share. Multiple of 1 MiB.
+	// Main memory mapped for RSX, laid out as
+	//   [command buffer][state command buffer (64 KiB)][host heap: allocHostMemory()]
+	// It comes out of the ~200 MB the PPU heap and everything else share. Multiple of 1 MiB.
 	u32 hostBufferSize = 16 * 1024 * 1024;
 	u32 commandBufferSize = 0x80000;		// 512 KiB command buffer
 };
 
-// Owns the RSX context, the double-buffered colour surfaces and the depth buffer.
+// Owns the RSX context, the colour surfaces and the depth buffer (tiled, depth compressed,
+// with Zcull), and the flip scheduling.
+//
+// Flipping: endFrame() queues the frame's flip (gcmSetPrepareFlip) and has the GPU write a
+// label once the frame is rendered; a vblank handler flips to the newest rendered frame
+// (gcmSetFlipImmediate) and the flip handler releases the buffers that left the screen. Before
+// rendering into a buffer the GPU waits until it is released, so the CPU does not wait for
+// flips; it only waits in beginFrame() when it gets kFramesInFlight frames ahead of the GPU.
+//
 // Two-phase lifetime: construct, then init(); shutdown() (or the destructor) releases.
 // There is one RSX: create a single Renderer per process.
 class Renderer {
 public:
-	static constexpr u32 kFrameBufferCount = 2;
+	static constexpr u32 kFrameBufferCount = 3;
+	// Frames the CPU may build ahead of the GPU. When frame N begins, the GPU has finished frame
+	// N - kFramesInFlight, so per-frame data indexed frameIndex() % kFramesInFlight is free again.
+	static constexpr u32 kFramesInFlight = 2;
 
 	Renderer() = default;
 	~Renderer();
@@ -44,10 +56,16 @@ public:
 	Result init(const RendererConfig &config = RendererConfig());
 	void shutdown();
 
-	// Binds the back buffer, sets viewport/scissor and default state, clears colour + depth.
+	// Waits until the GPU has finished frame frameIndex() - kFramesInFlight, binds the back
+	// buffer, applies the default state, clears colour + depth.
 	void beginFrame();
-	// Queues the flip of the back buffer (vsync) and waits for the previous one.
+	// Queues the flip of the frame; shown at the first vblank after the GPU has rendered it.
 	void endFrame();
+
+	// RSX-visible main memory (GCM_LOCATION_CELL, offsets from rsxAddressToOffset), for data the
+	// PPU rewrites often, such as per-frame vertices. nullptr when full or not initialized.
+	void *allocHostMemory(u32 size, u32 alignment = 128);
+	void freeHostMemory(void *ptr);
 
 	void setClearColor(f32 r, f32 g, f32 b, f32 a = 1.0f);
 	void setClearColor(const Color &c) { clearColor_ = c.toARGB32(); }
@@ -66,35 +84,46 @@ public:
 	u32 height() const { return height_; }
 	f32 aspectRatio() const { return aspect_; }
 	gcmContextData *context() const { return context_; }
-	// Number of frames flipped so far; per-frame buffers index by it (N % kFrameBufferCount).
+	// Number of frames ended so far; per-frame data indexes by it (N % kFramesInFlight).
 	u64 frameIndex() const { return frameIndex_; }
 
 private:
 	Result initVideo();
 	Result allocSurfaces();
+	void releaseSurfaces();
+	void recordDefaultState();
+	void initFlip();
 	void setRenderTarget(u32 index);
-	void setDefaultState();
 	void applyCullMode();
-	void waitFlip();
+	void waitLabel(u32 index, u32 value);
 	void waitIdle();
+	static void vblankHandler(u32 head);
+	static void flipHandler(u32 head);
 
 	gcmContextData *context_ = nullptr;
 	void *hostBuffer_ = nullptr;
+	u32 *stateBuffer_ = nullptr;		// default state, called by every beginFrame()
+	u32 stateBufferOffset_ = 0;
+	heap_cntrl hostHeap_ = {};
+	bool hostHeapReady_ = false;
 
 	u32 width_ = 0;
 	u32 height_ = 0;
 	f32 aspect_ = 16.0f / 9.0f;
 
 	u32 colorPitch_ = 0;
-	u32 *colorBuffer_[kFrameBufferCount] = {};
+	void *colorRegion_ = nullptr;		// all colour buffers, one tile region
 	u32 colorOffset_[kFrameBufferCount] = {};
 
 	u32 depthPitch_ = 0;
-	u32 *depthBuffer_ = nullptr;
+	void *depthRegion_ = nullptr;
 	u32 depthOffset_ = 0;
+	bool colorTiled_ = false;
+	bool depthTiled_ = false;
+	bool zcullBound_ = false;
 
 	u32 backBuffer_ = 0;
-	bool firstFlip_ = true;
+	u32 lastPreparedBuffer_ = 0;
 	u64 frameIndex_ = 0;
 	u32 clearColor_ = 0xff000000;	// A8R8G8B8
 	CullMode cullMode_ = CullMode::Back;
