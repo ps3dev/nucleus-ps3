@@ -3,8 +3,9 @@
 A small C++ 3D render engine library for the PlayStation 3, built on
 [PSL1GHT](https://github.com/ps3dev/PSL1GHT). It gives a game a fixed-step game loop, gamepad
 input, a scene graph with frustum culling and a sorted render queue, a quaternion camera, basic
-shapes, textures (procedural or loaded from PNG and JPEG), Cg shaders (offline or compiled at
-run time) and per-pixel Blinn-Phong lighting with a directional light and point lights.
+shapes, textures (procedural or loaded from PNG and JPEG), static glTF 2.0 models (converted
+offline), Cg shaders (offline or compiled at run time) and per-pixel Blinn-Phong lighting with a
+directional light and point lights.
 
 It targets real hardware. The library is plain C++17 without exceptions or RTTI.
 
@@ -13,9 +14,12 @@ libnucleus.a            the engine (namespace nucleus)
 include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
 shaders/                built-in Cg shaders, compiled offline and linked into the library
+tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights,
                         a cut-out fence, glass panes and light halos
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
+samples/model_demo/     glTF models: a house, trees, a metallic knot and a windmill with turning
+                        sails
 ```
 
 ## Building
@@ -28,6 +32,8 @@ export PS3DEV=/path/to/ps3dev
 export PSL1GHT=$PS3DEV
 export PATH=$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin
 ```
+
+`model_demo` also needs `python3` (standard library only) to convert its models.
 
 Then, from the repository root:
 
@@ -87,6 +93,21 @@ Upper row, images from `data/` linked in with `bin2o`:
 The fly camera works as in camera_demo. Cross switches the floor to the mip level test,
 Circle cycles the filter (nearest, bilinear, trilinear), Square cycles anisotropy (1, 4, 16),
 D-pad up switches the present mode (fifo / latest, see below), Start quits.
+
+### model_demo
+
+The models in `samples/model_demo/models/` are converted at build time and linked in. Each one
+stores its glTF data in a different way:
+
+| Model | File | Shows |
+|---|---|---|
+| house | `house.gltf` with `house.bin` and `tiles.jpg` | textured walls, a flat-shaded roof (no normals in the file), a door placed by a node matrix, alpha-blended windows |
+| tree | `tree.glb`, PNG inside | alpha-tested, double-sided leaves with a clamping sampler; seven instances of one model |
+| knot | `knot.gltf`, buffer as a data URI | a metallic material; split into 3 meshes by `--max-vertices 1500` |
+| windmill | `windmill.glb` | a node hierarchy: the sails turn by rotating the `Rotor` node, whose four blades share one mesh; an unlit lamp |
+
+The fly camera works as in camera_demo. Cross switches the point lights, Square pauses, Start
+quits.
 
 ## Writing a game
 
@@ -174,7 +195,8 @@ int main(int, const char **)
 Copy `samples/camera_demo/Makefile` for the build: it links `-lnucleus` and the PSL1GHT
 libraries the engine needs (`-lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule
 -lio -lsysutil -lrt -llv2 -lm`) and finds the engine through `NUCLEUS`, by default two
-directories up. `samples/texture_demo/Makefile` also links in files from `data/` with `bin2o`.
+directories up. `samples/texture_demo/Makefile` also links in files from `data/` with `bin2o`;
+`samples/model_demo/Makefile` converts the glTF models in `models/` and links them in.
 
 ### The frame
 
@@ -329,6 +351,58 @@ if (ok(r)) {
 }
 ```
 
+### Models
+
+`tools/nmdlconv.py` converts a glTF 2.0 model, `.gltf` (buffers and images next to it or as
+data URIs) or `.glb`, into a `.nmdl` file that the console loads without parsing: big-endian,
+vertices in the engine's layout, 16-bit indices.
+
+```sh
+python3 tools/nmdlconv.py model.glb model.nmdl [--scale S] [--max-vertices N]
+```
+
+- The scene's nodes keep their hierarchy, names and translation / rotation / scale; a node
+  matrix is split into these.
+- Every triangle primitive (strips and fans too) becomes a mesh. One with more than 65536
+  vertices is split into several, so big models fit 16-bit indices. A primitive without
+  normals gets flat normals.
+- Materials take the base colour and its texture with the glTF sampler, texture transform
+  offset and scale, alpha mode (`OPAQUE`, `MASK`, `BLEND`) and cutoff, double-sided and
+  `KHR_materials_unlit`. Metallic and roughness are approximated with Blinn-Phong, so shiny
+  metal looks darker than in a PBR viewer.
+- PNG and JPEG images are embedded and decoded on the console, up to 4096x4096.
+- Skins, morph targets, animations, cameras, lights and the normal, occlusion, emissive and
+  metallic-roughness textures are ignored with a warning.
+
+glTF and the engine share their conventions (+Y up, counter-clockwise front faces, uv (0, 0) at
+the top left), so nothing is flipped.
+
+`Model` loads the file and owns its meshes, materials and textures. `load(data, size,
+options)` takes it in memory (e.g. linked in with `bin2o`), `loadFile(path, options)` reads it
+first; both check every size and offset and return `ErrInvalidData` for a broken file.
+`ModelOptions` gives the shaders for every material (`shader`, `lightShader`, and
+`unlitShader` for unlit ones) and the texture options; filter and wrap modes come from the
+file. `instantiate(scene)` adds the model's node tree to a scene and returns its root node, as
+often as needed: the instances share the model's data.
+
+```cpp
+#include "windmill_nmdl.h"	// windmill.nmdl linked in with bin2o
+
+ModelOptions options;
+options.shader = &lit;
+options.lightShader = &litPoint;
+options.unlitShader = &unlit;
+Result r = windmill.load(windmill_nmdl, windmill_nmdl_size, options);
+
+SceneNode *nodes[16];	// at least windmill.nodeCount()
+SceneNode *root = windmill.instantiate(scene, nullptr, nodes);
+root->setPosition(Vector3(2.5f, 0.0f, -9.0f));
+SceneNode *rotor = nodes[windmill.findNode("Rotor")];	// turn it in onUpdate
+```
+
+`material(i)` can be changed after loading, and every instance uses the change. Release the
+model only after its nodes are gone and the GPU is done with it, as for textures.
+
 ### Camera
 
 `Camera` holds a position and a `Quat` orientation. `yaw()`, `pitch()` and `roll()` turn it
@@ -348,5 +422,5 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   the compiler.
 - Alpha-tested textures get mip levels with averaged alpha, so fine cut-out detail can thin
   out in the distance.
-- Not done yet: compressed (DXT) textures, normal maps, model loading,
+- Not done yet: compressed (DXT) textures, normal maps, skinned and animated models,
   shadows, audio, SPU jobs.
