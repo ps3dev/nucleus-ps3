@@ -85,7 +85,7 @@ Upper row, images from `data/` linked in with `bin2o`:
 
 The fly camera works as in camera_demo. Cross switches the floor to the mip level test,
 Circle cycles the filter (nearest, bilinear, trilinear), Square cycles anisotropy (1, 4, 16),
-Start quits.
+D-pad up switches the present mode (fifo / latest, see below), Start quits.
 
 ## Writing a game
 
@@ -210,10 +210,18 @@ down.
   960x1080, 720p, 480 or 576 lines, whichever the display takes first. Set
   `setClearColor()` and `setCullMode()`; `lastFrameStats()` gives draws, vertex binds, texture
   binds and triangles. `finish()` waits until the GPU is idle.
+- Present mode (`RendererConfig::presentMode`, or `setPresentMode()` at run time):
+  `PresentMode::Fifo`, the default, shows every frame in order, one per vblank at most, so the
+  game runs at the display rate (60 fps at 60 Hz). `PresentMode::Latest` shows the newest
+  finished frame at each vblank and drops the others: the CPU and GPU run uncapped, which is
+  for measuring how long a frame takes, not for play.
 - `Input`: up to 7 pads. `held()`, `pressed()` and `released()` take a mask of `Btn*` values;
   `leftStick()` / `rightStick()` return [-1, 1] with a radial dead zone.
 - `DebugText`: on-screen text inside the TV safe area, `print()` / `printf()` return the y of
-  the next line. Lines 0 and 1 belong to the stats overlay (Select toggles it).
+  the next line. Lines 0 and 1 belong to the stats overlay (Select toggles it): FPS, frame
+  time, `cpu` (update and command building), `wait` (`beginFrame()` waiting for the GPU, which
+  in Fifo mode means for the display), fixed steps, draws, binds, triangles and the present
+  mode.
 - `Clock`, `System`: frame timing on the PPU timebase and the XMB exit request; the
   application runs both for you.
 
