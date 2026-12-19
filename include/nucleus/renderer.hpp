@@ -23,22 +23,35 @@ struct RenderStats {
 	u32 textureBinds = 0;	// texture binds that reached the GPU (the rest matched the unit)
 };
 
+// How finished frames reach the screen; the display always flips in vblank (no tearing).
+enum class PresentMode : u8 {
+	// Every frame is shown, in order, one per vblank at most: 60 fps on a 60 Hz display, the
+	// CPU and GPU wait when they get ahead. For games.
+	Fifo,
+	// Each vblank shows the newest finished frame; frames finished in between are never shown.
+	// The CPU and GPU run as fast as they can: for measuring frame cost, not for play (it wastes
+	// work and the frame time varies).
+	Latest,
+};
+
 struct RendererConfig {
 	// Main memory mapped for RSX, laid out as
 	//   [command buffer][state command buffer (64 KiB)][host heap: allocHostMemory()]
 	// It comes out of the ~200 MB the PPU heap and everything else share. Multiple of 1 MiB.
 	u32 hostBufferSize = 16 * 1024 * 1024;
 	u32 commandBufferSize = 0x80000;		// 512 KiB command buffer
+	PresentMode presentMode = PresentMode::Fifo;
 };
 
 // Owns the RSX context, the colour surfaces and the depth buffer (tiled, depth compressed,
 // with Zcull), and the flip scheduling.
 //
 // Flipping: endFrame() queues the frame's flip (gcmSetPrepareFlip) and has the GPU write a
-// label once the frame is rendered; a vblank handler flips to the newest rendered frame
-// (gcmSetFlipImmediate) and the flip handler releases the buffers that left the screen. Before
-// rendering into a buffer the GPU waits until it is released, so the CPU does not wait for
-// flips; it only waits in beginFrame() when it gets kFramesInFlight frames ahead of the GPU.
+// label once the frame is rendered; a vblank handler flips to the next rendered frame
+// (gcmSetFlipImmediate; which one depends on the PresentMode) and the flip handler releases
+// the buffers that left the screen. Before rendering into a buffer the GPU waits until it is
+// released, so the CPU never waits for a flip directly: it waits in beginFrame() when it gets
+// kFramesInFlight frames ahead of the GPU, which in Fifo mode holds both to the display rate.
 //
 // Two-phase lifetime: construct, then init(); shutdown() (or the destructor) releases.
 // There is one RSX: create a single Renderer per process.
@@ -75,6 +88,10 @@ public:
 
 	void setClearColor(f32 r, f32 g, f32 b, f32 a = 1.0f);
 	void setClearColor(const Color &c) { clearColor_ = c.toARGB32(); }
+
+	// Takes effect at the next vblank.
+	void setPresentMode(PresentMode mode);
+	PresentMode presentMode() const;
 
 	// Applied by beginFrame() and immediately when called inside a frame.
 	void setCullMode(CullMode mode);
@@ -161,6 +178,7 @@ private:
 	u64 frameIndex_ = 0;
 	u32 clearColor_ = 0xff000000;	// A8R8G8B8
 	CullMode cullMode_ = CullMode::Back;
+	PresentMode presentMode_ = PresentMode::Fifo;
 	bool inFrame_ = false;
 	RenderStats frameStats_;
 	RenderStats lastStats_;

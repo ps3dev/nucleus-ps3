@@ -19,6 +19,7 @@ constexpr u32 kBytesPerPixel = 4;				// X8R8G8B8 colour, Z24S8 depth
 constexpr u32 kLabelFrameDone = 128;			// frameIndex + 1 of the last frame the GPU finished
 constexpr u32 kLabelPrepared = 129;				// seq << 16 | buffer << 8 | flip queue id
 constexpr u32 kLabelBufferStatus = 130;			// + buffer: kBufferIdle / kBufferBusy
+constexpr u32 kLabelReady = 133;				// + seq % kFrameBufferCount: as kLabelPrepared
 constexpr u32 kLabelWait = 255;
 constexpr u32 kBufferIdle = 0;
 constexpr u32 kBufferBusy = 1;
@@ -45,7 +46,8 @@ struct FlipState {
 	volatile bool pending;		// a flip was issued and has not happened yet
 	volatile u32 displayed;		// buffer on screen
 	volatile u32 flipping;		// buffer of the pending flip
-	volatile u32 lastFlipped;	// kLabelPrepared value of the last flip issued
+	volatile u32 lastSeq;		// frame number (frameIndex + 1) of the last flip issued
+	volatile PresentMode mode;
 };
 FlipState gFlip = {};
 
@@ -97,6 +99,7 @@ Result Renderer::init(const RendererConfig &config)
 		return r;
 	}
 	recordDefaultState();
+	presentMode_ = config.presentMode;
 	initFlip();
 
 	frameIndex_ = 0;
@@ -252,7 +255,10 @@ void Renderer::initFlip()
 	gFlip.displayed = 0;
 	gFlip.flipping = 0;
 	gFlip.pending = false;
-	gFlip.lastFlipped = 0;
+	gFlip.lastSeq = 0;
+	gFlip.mode = presentMode_;
+	for (u32 i = 0; i < kFrameBufferCount; ++i)
+		*label(kLabelReady + i) = 0;
 	__sync();
 	gFlip.active = true;
 
@@ -261,18 +267,31 @@ void Renderer::initFlip()
 	gcmSetFlipHandler(flipHandler);
 }
 
-// At every vblank: show the newest frame the GPU has finished, if it is not on screen yet.
+// At every vblank: show the next frame the GPU has finished, if any. Fifo: the frame after
+// the last one shown, so every frame is shown in order. Latest: the newest, skipping the rest.
+// The labels carry the low 16 bits of the frame number; lastSeq keeps all 32.
 void Renderer::vblankHandler(u32)
 {
 	if (!gFlip.active || gFlip.pending)
 		return;
-	const u32 prepared = *label(kLabelPrepared);
-	if (prepared == gFlip.lastFlipped)
-		return;
+	const u32 last = gFlip.lastSeq;
+	u32 seq, prepared;
+	if (gFlip.mode == PresentMode::Fifo) {
+		seq = last + 1;
+		prepared = *label(kLabelReady + seq % kFrameBufferCount);
+		if ((prepared >> 16) != (seq & 0xffff))
+			return;	// not rendered yet
+	} else {
+		prepared = *label(kLabelPrepared);
+		const u32 ahead = ((prepared >> 16) - last) & 0xffff;
+		if (ahead == 0 || ahead >= 0x8000)
+			return;	// nothing newer than what is on screen
+		seq = last + ahead;
+	}
 	if (gcmSetFlipImmediate(static_cast<u8>(prepared & 0xff)) != 0)
 		return;
 	gFlip.flipping = (prepared >> 8) & 0xff;
-	gFlip.lastFlipped = prepared;
+	gFlip.lastSeq = seq;
 	gFlip.pending = true;
 }
 
@@ -433,8 +452,10 @@ void Renderer::endFrame()
 		usleep(100);
 
 	// Written by the GPU once everything before it is rendered: the vblank handler then flips.
-	const u32 seq = static_cast<u32>((frameIndex_ + 1) & 0xffff);
-	rsxSetWriteBackendLabel(context_, kLabelPrepared, seq << 16 | backBuffer_ << 8 | (static_cast<u32>(qid) & 0xff));
+	const u32 seq = static_cast<u32>(frameIndex_ + 1);
+	const u32 prepared = (seq & 0xffff) << 16 | backBuffer_ << 8 | (static_cast<u32>(qid) & 0xff);
+	rsxSetWriteBackendLabel(context_, kLabelReady + seq % kFrameBufferCount, prepared);
+	rsxSetWriteBackendLabel(context_, kLabelPrepared, prepared);
 	rsxSetWriteBackendLabel(context_, kLabelFrameDone, static_cast<u32>(frameIndex_ + 1));
 	rsxFlushBuffer(context_);
 
@@ -443,6 +464,17 @@ void Renderer::endFrame()
 	++frameIndex_;
 	inFrame_ = false;
 	lastStats_ = frameStats_;
+}
+
+void Renderer::setPresentMode(PresentMode mode)
+{
+	presentMode_ = mode;
+	gFlip.mode = mode;
+}
+
+PresentMode Renderer::presentMode() const
+{
+	return presentMode_;
 }
 
 // Until the label reaches value (wrap-safe), polled.

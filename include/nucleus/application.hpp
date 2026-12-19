@@ -76,7 +76,8 @@ private:
 	f32 fps_ = 0.0f;
 	f32 statTime_ = 0.0f;
 	u32 statFrames_ = 0;
-	f32 cpuMs_ = 0.0f;		// update + render command building, without the flip wait
+	f32 cpuMs_ = 0.0f;		// update + render command building, without waiting for the GPU
+	f32 waitMs_ = 0.0f;		// beginFrame() waiting for the GPU (Fifo: for the display)
 	f32 frameMs_ = 0.0f;
 };
 

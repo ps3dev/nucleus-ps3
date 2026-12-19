@@ -15,6 +15,7 @@
 //
 //   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
 //   R3: reset camera   Cross: floor texture   Circle: filter   Square: anisotropy   Start: quit
+//   D-pad up: present mode (fifo: every frame at 60 Hz / latest: uncapped, for measuring)
 
 #include <stdio.h>
 #include <string.h>
@@ -162,6 +163,9 @@ protected:
 					  : filter_ == TextureFilter::Nearest ? TextureFilter::Bilinear : TextureFilter::Trilinear;
 			applySampler();
 		}
+		if (in.pressed(BtnUp))
+			renderer().setPresentMode(renderer().presentMode() == PresentMode::Fifo ? PresentMode::Latest
+																				  : PresentMode::Fifo);
 		if (in.pressed(BtnSquare)) {
 			anisotropy_ = anisotropy_ == 1 ? 4 : anisotropy_ == 4 ? 16 : 1;
 			applySampler();
@@ -185,7 +189,7 @@ protected:
 		y = t.print(0, y, "4 mip test swz  5 mip test 200x120 lin  6 grid 200x120 lin, 2x2");
 		y = t.printf(0, y, "7 png rgba  8 png over checker  9 png palette+trns  10 jpg (%s)",
 					 tilesFromFile_ ? "file" : "embedded, file failed");
-		t.print(0, y, "X: floor  O: filter  SQ: aniso  START: quit");
+		t.print(0, y, "X: floor  O: filter  SQ: aniso  UP: present mode  START: quit");
 	}
 
 private:

@@ -99,13 +99,16 @@ void Application::frame()
 
 	onUpdate(dt);
 
+	const u64 waitStart = Clock::now();
 	renderer_.beginFrame();
+	const u64 waitTicks = Clock::now() - waitStart;
 	onRender(accumulator_ / config_.fixedStep);
 	if (showStats_)
 		drawStats();
 	debugText_.flush();
 
-	cpuMs_ = static_cast<f32>(Clock::toSeconds(Clock::now() - cpuStart) * 1000.0);
+	cpuMs_ = static_cast<f32>(Clock::toSeconds(Clock::now() - cpuStart - waitTicks) * 1000.0);
+	waitMs_ = static_cast<f32>(Clock::toSeconds(waitTicks) * 1000.0);
 	renderer_.endFrame();
 
 	frameMs_ = dt * 1000.0f;
@@ -124,9 +127,10 @@ void Application::drawStats()
 	t.setColor(1.0f, 1.0f, 0.2f);
 	const RenderStats &rs = renderer_.lastFrameStats();
 	// Two lines (y = 0 and one line down): games start their own text two lines down.
-	const s32 y = t.printf(0, 0, "FPS %5.1f  frame %5.2f ms  cpu %5.2f ms  steps %u", fps_, frameMs_, cpuMs_,
-						   stepsLastFrame_);
-	t.printf(0, y, "draws %u  binds %u  tris %u", rs.drawCalls, rs.vertexBinds, rs.triangles);
+	const s32 y = t.printf(0, 0, "FPS %5.1f  frame %5.2f ms  cpu %5.2f ms  wait %5.2f ms  steps %u", fps_, frameMs_,
+						   cpuMs_, waitMs_, stepsLastFrame_);
+	t.printf(0, y, "draws %u  binds %u  tris %u  present %s", rs.drawCalls, rs.vertexBinds, rs.triangles,
+			 renderer_.presentMode() == PresentMode::Fifo ? "fifo" : "latest");
 	t.setColor(1.0f, 1.0f, 1.0f);
 }
 
