@@ -32,6 +32,9 @@ int Application::run(const AppConfig &config)
 	while (running_ && !System::quitRequested())
 		frame();
 
+	// The GPU may still be drawing the last frames: let it finish before the game frees what
+	// those frames read.
+	renderer_.finish();
 	onShutdown();
 	shutdownEngine();
 	return 0;

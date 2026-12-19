@@ -401,6 +401,7 @@ void Renderer::beginFrame()
 	inFrame_ = true;
 	frameStats_ = RenderStats();
 	invalidateVertexBindings();
+	invalidateTextureBindings();
 
 	// The GPU waits until the back buffer has left the screen, then claims it.
 	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
@@ -410,8 +411,10 @@ void Renderer::beginFrame()
 	rsxSetCallCommand(context_, stateBufferOffset_);
 	applyCullMode();
 
-	// Mesh data is written by the PPU between frames; drop stale vertex cache lines once per frame.
+	// Mesh and texture data is written by the PPU between frames; drop stale cache lines once
+	// per frame.
 	rsxInvalidateVertexCache(context_);
+	rsxInvalidateTextureCache(context_, GCM_INVALIDATE_TEXTURE);
 
 	rsxSetClearColor(context_, clearColor_);
 	rsxSetClearDepthStencil(context_, 0xffffff00);
@@ -447,6 +450,12 @@ void Renderer::waitLabel(u32 index, u32 value)
 {
 	while (static_cast<s32>(*label(index) - value) < 0)
 		usleep(100);
+}
+
+void Renderer::finish()
+{
+	if (context_)
+		waitIdle();
 }
 
 void Renderer::waitIdle()

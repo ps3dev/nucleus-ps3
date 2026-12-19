@@ -259,6 +259,7 @@ void DebugText::flush()
 	tex.location = GCM_LOCATION_RSX;
 	tex.offset = textureOffset_;
 	rsxLoadTexture(ctx, static_cast<u8>(texUnit_), &tex);
+	renderer_->invalidateTextureBinding(static_cast<u32>(texUnit_));
 	rsxTextureControl(ctx, static_cast<u8>(texUnit_), GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
 	rsxTextureFilter(ctx, static_cast<u8>(texUnit_), 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST,
 					 GCM_TEXTURE_CONVOLUTION_QUINCUNX);

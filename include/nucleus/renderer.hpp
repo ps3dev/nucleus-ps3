@@ -20,6 +20,7 @@ struct RenderStats {
 	u32 drawCalls = 0;
 	u32 triangles = 0;
 	u32 vertexBinds = 0;	// draws that had to bind their vertex arrays (the rest reused them)
+	u32 textureBinds = 0;	// texture binds that reached the GPU (the rest matched the unit)
 };
 
 struct RendererConfig {
@@ -47,6 +48,7 @@ public:
 	// Frames the CPU may build ahead of the GPU. When frame N begins, the GPU has finished frame
 	// N - kFramesInFlight, so per-frame data indexed frameIndex() % kFramesInFlight is free again.
 	static constexpr u32 kFramesInFlight = 2;
+	static constexpr u32 kTextureUnits = 16;	// fragment texture units
 
 	Renderer() = default;
 	~Renderer();
@@ -62,6 +64,9 @@ public:
 	void beginFrame();
 	// Queues the flip of the frame; shown at the first vblank after the GPU has rendered it.
 	void endFrame();
+	// Waits until the GPU has executed every command sent so far, e.g. before freeing meshes or
+	// textures it may still read. Application calls it before onShutdown.
+	void finish();
 
 	// RSX-visible main memory (GCM_LOCATION_CELL, offsets from rsxAddressToOffset), for data the
 	// PPU rewrites often, such as per-frame vertices. nullptr when full or not initialized.
@@ -90,6 +95,21 @@ public:
 	bool vertexBindingsMatch(u32 vertexOffset) const { return boundVertexOffset_ == vertexOffset; }
 	void setVertexBindings(u32 vertexOffset) { boundVertexOffset_ = vertexOffset; ++frameStats_.vertexBinds; }
 	void invalidateVertexBindings() { boundVertexOffset_ = kNoBinding; }
+
+	// Texture bound to each fragment unit by Texture::bind, as a key of texture and sampler.
+	// Code that loads a texture unit itself calls invalidateTextureBinding(unit); beginFrame()
+	// clears them all (and invalidates the GPU texture cache, so texels written between frames
+	// are seen).
+	bool textureBindingMatches(u32 unit, u64 key) const { return unit < kTextureUnits && boundTexture_[unit] == key; }
+	void setTextureBinding(u32 unit, u64 key)
+	{
+		if (unit < kTextureUnits) {
+			boundTexture_[unit] = key;
+			++frameStats_.textureBinds;
+		}
+	}
+	void invalidateTextureBinding(u32 unit) { if (unit < kTextureUnits) boundTexture_[unit] = 0; }
+	void invalidateTextureBindings() { for (u64 &k : boundTexture_) k = 0; }
 	const RenderStats &frameStats() const { return frameStats_; }
 	const RenderStats &lastFrameStats() const { return lastStats_; }
 
@@ -147,6 +167,7 @@ private:
 	u32 labelValue_ = 1;
 	static constexpr u32 kNoBinding = ~0u;
 	u32 boundVertexOffset_ = kNoBinding;
+	u64 boundTexture_[kTextureUnits] = {};	// 0: unknown (texture ids start at 1)
 };
 
 } // namespace nucleus

@@ -122,6 +122,18 @@ Result Scene::init(u32 maxNodes, u32 maxDraws)
 		return Result::ErrOutOfMemory;
 	}
 
+	const u32 white = 0xffffffffu;
+	TextureOptions whiteOptions;
+	whiteOptions.mipmaps = false;
+	Result r = white_.create(&white, 1, 1, whiteOptions);
+	if (!ok(r)) {
+		free(nodes_);
+		free(draws_);
+		nodes_ = nullptr;
+		draws_ = nullptr;
+		return r;
+	}
+
 	capacity_ = maxNodes;
 	maxDraws_ = maxDraws;
 	freeList_ = nullptr;
@@ -143,6 +155,7 @@ void Scene::release()
 		nodes_[i].~SceneNode();
 	free(nodes_);
 	free(draws_);
+	white_.release();
 	nodes_ = nullptr;
 	draws_ = nullptr;
 	capacity_ = 0;
@@ -316,6 +329,12 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 		const Color &s = mat->specular;
 		shader.setVertexConst(ctx, p.materialDiffuse, Vector4(d.r, d.g, d.b, d.a));
 		shader.setVertexConst(ctx, p.materialSpecular, Vector4(s.r, s.g, s.b, mat->shininess));
+		if (p.uvTransform)
+			shader.setVertexConst(ctx, p.uvTransform, mat->uvTransform);
+		if (p.diffuseMap >= 0) {
+			const Texture *map = mat->diffuseMap && mat->diffuseMap->valid() ? mat->diffuseMap : &white_;
+			map->bind(renderer, static_cast<u32>(p.diffuseMap));
+		}
 		boundMaterial = mat;
 	}
 

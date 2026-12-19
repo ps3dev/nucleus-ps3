@@ -14,8 +14,8 @@ class ShaderProgram;
 namespace BuiltinShaders {
 
 enum class Id {
-	// Vertex colour times materialDiffuse.
-	//   uses modelViewProj, materialDiffuse
+	// Vertex colour times materialDiffuse times the diffuse map.
+	//   uses modelViewProj, materialDiffuse, uvTransform, diffuseMap
 	Unlit,
 	// Debug: view-space normal as colour (rgb = n * 0.5 + 0.5) times materialDiffuse.
 	// Shows the shape of unlit geometry and verifies normals before lighting.

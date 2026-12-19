@@ -148,6 +148,8 @@ Result ShaderProgram::finishSetup()
 	standard_.normalMatrix = vertexConst("normalMatrix");
 	standard_.materialDiffuse = vertexConst("materialDiffuse");
 	standard_.materialSpecular = vertexConst("materialSpecular");
+	standard_.uvTransform = vertexConst("uvTransform");
+	standard_.diffuseMap = textureUnit("diffuseMap");
 	standard_.lightPosition = vertexConst("lightPosition");
 	standard_.lightColor = vertexConst("lightColor");
 	standard_.ambientColor = fragmentConst("ambientColor");

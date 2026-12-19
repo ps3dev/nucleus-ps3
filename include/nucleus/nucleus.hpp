@@ -12,6 +12,7 @@
 #include <nucleus/shader.hpp>
 #include <nucleus/builtin_shaders.hpp>
 #include <nucleus/mesh.hpp>
+#include <nucleus/texture.hpp>
 #include <nucleus/primitives.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/fly_camera.hpp>

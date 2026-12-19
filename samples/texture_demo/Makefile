@@ -1,0 +1,82 @@
+#---------------------------------------------------------------------------------
+# texture_demo: texture tests (layouts, mip levels, filtering), linking libnucleus.a
+#---------------------------------------------------------------------------------
+.SUFFIXES:
+
+ifeq ($(strip $(PSL1GHT)),)
+$(error "Please set PSL1GHT in your environment. export PSL1GHT=<path>")
+endif
+
+include $(PSL1GHT)/ppu_rules
+
+TARGET		:=	$(notdir $(CURDIR))
+BUILD		:=	build
+SOURCES		:=	source
+INCLUDES	:=
+
+TITLE		:=	nucleus texture demo
+APPID		:=	NUCL00002
+CONTENTID	:=	UP0001-$(APPID)_00-0000000000000000
+
+# the repository root: holds include/ and lib/ of the engine (set once, in the first pass)
+ifeq ($(strip $(NUCLEUS)),)
+export NUCLEUS	:=	$(abspath $(CURDIR)/../..)
+endif
+
+CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
+CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
+LDFLAGS		=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
+
+LIBS		:=	-lnucleus -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
+LIBDIRS		:=	$(NUCLEUS)
+
+#---------------------------------------------------------------------------------
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+#---------------------------------------------------------------------------------
+
+export OUTPUT	:=	$(CURDIR)/$(TARGET)
+export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export DEPSDIR	:=	$(CURDIR)/$(BUILD)
+export BUILDDIR	:=	$(CURDIR)/$(BUILD)
+
+CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+export LD		:=	$(CXX)
+export OFILES	:=	$(CPPFILES:.cpp=.o)
+
+export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
+					$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
+					$(LIBPSL1GHT_INC) \
+					-I$(CURDIR)/$(BUILD)
+
+export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
+					$(LIBPSL1GHT_LIB)
+
+.PHONY: $(BUILD) clean run pkg
+
+$(BUILD):
+	@[ -d $@ ] || mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+clean:
+	@echo clean ...
+	@rm -fr $(BUILD) $(OUTPUT).elf $(OUTPUT).self $(OUTPUT).fake.self $(OUTPUT).pkg $(OUTPUT).gnpdrm.pkg
+
+run:
+	ps3load $(OUTPUT).self
+
+pkg: $(BUILD) $(OUTPUT).pkg
+
+#---------------------------------------------------------------------------------
+else
+#---------------------------------------------------------------------------------
+
+DEPENDS	:=	$(OFILES:.o=.d)
+
+$(OUTPUT).self: $(OUTPUT).elf
+$(OUTPUT).elf: $(OFILES) $(NUCLEUS)/lib/libnucleus.a
+
+-include $(DEPENDS)
+
+#---------------------------------------------------------------------------------
+endif
+#---------------------------------------------------------------------------------

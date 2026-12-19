@@ -5,6 +5,7 @@
 #include <rsx/gcm_sys.h>
 
 #include <nucleus/light.hpp>
+#include <nucleus/texture.hpp>
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
 
@@ -97,6 +98,8 @@ public:
 	Scene(const Scene &) = delete;
 	Scene &operator=(const Scene &) = delete;
 
+	// Reserves the node pool and render queue, and creates the 1 x 1 white texture bound for
+	// materials without a diffuse map.
 	Result init(u32 maxNodes = 1024, u32 maxDraws = 1024);
 	void release();
 
@@ -153,6 +156,7 @@ private:
 
 	Lighting lighting_;
 	FrameLights frameLights_ = {};
+	Texture white_;		// 1 x 1, bound for materials without a diffuse map
 
 	SceneStats stats_;
 };

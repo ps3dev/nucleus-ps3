@@ -33,6 +33,9 @@ public:
 		rsxProgramConst *normalMatrix = nullptr;	// float4x4: inverse transpose of modelView, upper 3x3
 		rsxProgramConst *materialDiffuse = nullptr;	// float4
 		rsxProgramConst *materialSpecular = nullptr;	// float4: rgb, shininess in w
+		rsxProgramConst *uvTransform = nullptr;		// float4: uv * xy + zw (Material::uvTransform)
+		// Fragment texture unit of sampler2D diffuseMap (Material::diffuseMap); -1 when absent.
+		s32 diffuseMap = -1;
 		// Vertex program, per point light pass (see Material::lightShader), view space.
 		rsxProgramConst *lightPosition = nullptr;		// float4: xyz, w = 1 / range^2
 		rsxProgramConst *lightColor = nullptr;			// float4: rgb
