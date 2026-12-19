@@ -6,9 +6,11 @@
 // unchanged as TEXCOORD3 / TEXCOORD4: a constant interpolates to itself. Vertex constants are
 // registers, cheap to set per light; a fragment constant would mean patching fragment ucode.
 // The base pass ignores both outputs.
+// uvTransform scales (xy) and offsets (zw) the mesh UVs for the diffuse map, as in Unlit.
 void main(float3 position : POSITION,
 		  float3 normal : NORMAL,
 		  float4 color : COLOR0,
+		  float2 uv : TEXCOORD0,
 		  uniform float4x4 modelViewProj,
 		  uniform float4x4 modelView,
 		  uniform float4x4 normalMatrix,
@@ -16,12 +18,14 @@ void main(float3 position : POSITION,
 		  uniform float4 materialSpecular,
 		  uniform float4 lightPosition,
 		  uniform float4 lightColor,
+		  uniform float4 uvTransform,
 		  out float4 oPosition : POSITION,
 		  out float3 oViewPos : TEXCOORD0,
 		  out float3 oNormal : TEXCOORD1,
 		  out float4 oSpecular : TEXCOORD2,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
+		  out float2 oUv : TEXCOORD5,
 		  out float4 oDiffuse : COLOR0)
 {
 	float4 p = float4(position, 1.0f);
@@ -32,4 +36,5 @@ void main(float3 position : POSITION,
 	oSpecular = materialSpecular;
 	oLightPosition = lightPosition;
 	oLightColor = lightColor;
+	oUv = uv * uvTransform.xy + uvTransform.zw;
 }

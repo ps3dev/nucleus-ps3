@@ -3,14 +3,17 @@
 //   lightPosition: view space xyz, w = 1 / range^2
 //   lightColor:    rgb, premultiplied by intensity
 // Falloff (1 - (d / range)^2)^2 reaches exactly zero at range, so the pass adds nothing
-// outside the light's sphere. No uniforms: nothing to patch per light.
+// outside the light's sphere. The only uniform is the diffuse map (a texture unit, nothing
+// to patch per light); it multiplies the material's diffuse colour as in the base pass.
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
 		  float4 materialSpecular : TEXCOORD2,
 		  float4 lightPosition : TEXCOORD3,
 		  float4 lightColor : TEXCOORD4,
+		  float2 uv : TEXCOORD5,
 		  float4 materialDiffuse : COLOR0,
+		  uniform sampler2D diffuseMap,
 		  out float4 oColor : COLOR0)
 {
 	float3 n = normalize(normal);
@@ -22,5 +25,6 @@ void main(float3 viewPos : TEXCOORD0,
 
 	float window = saturate(1.0f - dot(d, d) * lightPosition.w);
 	float3 c = lightColor.rgb * (window * window);
-	oColor = float4((materialDiffuse.rgb * k.y + materialSpecular.rgb * k.z) * c, 0.0f);
+	float3 albedo = materialDiffuse.rgb * tex2D(diffuseMap, uv).rgb;
+	oColor = float4((albedo * k.y + materialSpecular.rgb * k.z) * c, 0.0f);
 }

@@ -3,10 +3,12 @@
 //   field of cubes, lit by a directional light and twelve point lights (one additive pass
 //   each, multi-pass forward): three coloured lights circle the row (small unlit spheres show
 //   where they are), one sits in the sun and eight hover over the field of cubes.
+//   The floor has a checker and the six primitives a grid texture (D-pad right: off/on), lit
+//   in the base pass and every point light pass.
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
-//   L3: boost   R3: reset camera   D-pad left: invert Y
+//   L3: boost   R3: reset camera   D-pad left: invert Y   D-pad right: textures
 //   Circle: directional light   Cross: point lights   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
@@ -66,6 +68,10 @@ protected:
 		if (ok(r))
 			r = createMeshes();
 		if (ok(r))
+			r = Textures::createChecker(floorTex_, 256, 8, Color(1.0f, 1.0f, 1.0f), Color(0.6f, 0.6f, 0.62f));
+		if (ok(r))
+			r = Textures::createGrid(gridTex_, 256, 256, 32, 4, Color(1.0f, 1.0f, 1.0f), Color(0.2f, 0.3f, 0.55f));
+		if (ok(r))
 			r = scene_.init(512, 512);
 		if (!ok(r))
 			return r;
@@ -74,6 +80,7 @@ protected:
 		floorMat_.diffuse = Color(0.5f, 0.52f, 0.55f);
 		floorMat_.specular = Color(0.15f, 0.15f, 0.15f);
 		floorMat_.shininess = 16.0f;
+		floorMat_.uvTransform = Vector4(20.0f, 20.0f, 0.0f, 0.0f);	// 160 one-unit squares across
 		shapeMat_.shader = &lit_;
 		shapeMat_.diffuse = Color(0.85f, 0.85f, 0.85f);
 		shapeMat_.specular = Color(0.9f, 0.9f, 0.9f);
@@ -92,6 +99,7 @@ protected:
 			markerMat_[i].diffuse = kOrbitLightColors[i];
 		}
 
+		applyTextures();
 		r = buildScene();
 		if (!ok(r))
 			return r;
@@ -106,6 +114,8 @@ protected:
 	void onShutdown() override
 	{
 		scene_.release();
+		gridTex_.release();
+		floorTex_.release();
 		for (Mesh &m : meshes_)
 			m.release();
 		litPoint_.release();
@@ -122,6 +132,10 @@ protected:
 			paused_ = !paused_;
 		if (in.pressed(BtnLeft))
 			fly_.settings().invertY = !fly_.settings().invertY;
+		if (in.pressed(BtnRight)) {
+			texturesOn_ = !texturesOn_;
+			applyTextures();
+		}
 		if (in.pressed(BtnCircle))
 			scene_.lighting().directional.enabled = !scene_.lighting().directional.enabled;
 		if (in.pressed(BtnCross)) {
@@ -162,9 +176,9 @@ protected:
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
 					 st.nodes, st.candidates, st.culled, st.drawn, st.dropped);
-		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f",
+		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
 					 scene_.lighting().directional.enabled ? "on" : "off", pointLightsOn_ ? "on" : "off",
-					 shininess_);
+					 shininess_, texturesOn_ ? "on" : "off");
 		y = t.printf(0, y, "light passes %u  light draws %u", st.lightPasses, st.lightDraws);
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
@@ -178,11 +192,17 @@ protected:
 					 paused_ ? "  [paused]" : "");
 		t.setColor(0.7f, 0.7f, 0.7f);
 		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost  R3: reset");
-		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: invert Y");
+		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: invert Y  RIGHT: textures");
 		t.print(0, y, "TRI: cull  SQ: pause  START: quit");
 	}
 
 private:
+	void applyTextures()
+	{
+		floorMat_.diffuseMap = texturesOn_ ? &floorTex_ : nullptr;
+		shapeMat_.diffuseMap = texturesOn_ ? &gridTex_ : nullptr;
+	}
+
 	Result createMeshes()
 	{
 		Result r = Primitives::createCube(meshes_[MeshCube], 1.0f);
@@ -309,6 +329,8 @@ private:
 	ShaderProgram lit_;
 	ShaderProgram litPoint_;
 	Mesh meshes_[MeshCount];
+	Texture floorTex_;
+	Texture gridTex_;
 	Material floorMat_;
 	Material shapeMat_;
 	Material warmMat_;
@@ -328,6 +350,7 @@ private:
 	f32 time_ = 0.0f;
 	f32 shininess_ = 32.0f;
 	bool pointLightsOn_ = true;
+	bool texturesOn_ = true;
 	bool paused_ = false;
 };
 

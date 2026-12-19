@@ -22,15 +22,15 @@ enum class Id {
 	//   uses modelViewProj, normalMatrix, materialDiffuse
 	Normals,
 	// Lit base pass: per-pixel Blinn-Phong in view space, ambient plus diffuse and specular
-	// from the directional light. Colour = vertex colour * materialDiffuse * light +
-	// materialSpecular.rgb * specular light (shininess in w).
+	// from the directional light. Colour = vertex colour * materialDiffuse * diffuse map *
+	// light + materialSpecular.rgb * specular light (shininess in w).
 	//   uses modelViewProj, modelView, normalMatrix, materialDiffuse, materialSpecular,
-	//   ambientColor, dirLightDirection, dirLightColor
+	//   uvTransform, diffuseMap, ambientColor, dirLightDirection, dirLightColor
 	Lit,
 	// Point light pass for Lit: one point light's diffuse and specular, drawn additively over
 	// the base pass (set it as Material::lightShader). Same vertex program as Lit.
 	//   uses modelViewProj, modelView, normalMatrix, materialDiffuse, materialSpecular,
-	//   lightPosition, lightColor
+	//   uvTransform, diffuseMap, lightPosition, lightColor
 	LitPoint,
 };
 
