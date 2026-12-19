@@ -1,0 +1,654 @@
+#!/usr/bin/env python3
+"""Convert a glTF 2.0 model (.gltf with its buffers and images, or .glb) into a nucleus .nmdl file.
+
+The .nmdl file is what nucleus::Model loads on the PS3: the node hierarchy of the glTF scene,
+vertices in the engine's Vertex layout and 16-bit indices, big-endian, ready to copy into RSX
+memory, plus materials and their textures (the PNG / JPEG files embedded as they are, decoded on
+the console). Only the Python 3 standard library is needed.
+
+    nmdlconv.py model.gltf|model.glb model.nmdl [--scale S] [--max-vertices N]
+
+What it converts:
+  - the scene: glTF "scene" (else the first one); its nodes keep their hierarchy, names and
+    translation / rotation / scale (a node matrix is split into these). Nodes outside the
+    scene, and meshes and materials no scene node uses, are left out.
+  - meshes: every triangle primitive (also strips and fans) becomes a mesh; one with more than
+    --max-vertices (65536) vertices is split into several, so 16-bit indices always suffice.
+    POSITION, NORMAL, TEXCOORD_0 and COLOR_0 are read (float, or normalized integers; sparse
+    accessors too). Without NORMAL the primitive gets flat normals, as glTF specifies.
+  - materials: baseColorFactor -> diffuse, baseColorTexture -> diffuse map (with its sampler,
+    and KHR_texture_transform offset / scale -> uvTransform), alphaMode / alphaCutoff -> blend
+    mode, doubleSided, KHR_materials_unlit -> unlit flag. Metallic / roughness factors are
+    approximated with Blinn-Phong: roughness sets the shininess and the specular strength,
+    metallic tints the specular with the base colour and darkens the diffuse (unlit
+    materials keep the base colour). Primitives without a material get a white one.
+  - ignored, with a warning: skins, morph targets, animations, cameras, lights, normal /
+    occlusion / emissive / metallic-roughness textures, texture coordinates other than
+    TEXCOORD_0, points and lines. Images other than PNG and JPEG are dropped.
+
+glTF and the engine agree on the conventions (right-handed, +Y up, counter-clockwise front
+faces, uv (0, 0) at the top left of the image), so nothing is flipped.
+
+The format (version 2), all values big-endian, every block 16-byte aligned:
+  header    char magic[4] "NMDL"; u32 version, meshCount, materialCount, textureCount,
+            nodeCount; u32 0[2]                                                   (32 bytes)
+  materials f32 diffuse[4], specular[3], shininess; s32 texture (-1: none); u32 blend
+            (0 opaque, 1 alpha test, 2 alpha blend); f32 alphaCutoff; u32 flags (1: double
+            sided, 2: unlit); f32 uvTransform[4] (uv * xy + zw)                (64 bytes each)
+  textures  u32 offset, size: an embedded PNG / JPEG file (textures may share one);
+            u8 filter (0 nearest, 1 bilinear, 2 trilinear), wrapU, wrapV (0 repeat, 1 mirror,
+            2 clamp), 0; u32 0                                                 (16 bytes each)
+  nodes     s32 parent (-1: a root; always a lower index); u32 firstMesh, meshCount;
+            f32 translation[3], rotation[4] (quaternion x, y, z, w), scale[3]; u32 0[3];
+            char name[32] (zero-terminated, cut to 31 bytes)                   (96 bytes each)
+  meshes    u32 material, vertexCount, indexCount, offset: vertexCount vertices
+            (f32 position[3], normal[3], uv[2]; u8 rgba[4]: 36 bytes), then the u16 indices
+                                                                               (16 bytes each)
+"""
+
+import argparse
+import base64
+import binascii
+import json
+import math
+import os
+import struct
+import sys
+import urllib.parse
+
+MAGIC = b"NMDL"
+VERSION = 2
+BLEND_OPAQUE, BLEND_ALPHA_TEST, BLEND_ALPHA_BLEND = 0, 1, 2
+FLAG_DOUBLE_SIDED, FLAG_UNLIT = 1, 2
+FILTER_NEAREST, FILTER_BILINEAR, FILTER_TRILINEAR = 0, 1, 2
+WRAP_REPEAT, WRAP_MIRROR, WRAP_CLAMP = 0, 1, 2
+MAX_SIZE = 4096  # Texture::kMaxSize
+NAME_SIZE = 32
+
+COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+COMPONENT_TYPES = {  # componentType: struct format, size, normalization divisor (signed: negative)
+    5120: ("b", 1, -127.0), 5121: ("B", 1, 255.0), 5122: ("h", 2, -32767.0),
+    5123: ("H", 2, 65535.0), 5125: ("I", 4, None), 5126: ("f", 4, None),
+}
+WRAPS = {10497: WRAP_REPEAT, 33648: WRAP_MIRROR, 33071: WRAP_CLAMP}
+NEAREST, LINEAR = 9728, 9729
+NEAREST_MIPMAP_NEAREST, LINEAR_MIPMAP_NEAREST = 9984, 9985
+
+warned = set()
+
+
+def fail(message):
+    sys.exit(f"nmdlconv: {message}")
+
+
+def warn(message):
+    if message not in warned:
+        warned.add(message)
+        print(f"nmdlconv: warning: {message}", file=sys.stderr)
+
+
+def read_file(path, what):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError as e:
+        fail(f"{what}: cannot read {path}: {e.strerror}")
+
+
+class Gltf:
+    def __init__(self, path):
+        self.base = os.path.dirname(os.path.abspath(path))
+        data = read_file(path, "model")
+        self.bin = None
+        if data[:4] == b"glTF":
+            if len(data) < 20:
+                fail(f"{path}: truncated .glb")
+            version, length = struct.unpack("<II", data[4:12])
+            if version != 2:
+                fail(f"{path}: .glb version {version}, only 2 is supported")
+            at, text = 12, None
+            while at + 8 <= min(length, len(data)):
+                size, kind = struct.unpack("<II", data[at:at + 8])
+                chunk = data[at + 8:at + 8 + size]
+                if len(chunk) != size:
+                    fail(f"{path}: truncated .glb chunk")
+                if kind == 0x4E4F534A and text is None:
+                    text = chunk
+                elif kind == 0x004E4942 and self.bin is None:
+                    self.bin = chunk
+                at += 8 + ((size + 3) & ~3)
+            if text is None:
+                fail(f"{path}: .glb without a JSON chunk")
+        else:
+            text = data
+        try:
+            self.json = json.loads(text.decode("utf-8-sig"))
+        except (UnicodeDecodeError, ValueError) as e:
+            fail(f"{path}: not glTF JSON: {e}")
+        if not isinstance(self.json, dict):
+            fail(f"{path}: not glTF JSON")
+        version = str(self.json.get("asset", {}).get("version", ""))
+        if not version.startswith("2."):
+            fail(f"{path}: glTF version {version or '?'}, only 2.x is supported")
+        supported = {"KHR_texture_transform", "KHR_materials_unlit"}
+        for ext in self.json.get("extensionsRequired", []):
+            if ext not in supported:
+                fail(f"{path}: requires the unsupported extension {ext}")
+        self.buffers = {}
+
+    def array(self, key):
+        return self.json.get(key, [])
+
+    def item(self, key, index):
+        items = self.array(key)
+        if not isinstance(index, int) or not 0 <= index < len(items):
+            fail(f"{key}[{index}] does not exist")
+        return items[index]
+
+    def uri_data(self, uri, what):
+        if uri.startswith("data:"):
+            header, _, payload = uri.partition(",")
+            if not header.endswith(";base64"):
+                fail(f"{what}: only base64 data URIs are supported")
+            try:
+                return base64.b64decode(payload)
+            except (ValueError, binascii.Error):
+                fail(f"{what}: bad base64 data")
+        return read_file(os.path.join(self.base, urllib.parse.unquote(uri)), what)
+
+    def buffer(self, index):
+        if index not in self.buffers:
+            b = self.item("buffers", index)
+            if "uri" in b:
+                data = self.uri_data(b["uri"], f"buffer {index}")
+            elif index == 0 and self.bin is not None:
+                data = self.bin
+            else:
+                fail(f"buffer {index} has no data")
+            if len(data) < b.get("byteLength", 0):
+                fail(f"buffer {index}: {len(data)} bytes, byteLength says {b['byteLength']}")
+            self.buffers[index] = data
+        return self.buffers[index]
+
+    def view(self, index):
+        v = self.item("bufferViews", index)
+        data = self.buffer(v.get("buffer"))
+        start = v.get("byteOffset", 0)
+        end = start + v.get("byteLength", 0)
+        if end > len(data):
+            fail(f"bufferView {index} lies outside its buffer")
+        return data, start, end, v.get("byteStride")
+
+    def read_raw(self, view, offset, count, comps, ctype, what):
+        fmt, size, _ = COMPONENT_TYPES[ctype]
+        data, start, end, stride = self.view(view)
+        element = comps * size
+        stride = stride or element
+        first = start + offset
+        if count and first + stride * (count - 1) + element > end:
+            fail(f"{what}: data lies outside its bufferView")
+        if stride == element:
+            return list(struct.iter_unpack(f"<{comps}{fmt}", data[first:first + element * count]))
+        return [struct.unpack_from(f"<{comps}{fmt}", data, first + i * stride) for i in range(count)]
+
+    def accessor(self, index, what):
+        a = self.item("accessors", index)
+        what = f"{what} (accessor {index})"
+        ctype = a.get("componentType")
+        if ctype not in COMPONENT_TYPES:
+            fail(f"{what}: component type {ctype} is not supported")
+        comps = COMPONENTS.get(a.get("type"))
+        if comps is None:
+            fail(f"{what}: type {a.get('type')} is not supported")
+        count = a.get("count", 0)
+        if "bufferView" in a:
+            values = self.read_raw(a["bufferView"], a.get("byteOffset", 0), count, comps, ctype, what)
+        else:
+            values = [(0,) * comps] * count
+        sparse = a.get("sparse")
+        if sparse:
+            n = sparse.get("count", 0)
+            si, sv = sparse.get("indices", {}), sparse.get("values", {})
+            if si.get("componentType") not in (5121, 5123, 5125):
+                fail(f"{what}: bad sparse index type")
+            indices = self.read_raw(si.get("bufferView"), si.get("byteOffset", 0), n, 1, si["componentType"], what)
+            replaced = self.read_raw(sv.get("bufferView"), sv.get("byteOffset", 0), n, comps, ctype, what)
+            values = list(values)
+            for (i,), v in zip(indices, replaced):
+                if i >= count:
+                    fail(f"{what}: sparse index {i} out of range")
+                values[i] = v
+        divisor = COMPONENT_TYPES[ctype][2]
+        if a.get("normalized") and divisor:
+            if divisor > 0:
+                values = [tuple(x / divisor for x in v) for v in values]
+            else:
+                values = [tuple(max(x / -divisor, -1.0) for x in v) for v in values]
+        return values
+
+
+def sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def normalized(v, fallback=(0.0, 1.0, 0.0)):
+    length = math.sqrt(dot(v, v))
+    return (v[0] / length, v[1] / length, v[2] / length) if length > 1e-20 else fallback
+
+
+def triangle_list(mode, indices):
+    if mode == 4:
+        return indices[:len(indices) - len(indices) % 3]
+    out = []
+    if mode == 5:  # strip: every other triangle is wound the other way
+        for i in range(len(indices) - 2):
+            a, b, c = indices[i:i + 3]
+            out += (a, b, c) if i % 2 == 0 else (b, a, c)
+    else:  # 6, fan
+        for i in range(1, len(indices) - 1):
+            out += (indices[0], indices[i], indices[i + 1])
+    return out
+
+
+def color_byte(x):
+    return max(0, min(255, int(round(x * 255.0))))
+
+
+def convert_primitive(gltf, prim, what, max_vertices):
+    """Returns a list of (vertex bytes, index list, vertex count) meshes."""
+    mode = prim.get("mode", 4)
+    if mode not in (4, 5, 6):
+        warn(f"{what}: points and lines are not supported, skipped")
+        return []
+    attributes = prim.get("attributes", {})
+    if "POSITION" not in attributes:
+        warn(f"{what}: no POSITION, skipped")
+        return []
+    if prim.get("targets"):
+        warn(f"{what}: morph targets are ignored")
+    if "JOINTS_0" in attributes:
+        warn(f"{what}: skinning is ignored")
+    positions = gltf.accessor(attributes["POSITION"], f"{what} POSITION")
+    count = len(positions)
+    if positions and len(positions[0]) != 3:
+        fail(f"{what}: POSITION must be VEC3")
+
+    def optional(name, comps):
+        if name not in attributes:
+            return None
+        values = gltf.accessor(attributes[name], f"{what} {name}")
+        if len(values) != count:
+            fail(f"{what}: {name} has {len(values)} values, POSITION {count}")
+        if values and len(values[0]) < comps:
+            fail(f"{what}: {name} has too few components")
+        return values
+
+    normals = optional("NORMAL", 3)
+    uvs = optional("TEXCOORD_0", 2)
+    colors = optional("COLOR_0", 3)
+
+    if "indices" in prim:
+        indices = [i for (i,) in gltf.accessor(prim["indices"], f"{what} indices")]
+        if any(i >= count for i in indices):
+            fail(f"{what}: index out of range")
+    else:
+        indices = list(range(count))
+    indices = triangle_list(mode, indices)
+
+    def vertex(i, normal):
+        p = positions[i]
+        n = normalized(normals[i]) if normals else normal
+        u, v = uvs[i][:2] if uvs else (0.0, 0.0)
+        if colors:
+            c = colors[i]
+            rgba = (color_byte(c[0]), color_byte(c[1]), color_byte(c[2]), color_byte(c[3]) if len(c) > 3 else 255)
+        else:
+            rgba = (255, 255, 255, 255)
+        return struct.pack(">8f4B", p[0], p[1], p[2], n[0], n[1], n[2], u, v, *rgba)
+
+    # Corners are keys into the vertex cache. With normals a corner is a glTF vertex; without,
+    # the flat normal belongs to the triangle, so every corner is a vertex of its own.
+    meshes, remap, vertices, out = [], {}, [], []
+
+    def flush():
+        if out:
+            meshes.append((b"".join(vertices), list(out), len(vertices)))
+        remap.clear()
+        vertices.clear()
+        out.clear()
+
+    for t in range(0, len(indices), 3):
+        tri = indices[t:t + 3]
+        if normals:
+            keys, face = tri, None
+        else:
+            keys = [(t, k) for k in range(3)]
+            a, b, c = (positions[i] for i in tri)
+            face = normalized(cross(sub(b, a), sub(c, a)))
+        if len(vertices) + sum(1 for k in keys if k not in remap) > max_vertices:
+            flush()
+        for key, i in zip(keys, tri):
+            index = remap.get(key)
+            if index is None:
+                index = len(vertices)
+                remap[key] = index
+                vertices.append(vertex(i, face))
+            out.append(index)
+    flush()
+    return meshes
+
+
+def image_size(what, data):
+    """(width, height) of a PNG or JPEG file, None for any other format."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return struct.unpack(">II", data[16:24])
+    if data[:3] == b"\xff\xd8\xff":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            length = struct.unpack(">H", data[i + 2:i + 4])[0]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return w, h
+            i += 2 + length
+        fail(f"{what}: no JPEG frame header")
+    return None
+
+
+def sampler_values(gltf, index):
+    if index is None:
+        return FILTER_TRILINEAR, WRAP_REPEAT, WRAP_REPEAT
+    s = gltf.item("samplers", index)
+    mag, minf = s.get("magFilter"), s.get("minFilter")
+    if mag == NEAREST and minf in (None, NEAREST, NEAREST_MIPMAP_NEAREST):
+        filt = FILTER_NEAREST
+    elif minf in (NEAREST, LINEAR, NEAREST_MIPMAP_NEAREST, LINEAR_MIPMAP_NEAREST):
+        filt = FILTER_BILINEAR
+    else:
+        filt = FILTER_TRILINEAR
+    wraps = []
+    for key in ("wrapS", "wrapT"):
+        value = s.get(key, 10497)
+        if value not in WRAPS:
+            warn(f"sampler {index}: unknown {key} {value}, using repeat")
+        wraps.append(WRAPS.get(value, WRAP_REPEAT))
+    return filt, wraps[0], wraps[1]
+
+
+class Converter:
+    def __init__(self, gltf, max_vertices):
+        self.gltf = gltf
+        self.max_vertices = max_vertices
+        self.meshes = []         # (material index, vertex bytes, indices, vertex count)
+        self.mesh_ranges = {}    # glTF mesh -> (first, count)
+        self.materials = []      # packed records
+        self.material_index = {}  # glTF material (None: the default one) -> index
+        self.images = []         # embedded image data
+        self.image_index = {}    # glTF image -> index into images, or None (unusable)
+        self.textures = []       # (image index, filter, wrapU, wrapV)
+        self.texture_index = {}  # glTF texture -> index into textures, or None
+
+    def image(self, index):
+        if index not in self.image_index:
+            img = self.gltf.item("images", index)
+            what = f"image {index}" + (f" ({img['name']})" if "name" in img else "")
+            if "uri" in img:
+                data = self.gltf.uri_data(img["uri"], what)
+            elif "bufferView" in img:
+                buf, start, end, _ = self.gltf.view(img["bufferView"])
+                data = buf[start:end]
+            else:
+                fail(f"{what}: no data")
+            size = image_size(what, data)
+            if size is None:
+                warn(f"{what}: not PNG or JPEG (only these are decoded on the console), dropped")
+                self.image_index[index] = None
+            else:
+                if size[0] > MAX_SIZE or size[1] > MAX_SIZE:
+                    fail(f"{what}: {size[0]}x{size[1]} is larger than {MAX_SIZE}x{MAX_SIZE}")
+                self.image_index[index] = len(self.images)
+                self.images.append(data)
+        return self.image_index[index]
+
+    def texture(self, index):
+        if index not in self.texture_index:
+            t = self.gltf.item("textures", index)
+            result = None
+            if "source" in t:
+                image = self.image(t["source"])
+                if image is not None:
+                    result = len(self.textures)
+                    self.textures.append((image,) + sampler_values(self.gltf, t.get("sampler")))
+            else:
+                warn(f"texture {index}: no PNG / JPEG source, dropped")
+            self.texture_index[index] = result
+        return self.texture_index[index]
+
+    def material(self, index):
+        if index in self.material_index:
+            return self.material_index[index]
+        if index is None:
+            diffuse, specular, shininess = (1.0, 1.0, 1.0, 1.0), (0.1, 0.1, 0.1), 16.0
+            texture, blend, cutoff, flags, uv = -1, BLEND_OPAQUE, 0.5, 0, (1.0, 1.0, 0.0, 0.0)
+        else:
+            m = self.gltf.item("materials", index)
+            what = f"material {index}" + (f" ({m['name']})" if "name" in m else "")
+            pbr = m.get("pbrMetallicRoughness", {})
+            base = list(pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0]))
+            metallic = float(pbr.get("metallicFactor", 1.0))
+            roughness = float(pbr.get("roughnessFactor", 1.0))
+            if "metallicRoughnessTexture" in pbr:
+                # The texture usually carries the real values and the factors stay at 1:
+                # assume a dielectric rather than a rough metal.
+                warn(f"{what}: metallicRoughnessTexture ignored, treated as non-metal")
+                metallic = 0.0
+            for key in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+                if key in m:
+                    warn(f"{what}: {key} ignored")
+            if any(x > 0.0 for x in m.get("emissiveFactor", [0.0, 0.0, 0.0])):
+                warn(f"{what}: emissive ignored")
+            metallic = max(0.0, min(metallic, 1.0))
+            roughness = max(0.0, min(roughness, 1.0))
+            diffuse = tuple(x * (1.0 - 0.5 * metallic) for x in base[:3]) + (base[3],)
+            strength = (1.0 - roughness) ** 2
+            specular = tuple((0.2 + (x - 0.2) * metallic) * strength for x in base[:3])
+            shininess = max(2.0, min(2.0 / max(roughness ** 4, 1e-4) - 2.0, 512.0))
+            unlit = "KHR_materials_unlit" in m.get("extensions", {})
+            if unlit:
+                diffuse, specular = tuple(base[:4]), (0.0, 0.0, 0.0)
+
+            texture, uv = -1, (1.0, 1.0, 0.0, 0.0)
+            info = pbr.get("baseColorTexture")
+            if info is not None:
+                t = self.texture(info.get("index"))
+                texcoord = info.get("texCoord", 0)
+                transform = info.get("extensions", {}).get("KHR_texture_transform")
+                if transform:
+                    texcoord = transform.get("texCoord", texcoord)
+                    if transform.get("rotation", 0.0) != 0.0:
+                        warn(f"{what}: KHR_texture_transform rotation ignored")
+                    scale = transform.get("scale", [1.0, 1.0])
+                    offset = transform.get("offset", [0.0, 0.0])
+                    uv = (scale[0], scale[1], offset[0], offset[1])
+                if texcoord != 0:
+                    warn(f"{what}: base colour texture uses TEXCOORD_{texcoord}, dropped")
+                elif t is not None:
+                    texture = t
+
+            mode = m.get("alphaMode", "OPAQUE")
+            blend = {"MASK": BLEND_ALPHA_TEST, "BLEND": BLEND_ALPHA_BLEND}.get(mode, BLEND_OPAQUE)
+            cutoff = float(m.get("alphaCutoff", 0.5))
+            flags = FLAG_DOUBLE_SIDED if m.get("doubleSided") else 0
+            if unlit:
+                flags |= FLAG_UNLIT
+        record = struct.pack(">4f3ffiIfI4f", *diffuse, *specular, shininess, texture, blend, cutoff, flags, *uv)
+        self.material_index[index] = len(self.materials)
+        self.materials.append(record)
+        return self.material_index[index]
+
+    def mesh(self, index):
+        if index not in self.mesh_ranges:
+            m = self.gltf.item("meshes", index)
+            name = m.get("name")
+            first = len(self.meshes)
+            for p, prim in enumerate(m.get("primitives", [])):
+                what = f"mesh {index}" + (f" ({name})" if name else "") + f" primitive {p}"
+                parts = convert_primitive(self.gltf, prim, what, self.max_vertices)
+                if parts:
+                    material = self.material(prim.get("material"))
+                    for vertex_bytes, indices, count in parts:
+                        self.meshes.append((material, vertex_bytes, indices, count))
+            self.mesh_ranges[index] = (first, len(self.meshes) - first)
+        return self.mesh_ranges[index]
+
+
+def matrix_to_trs(m, what):
+    """Column-major 4x4 -> translation, rotation (x, y, z, w), scale."""
+    if len(m) != 16:
+        fail(f"{what}: matrix needs 16 numbers")
+    columns = [m[0:3], m[4:7], m[8:11]]
+    translation = tuple(m[12:15])
+    scale = [math.sqrt(dot(c, c)) for c in columns]
+    if min(scale) < 1e-12:
+        warn(f"{what}: degenerate matrix, using no rotation")
+        return translation, (0.0, 0.0, 0.0, 1.0), tuple(scale)
+    if dot(cross(columns[0], columns[1]), columns[2]) < 0:
+        scale[0] = -scale[0]
+    if abs(dot(columns[0], columns[1])) + abs(dot(columns[0], columns[2])) + abs(dot(columns[1], columns[2])) > \
+            1e-4 * max(abs(s) for s in scale) ** 2:
+        warn(f"{what}: matrix with shear, the shear is lost")
+    r = [[columns[c][row] / scale[c] for c in range(3)] for row in range(3)]  # r[row][column]
+    trace = r[0][0] + r[1][1] + r[2][2]
+    if trace > 0:
+        s = math.sqrt(trace + 1.0) * 2
+        q = ((r[2][1] - r[1][2]) / s, (r[0][2] - r[2][0]) / s, (r[1][0] - r[0][1]) / s, 0.25 * s)
+    elif r[0][0] > r[1][1] and r[0][0] > r[2][2]:
+        s = math.sqrt(1.0 + r[0][0] - r[1][1] - r[2][2]) * 2
+        q = (0.25 * s, (r[0][1] + r[1][0]) / s, (r[0][2] + r[2][0]) / s, (r[2][1] - r[1][2]) / s)
+    elif r[1][1] > r[2][2]:
+        s = math.sqrt(1.0 + r[1][1] - r[0][0] - r[2][2]) * 2
+        q = ((r[0][1] + r[1][0]) / s, 0.25 * s, (r[1][2] + r[2][1]) / s, (r[0][2] - r[2][0]) / s)
+    else:
+        s = math.sqrt(1.0 + r[2][2] - r[0][0] - r[1][1]) * 2
+        q = ((r[0][2] + r[2][0]) / s, (r[1][2] + r[2][1]) / s, 0.25 * s, (r[1][0] - r[0][1]) / s)
+    return translation, q, tuple(scale)
+
+
+def build(args):
+    gltf = Gltf(args.input)
+    conv = Converter(gltf, args.max_vertices)
+
+    if not gltf.array("scenes"):
+        fail(f"{args.input}: no scene")
+    scene = gltf.item("scenes", gltf.json.get("scene", 0))
+    for key in ("animations", "skins", "cameras"):
+        if gltf.array(key):
+            warn(f"{key} are ignored")
+    if "KHR_lights_punctual" in gltf.json.get("extensions", {}):
+        warn("lights are ignored")
+
+    # Depth first, so a parent always comes before its children.
+    nodes = []  # packed records
+    seen = set()
+    mirrored = False
+
+    def visit(index, parent):
+        nonlocal mirrored
+        if index in seen:
+            fail(f"node {index} appears twice in the scene (not a tree)")
+        seen.add(index)
+        n = gltf.item("nodes", index)
+        what = f"node {index}" + (f" ({n['name']})" if "name" in n else "")
+        if "matrix" in n:
+            translation, rotation, scale = matrix_to_trs([float(x) for x in n["matrix"]], what)
+        else:
+            translation = tuple(float(x) for x in n.get("translation", (0.0, 0.0, 0.0)))
+            rotation = tuple(float(x) for x in n.get("rotation", (0.0, 0.0, 0.0, 1.0)))
+            scale = tuple(float(x) for x in n.get("scale", (1.0, 1.0, 1.0)))
+        if parent < 0 and args.scale != 1.0:
+            # The model's scale goes onto its root nodes: S * (T R S_n) = (S T) R (S S_n).
+            translation = tuple(x * args.scale for x in translation)
+            scale = tuple(x * args.scale for x in scale)
+        if scale[0] * scale[1] * scale[2] < 0:
+            mirrored = True
+        first, count = conv.mesh(n["mesh"]) if "mesh" in n else (0, 0)
+        name = n.get("name", "").encode("utf-8")[:NAME_SIZE - 1]
+        mine = len(nodes)
+        nodes.append(struct.pack(">iII3f4f3f3I32s", parent, first, count, *translation, *rotation, *scale,
+                                 0, 0, 0, name))
+        for child in n.get("children", []):
+            visit(child, mine)
+
+    for root in scene.get("nodes", []):
+        visit(root, -1)
+    if mirrored:
+        warn("mirrored nodes (negative scale) are drawn inside out unless their material is double-sided")
+    if not conv.meshes:
+        fail(f"{args.input}: the scene has no triangles")
+
+    def align(n):
+        return (n + 15) & ~15
+
+    offset = align(32) + align(64 * len(conv.materials)) + align(16 * len(conv.textures)) + \
+        align(96 * len(nodes)) + align(16 * len(conv.meshes))
+    image_offsets, blobs = [], []
+    for data in conv.images:
+        image_offsets.append(offset)
+        blobs.append(data)
+        offset = align(offset + len(data))
+    texture_records = [struct.pack(">IIBBBxI", image_offsets[image], len(conv.images[image]), filt, wrap_u, wrap_v, 0)
+                       for image, filt, wrap_u, wrap_v in conv.textures]
+    mesh_records = []
+    for material, vertex_bytes, indices, count in conv.meshes:
+        blob = vertex_bytes + struct.pack(f">{len(indices)}H", *indices)
+        mesh_records.append(struct.pack(">IIII", material, count, len(indices), offset))
+        blobs.append(blob)
+        offset = align(offset + len(blob))
+
+    def padded(chunks):
+        data = b"".join(chunks)
+        return data + b"\0" * (align(len(data)) - len(data))
+
+    out = padded([struct.pack(">4sIIIIIII", MAGIC, VERSION, len(conv.meshes), len(conv.materials),
+                              len(conv.textures), len(nodes), 0, 0)])
+    out += padded(conv.materials) + padded(texture_records) + padded(nodes) + padded(mesh_records)
+    for blob in blobs:
+        out += padded([blob])
+    with open(args.output, "wb") as f:
+        f.write(out)
+
+    vertices = sum(m[3] for m in conv.meshes)
+    triangles = sum(len(m[2]) for m in conv.meshes) // 3
+    print(f"nmdlconv: {os.path.basename(args.output)}: {len(nodes)} nodes, {len(conv.meshes)} meshes, "
+          f"{vertices} vertices, {triangles} triangles, {len(conv.materials)} materials, "
+          f"{len(conv.textures)} textures, {len(out)} bytes")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Convert a glTF 2.0 model into a nucleus .nmdl file.")
+    parser.add_argument("input", help="the .gltf (its buffers and images are found next to it) or .glb file")
+    parser.add_argument("output", help="the .nmdl file to write")
+    parser.add_argument("--scale", type=float, default=1.0, help="scale the whole model by this factor")
+    parser.add_argument("--max-vertices", type=int, default=65536,
+                        help="split meshes above this many vertices (3..65536, default 65536)")
+    args = parser.parse_args()
+    if not 3 <= args.max_vertices <= 65536:
+        fail("--max-vertices must be 3..65536")
+    if args.scale <= 0.0:
+        fail("--scale must be positive")
+    build(args)
+
+
+if __name__ == "__main__":
+    main()

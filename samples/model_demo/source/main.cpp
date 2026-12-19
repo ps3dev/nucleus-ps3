@@ -1,0 +1,283 @@
+// model_demo — glTF 2.0 models converted at build time (tools/nmdlconv.py) and linked in.
+//   house:    house.gltf with house.bin and tiles.jpg next to it: textured walls, a flat-shaded
+//             roof (no normals in the file), a door placed by a node matrix and alpha-blended
+//             glass windows; 4 nodes under "House"
+//   tree:     tree.glb with its PNG inside: a trunk and crossed alpha-tested (MASK),
+//             double-sided leaf quads with a clamping sampler; seven instances of one model
+//   knot:     knot.gltf with its buffer as a data URI: a metallic gold torus knot, split into
+//             3 meshes by a low --max-vertices, turning on a pedestal
+//   windmill: windmill.glb: a node hierarchy; the sails turn by rotating the "Rotor" node, its
+//             four blades share one mesh; an unlit lamp (KHR_materials_unlit) on top
+//   All lit by a directional light and three point lights circling the scene.
+//
+//   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
+//   R3: reset camera   Cross: point lights   Square: pause   Start: quit
+
+#include <math.h>
+#include <stdio.h>
+
+#include <sys/process.h>
+
+#include <nucleus/nucleus.hpp>
+
+#include "house_nmdl.h"
+#include "knot_nmdl.h"
+#include "tree_nmdl.h"
+#include "windmill_nmdl.h"
+
+SYS_PROCESS_PARAM(1001, 0x100000);
+
+namespace {
+
+using namespace nucleus;
+
+constexpr u32 kLights = 3;
+const Color kLightColors[kLights] = {
+	Color(1.0f, 0.45f, 0.25f), Color(0.3f, 1.0f, 0.5f), Color(0.4f, 0.55f, 1.0f),
+};
+constexpr u32 kMaxWindmillNodes = 16;
+constexpr u32 kTrees = 7;
+const f32 kTreePlaces[kTrees][3] = {	// x, z, scale
+	{-8.0f, -5.0f, 1.2f}, {-1.5f, -6.5f, 1.0f}, {7.5f, -4.5f, 1.3f}, {9.0f, 2.5f, 0.9f},
+	{-9.5f, 3.0f, 1.1f}, {-4.0f, 6.0f, 0.8f}, {5.5f, 6.5f, 1.0f},
+};
+
+class ModelDemo : public Application {
+protected:
+	Result onInit() override
+	{
+		renderer().setClearColor(0.45f, 0.6f, 0.8f);
+
+		Result r = BuiltinShaders::load(lit_, BuiltinShaders::Id::Lit);
+		if (ok(r)) r = BuiltinShaders::load(litPoint_, BuiltinShaders::Id::LitPoint);
+		if (ok(r)) r = BuiltinShaders::load(unlit_, BuiltinShaders::Id::Unlit);
+		if (!ok(r))
+			return r;
+
+		ModelOptions options;
+		options.shader = &lit_;
+		options.lightShader = &litPoint_;
+		options.unlitShader = &unlit_;
+		r = house_.load(house_nmdl, house_nmdl_size, options);
+		if (ok(r)) r = tree_.load(tree_nmdl, tree_nmdl_size, options);
+		if (ok(r)) r = knot_.load(knot_nmdl, knot_nmdl_size, options);
+		if (ok(r)) r = windmill_.load(windmill_nmdl, windmill_nmdl_size, options);
+		if (ok(r)) r = Primitives::createPlane(floorMesh_, 60.0f, 60.0f);
+		if (ok(r)) r = Primitives::createCylinder(pedestalMesh_, 0.6f, 1.0f, 32);
+		if (ok(r)) r = Primitives::createSphere(markerMesh_, 0.12f, 12, 8);
+		if (ok(r))
+			r = Textures::createChecker(floorTex_, 256, 8, Color(0.55f, 0.62f, 0.45f), Color(0.45f, 0.52f, 0.36f));
+		if (ok(r)) r = scene_.init(256, 256);
+		if (!ok(r))
+			return r;
+
+		printModel("house", house_);
+		printModel("tree", tree_);
+		printModel("knot", knot_);
+		printModel("windmill", windmill_);
+
+		floorMat_.shader = &lit_;
+		floorMat_.lightShader = &litPoint_;
+		floorMat_.diffuseMap = &floorTex_;
+		floorMat_.uvTransform = Vector4(15.0f, 15.0f, 0.0f, 0.0f);
+		floorMat_.specular = Color(0.05f, 0.05f, 0.05f);
+		pedestalMat_.shader = &lit_;
+		pedestalMat_.lightShader = &litPoint_;
+		pedestalMat_.diffuse = Color(0.7f, 0.7f, 0.72f);
+
+		r = buildScene();
+		if (!ok(r))
+			return r;
+
+		camera_.setPerspective(degToRad(60.0f), renderer().aspectRatio(), 0.1f, 200.0f);
+		camera_.lookAt(Point3(2.0f, 4.0f, 14.0f), Point3(0.0f, 1.2f, 0.0f));
+		fly_.setHome(camera_.position(), camera_.orientation());
+		return Result::Ok;
+	}
+
+	void onShutdown() override
+	{
+		scene_.release();
+		windmill_.release();
+		knot_.release();
+		tree_.release();
+		house_.release();
+		floorTex_.release();
+		markerMesh_.release();
+		pedestalMesh_.release();
+		floorMesh_.release();
+		unlit_.release();
+		litPoint_.release();
+		lit_.release();
+	}
+
+	void onUpdate(f32 dt) override
+	{
+		Input &in = input();
+		if (in.pressed(BtnStart))
+			quit();
+		if (in.pressed(BtnSquare))
+			paused_ = !paused_;
+		if (in.pressed(BtnCross)) {
+			lightsOn_ = !lightsOn_;
+			for (u32 i = 0; i < kLights; ++i) {
+				scene_.lighting().points[i].enabled = lightsOn_;
+				markers_[i]->setVisible(lightsOn_);
+			}
+		}
+		fly_.update(in, dt, camera_);
+		if (!paused_) {
+			time_ += dt;
+			knotNode_->setRotation(Quat::rotationY(time_ * 0.6f) * Quat::rotationX(0.35f));
+			if (rotor_)
+				rotor_->setRotation(Quat::rotationZ(time_ * 0.8f));
+			placeLights();
+		}
+	}
+
+	void onRender(f32) override
+	{
+		scene_.render(renderer(), camera_);
+
+		DebugText &t = debugText();
+		s32 y = 2 * t.lineHeight();
+		t.setColor(0.6f, 0.9f, 1.0f);
+		y = t.print(0, y, "nucleus model_demo - glTF 2.0 models");
+		t.setColor(1.0f, 1.0f, 1.0f);
+		const SceneStats &st = scene_.stats();
+		y = t.printf(0, y, "nodes %u  drawn %u  culled %u  light passes %u  light draws %u", st.nodes, st.drawn,
+					 st.culled, st.lightPasses, st.lightDraws);
+		y = modelLine(t, y, "house", house_);
+		y = modelLine(t, y, "tree x7", tree_);
+		y = modelLine(t, y, "knot", knot_);
+		y = modelLine(t, y, "windmill", windmill_);
+		t.setColor(0.7f, 0.7f, 0.7f);
+		t.print(0, y, "X: point lights  SQ: pause  START: quit");
+	}
+
+private:
+	static void printModel(const char *name, const Model &m)
+	{
+		printf("%s: %u nodes, %u meshes, %u materials, %u textures, %u vertices, %u triangles\n", name,
+			   m.nodeCount(), m.meshCount(), m.materialCount(), m.textureCount(), m.vertexCount(), m.triangleCount());
+		for (u32 i = 0; i < m.nodeCount(); ++i)
+			printf("  node %u '%s' parent %d\n", i, m.nodeName(i), m.nodeParent(i));
+	}
+
+	static s32 modelLine(DebugText &t, s32 y, const char *name, const Model &m)
+	{
+		return t.printf(0, y, "%-8s %u nodes  %u meshes  %u materials  %u textures  %u vertices  %u tris", name,
+						m.nodeCount(), m.meshCount(), m.materialCount(), m.textureCount(), m.vertexCount(),
+						m.triangleCount());
+	}
+
+	Result buildScene()
+	{
+		SceneNode *floor = scene_.createNode();
+		if (!floor)
+			return Result::ErrOutOfMemory;
+		floor->setRenderable(&floorMesh_, &floorMat_);
+
+		SceneNode *house = house_.instantiate(scene_);
+		if (!house)
+			return Result::ErrOutOfMemory;
+		house->setPosition(Vector3(-3.5f, 0.0f, -1.5f));
+		house->setRotation(Quat::rotationY(degToRad(20.0f)));
+
+		for (u32 i = 0; i < kTrees; ++i) {
+			SceneNode *tree = tree_.instantiate(scene_);
+			if (!tree)
+				return Result::ErrOutOfMemory;
+			tree->setPosition(Vector3(kTreePlaces[i][0], 0.0f, kTreePlaces[i][1]));
+			tree->setRotation(Quat::rotationY(static_cast<f32>(i) * 1.3f));
+			tree->setScale(kTreePlaces[i][2]);
+		}
+
+		SceneNode *pedestal = scene_.createNode();
+		if (!pedestal)
+			return Result::ErrOutOfMemory;
+		pedestal->setPosition(Vector3(3.5f, 0.5f, 0.5f));	// cylinder of height 1, centred
+		pedestal->setRenderable(&pedestalMesh_, &pedestalMat_);
+		knotNode_ = knot_.instantiate(scene_);
+		if (!knotNode_)
+			return Result::ErrOutOfMemory;
+		knotNode_->setPosition(Vector3(3.5f, 2.0f, 0.5f));
+		knotNode_->setScale(1.2f);
+
+		// The scene node of every model node, to find the rotor.
+		SceneNode *windmillNodes[kMaxWindmillNodes];
+		if (windmill_.nodeCount() > kMaxWindmillNodes)
+			return Result::ErrInvalidData;
+		SceneNode *windmill = windmill_.instantiate(scene_, nullptr, windmillNodes);
+		if (!windmill)
+			return Result::ErrOutOfMemory;
+		windmill->setPosition(Vector3(2.5f, 0.0f, -9.0f));
+		const s32 rotor = windmill_.findNode("Rotor");
+		rotor_ = rotor >= 0 ? windmillNodes[rotor] : nullptr;
+		if (!rotor_)
+			printf("windmill: no Rotor node\n");
+
+		Lighting &lighting = scene_.lighting();
+		lighting.ambient = Color(0.12f, 0.13f, 0.16f);
+		lighting.directional.direction = Vector3(0.4f, -1.0f, -0.5f);
+		lighting.directional.color = Color(1.0f, 0.96f, 0.88f);
+		lighting.directional.intensity = 0.75f;
+		for (u32 i = 0; i < kLights; ++i) {
+			markers_[i] = scene_.createNode();
+			if (!markers_[i])
+				return Result::ErrOutOfMemory;
+			markerMat_[i].shader = &unlit_;
+			markerMat_[i].diffuse = kLightColors[i];
+			markers_[i]->setRenderable(&markerMesh_, &markerMat_[i]);
+			PointLight &p = lighting.points[i];
+			p.node = markers_[i];
+			p.color = kLightColors[i];
+			p.intensity = 1.6f;
+			p.range = 7.0f;
+			p.enabled = true;
+		}
+		placeLights();
+		return Result::Ok;
+	}
+
+	void placeLights()
+	{
+		for (u32 i = 0; i < kLights; ++i) {
+			const f32 a = time_ * 0.4f + static_cast<f32>(i) * (2.0f * kPi / 3.0f);
+			markers_[i]->setPosition(Vector3(7.0f * cosf(a), 1.2f + 0.6f * static_cast<f32>(i), 4.5f * sinf(a)));
+		}
+	}
+
+	ShaderProgram lit_;
+	ShaderProgram litPoint_;
+	ShaderProgram unlit_;
+	Model house_;
+	Model tree_;
+	Model knot_;
+	Model windmill_;
+	Mesh floorMesh_;
+	Mesh pedestalMesh_;
+	Mesh markerMesh_;
+	Texture floorTex_;
+	Material floorMat_;
+	Material pedestalMat_;
+	Material markerMat_[kLights];
+
+	Scene scene_;
+	SceneNode *knotNode_ = nullptr;
+	SceneNode *rotor_ = nullptr;
+	SceneNode *markers_[kLights] = {};
+	Camera camera_;
+	FlyCameraController fly_;
+	f32 time_ = 0.0f;
+	bool lightsOn_ = true;
+	bool paused_ = false;
+};
+
+} // namespace
+
+int main(int, const char **)
+{
+	ModelDemo demo;
+	return demo.run();
+}

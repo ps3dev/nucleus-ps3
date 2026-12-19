@@ -22,7 +22,7 @@ SOURCES		:=	src
 SHADERS		:=	shaders
 INCLUDES	:=	include
 
-SAMPLES		:=	samples/camera_demo samples/texture_demo
+SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo
 
 #---------------------------------------------------------------------------------
 # code generation: C++17, no exceptions, no RTTI
