@@ -1,5 +1,5 @@
 #---------------------------------------------------------------------------------
-# texture_demo: texture tests (layouts, mip levels, filtering), linking libnucleus.a
+# texture_demo: texture tests (layouts, mip levels, filtering, PNG and JPEG), linking libnucleus.a
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 
@@ -12,6 +12,7 @@ include $(PSL1GHT)/ppu_rules
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
 SOURCES		:=	source
+DATA		:=	data
 INCLUDES	:=
 
 TITLE		:=	nucleus texture demo
@@ -27,7 +28,7 @@ CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
 LDFLAGS		=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS		:=	-lnucleus -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
+LIBS		:=	-lnucleus -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm
 LIBDIRS		:=	$(NUCLEUS)
 
 #---------------------------------------------------------------------------------
@@ -35,13 +36,19 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/$(TARGET)
-export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
+					$(foreach dir,$(DATA),$(CURDIR)/$(dir))
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 export BUILDDIR	:=	$(CURDIR)/$(BUILD)
 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.png $(dir)/*.jpg)))
 export LD		:=	$(CXX)
-export OFILES	:=	$(CPPFILES:.cpp=.o)
+# data/*.png, *.jpg are linked in with bin2o: emblem.png gives emblem_png.h declaring
+# emblem_png[] and emblem_png_size
+export BINOFILES	:=	$(addsuffix .o,$(BINFILES))
+export SRCOFILES	:=	$(CPPFILES:.cpp=.o)
+export OFILES	:=	$(BINOFILES) $(SRCOFILES)
 
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
@@ -74,6 +81,17 @@ DEPENDS	:=	$(OFILES:.o=.d)
 
 $(OUTPUT).self: $(OUTPUT).elf
 $(OUTPUT).elf: $(OFILES) $(NUCLEUS)/lib/libnucleus.a
+
+# the sources include the headers bin2o writes next to the objects
+$(SRCOFILES): $(BINOFILES)
+
+%.png.o: %.png
+	@echo $(notdir $<)
+	@$(bin2o)
+
+%.jpg.o: %.jpg
+	@echo $(notdir $<)
+	@$(bin2o)
 
 -include $(DEPENDS)
 

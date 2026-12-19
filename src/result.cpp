@@ -18,6 +18,7 @@ const char *resultString(Result r)
 	case Result::ErrShaderCompile:		return "shader compilation failed";
 	case Result::ErrInvalidArgument:	return "invalid argument";
 	case Result::ErrFileRead:			return "file could not be read";
+	case Result::ErrDecode:				return "image could not be decoded";
 	case Result::ErrOutOfMemory:		return "out of memory";
 	}
 	return "unknown error";

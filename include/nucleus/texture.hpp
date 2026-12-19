@@ -8,6 +8,7 @@
 
 namespace nucleus {
 
+class Image;
 class Renderer;
 
 enum class TextureFilter : u8 {
@@ -64,6 +65,8 @@ public:
 
 	// width x height pixels, rows top to bottom; the data may be freed afterwards.
 	Result create(const u32 *pixels, u32 width, u32 height, const TextureOptions &options = TextureOptions());
+	// From a decoded image; the image may be released afterwards.
+	Result create(const Image &image, const TextureOptions &options = TextureOptions());
 	// With every mip level given: levels[i] is max(1, width >> i) x max(1, height >> i) pixels.
 	// layout Auto picks swizzled for power-of-two sizes; levelCount 1..kMaxLevels.
 	Result createWithLevels(const u32 *const *levels, u32 levelCount, u32 width, u32 height,
@@ -110,6 +113,9 @@ Result createChecker(Texture &texture, u32 size, u32 cells, const Color &a, cons
 // width x height, background with lines every spacing pixels, lineWidth wide.
 Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 lineWidth, const Color &background,
 				  const Color &line, const TextureOptions &options = TextureOptions());
+// Decodes a PNG or JPEG (see Image) and creates the texture from it.
+Result load(Texture &texture, const void *data, u32 size, const TextureOptions &options = TextureOptions());
+Result loadFile(Texture &texture, const char *path, const TextureOptions &options = TextureOptions());
 // width x height with every mip level a different solid colour: red, orange, yellow, green,
 // cyan, blue, purple, magenta, white, then grey. Shows which level RSX samples.
 Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout = TextureLayout::Auto,

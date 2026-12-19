@@ -19,6 +19,7 @@ enum class Result {
 	ErrInvalidArgument,
 	ErrFileRead,
 	ErrOutOfMemory,		// main memory (malloc) or a fixed pool exhausted
+	ErrDecode,			// image data could not be decoded (details printed to TTY)
 };
 
 const char *resultString(Result r);

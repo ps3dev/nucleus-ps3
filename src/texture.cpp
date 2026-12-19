@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <nucleus/image.hpp>
 #include <nucleus/renderer.hpp>
 
 namespace nucleus {
@@ -276,6 +277,13 @@ Result Texture::create(const u32 *pixels, u32 width, u32 height, const TextureOp
 	return Result::Ok;
 }
 
+Result Texture::create(const Image &image, const TextureOptions &options)
+{
+	if (!image.valid())
+		return Result::ErrInvalidArgument;
+	return create(image.pixels(), image.width(), image.height(), options);
+}
+
 Result Texture::createWithLevels(const u32 *const *levels, u32 levelCount, u32 width, u32 height,
 								 TextureLayout layout, const Sampler &sampler)
 {
@@ -377,6 +385,20 @@ Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 line
 	const u32 bg = toARGB(background), fg = toARGB(line);
 	return createFilled(texture, width, height, options,
 						[=](u32 x, u32 y) { return (x % spacing) < lineWidth || (y % spacing) < lineWidth ? fg : bg; });
+}
+
+Result load(Texture &texture, const void *data, u32 size, const TextureOptions &options)
+{
+	Image image;
+	const Result r = image.load(data, size);
+	return ok(r) ? texture.create(image, options) : r;
+}
+
+Result loadFile(Texture &texture, const char *path, const TextureOptions &options)
+{
+	Image image;
+	const Result r = image.loadFile(path);
+	return ok(r) ? texture.create(image, options) : r;
 }
 
 Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout, const Sampler &sampler)
