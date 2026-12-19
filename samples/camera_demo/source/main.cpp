@@ -5,6 +5,9 @@
 //   where they are), one sits in the sun and eight hover over the field of cubes.
 //   The floor has a checker and the six primitives a grid texture (D-pad right: off/on), lit
 //   in the base pass and every point light pass.
+//   Transparency: an alpha-tested, double-sided fence behind the row (lit, point lights
+//   included), three overlapping tinted glass panes in front of it (alpha blended, sorted back
+//   to front) and an additive halo around each orbiting light.
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
@@ -37,7 +40,14 @@ const char *cullModeName(CullMode m)
 	return "?";
 }
 
-enum MeshId { MeshCube, MeshPlane, MeshSphere, MeshCylinder, MeshCone, MeshTorus, MeshFloor, MeshMarker, MeshCount };
+enum MeshId {
+	MeshCube, MeshPlane, MeshSphere, MeshCylinder, MeshCone, MeshTorus, MeshFloor, MeshMarker, MeshFence, MeshPane,
+	MeshCount
+};
+constexpr u32 kGlassPanes = 3;
+const Color kGlassColors[kGlassPanes] = {
+	Color(1.0f, 0.3f, 0.25f, 0.4f), Color(0.3f, 1.0f, 0.4f, 0.4f), Color(0.3f, 0.5f, 1.0f, 0.4f),
+};
 
 // The three point lights circling the row of shapes.
 constexpr u32 kOrbitLights = 3;
@@ -71,6 +81,10 @@ protected:
 			r = Textures::createChecker(floorTex_, 256, 8, Color(1.0f, 1.0f, 1.0f), Color(0.6f, 0.6f, 0.62f));
 		if (ok(r))
 			r = Textures::createGrid(gridTex_, 256, 256, 32, 4, Color(1.0f, 1.0f, 1.0f), Color(0.2f, 0.3f, 0.55f));
+		// Fence: opaque bars around fully transparent cells, cut out by the alpha test.
+		if (ok(r))
+			r = Textures::createGrid(fenceTex_, 128, 128, 32, 7, Color(0.0f, 0.0f, 0.0f, 0.0f),
+									 Color(0.75f, 0.6f, 0.45f, 1.0f));
 		if (ok(r))
 			r = scene_.init(512, 512);
 		if (!ok(r))
@@ -92,11 +106,28 @@ protected:
 		// Point lights: each lit material draws one additive pass per light that reaches it.
 		for (Material *m : { &floorMat_, &shapeMat_, &warmMat_, &coolMat_ })
 			m->lightShader = &litPoint_;
+		fenceMat_.shader = &lit_;
+		fenceMat_.lightShader = &litPoint_;
+		fenceMat_.diffuseMap = &fenceTex_;
+		fenceMat_.uvTransform = Vector4(8.0f, 1.25f, 0.0f, 0.0f);	// 32 x 5 cells
+		fenceMat_.blend = BlendMode::AlphaTest;
+		fenceMat_.doubleSided = true;
+		for (u32 i = 0; i < kGlassPanes; ++i) {
+			// Unlit: upright panes catch little of the overhead light, and a dark tint would
+			// only darken what is behind them.
+			glassMat_[i].shader = &unlit_;
+			glassMat_[i].diffuse = kGlassColors[i];
+			glassMat_[i].blend = BlendMode::AlphaBlend;
+			glassMat_[i].doubleSided = true;
+		}
 		sunMat_.shader = &unlit_;
 		sunMat_.diffuse = Color(1.0f, 0.8f, 0.4f);
 		for (u32 i = 0; i < kOrbitLights; ++i) {
 			markerMat_[i].shader = &unlit_;
 			markerMat_[i].diffuse = kOrbitLightColors[i];
+			haloMat_[i].shader = &unlit_;
+			haloMat_[i].diffuse = Color(kOrbitLightColors[i].r, kOrbitLightColors[i].g, kOrbitLightColors[i].b, 0.35f);
+			haloMat_[i].blend = BlendMode::Additive;
 		}
 
 		applyTextures();
@@ -115,6 +146,7 @@ protected:
 	{
 		scene_.release();
 		gridTex_.release();
+		fenceTex_.release();
 		floorTex_.release();
 		for (Mesh &m : meshes_)
 			m.release();
@@ -214,6 +246,8 @@ private:
 		// Lights are evaluated per pixel, so the floor needs no tessellation for them.
 		if (ok(r)) r = Primitives::createPlane(meshes_[MeshFloor], 160.0f, 160.0f, 16, 16);
 		if (ok(r)) r = Primitives::createSphere(meshes_[MeshMarker], 0.12f, 12, 8);
+		if (ok(r)) r = Primitives::createPlane(meshes_[MeshFence], 16.0f, 2.5f);
+		if (ok(r)) r = Primitives::createPlane(meshes_[MeshPane], 2.4f, 2.0f);
 		return r;
 	}
 
@@ -234,6 +268,25 @@ private:
 			n->setPosition(Vector3((static_cast<f32>(i) - 2.5f) * 2.0f, 0.0f, 0.0f));
 			n->setRenderable(&meshes_[row[i]], &shapeMat_);
 			spinners_[i] = n;
+		}
+
+		// Fence behind the row, inside the orbit lights' reach; planes face +Y, turned to face +Z.
+		SceneNode *fence = scene_.createNode();
+		if (!fence)
+			return Result::ErrOutOfMemory;
+		fence->setPosition(Vector3(0.0f, 0.25f, -3.6f));
+		fence->setRotation(Quat::rotationX(degToRad(90.0f)));
+		fence->setRenderable(&meshes_[MeshFence], &fenceMat_);
+
+		// Overlapping glass panes in front of the row.
+		for (u32 i = 0; i < kGlassPanes; ++i) {
+			SceneNode *n = scene_.createNode();
+			if (!n)
+				return Result::ErrOutOfMemory;
+			n->setPosition(Vector3((static_cast<f32>(i) - 1.0f) * 1.5f, 0.2f, 4.0f + 0.6f * static_cast<f32>(i)));
+			n->setRotation(Quat::rotationY(degToRad(-15.0f + 15.0f * static_cast<f32>(i))) *
+						   Quat::rotationX(degToRad(90.0f)));
+			n->setRenderable(&meshes_[MeshPane], &glassMat_[i]);
 		}
 
 		// Orrery: the moon inherits the planet's orbit, which inherits the sun's spin.
@@ -265,6 +318,11 @@ private:
 			if (!markers_[i])
 				return Result::ErrOutOfMemory;
 			markers_[i]->setRenderable(&meshes_[MeshMarker], &markerMat_[i]);
+			SceneNode *halo = scene_.createNode(markers_[i]);
+			if (!halo)
+				return Result::ErrOutOfMemory;
+			halo->setScale(0.6f);	// sphere radius 0.6 -> 0.36
+			halo->setRenderable(&meshes_[MeshSphere], &haloMat_[i]);
 			PointLight &p = lighting.points[i];
 			p.node = markers_[i];
 			p.color = kOrbitLightColors[i];
@@ -331,12 +389,16 @@ private:
 	Mesh meshes_[MeshCount];
 	Texture floorTex_;
 	Texture gridTex_;
+	Texture fenceTex_;
 	Material floorMat_;
 	Material shapeMat_;
 	Material warmMat_;
 	Material coolMat_;
 	Material sunMat_;
 	Material markerMat_[kOrbitLights];
+	Material haloMat_[kOrbitLights];
+	Material fenceMat_;
+	Material glassMat_[kGlassPanes];
 
 	Scene scene_;
 	SceneNode *spinners_[6] = {};

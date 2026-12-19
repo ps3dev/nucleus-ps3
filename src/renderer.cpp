@@ -236,6 +236,7 @@ void Renderer::recordDefaultState()
 		rsxSetZCullEnable(&rec, GCM_TRUE, GCM_FALSE);
 	}
 	rsxSetBlendEnable(&rec, GCM_FALSE);
+	rsxSetAlphaTestEnable(&rec, GCM_FALSE);
 	rsxSetShadeModel(&rec, GCM_SHADE_MODEL_SMOOTH);
 	rsxSetFrontFace(&rec, GCM_FRONTFACE_CCW);
 	rsxSetReturnCommand(&rec);

@@ -32,6 +32,16 @@ u64 makeKey(u16 shader, u16 material, f32 depth)
 	return (u64(shader) << 48) | (u64(material) << 32) | u64(bits);
 }
 
+// Blended layer: depth only, far to near.
+u64 makeBackToFrontKey(f32 depth)
+{
+	if (depth < 0.0f)
+		depth = 0.0f;
+	u32 bits;
+	memcpy(&bits, &depth, sizeof(bits));
+	return u64(~bits);
+}
+
 // Largest axis scale of a matrix's upper 3x3, to grow bounding spheres.
 f32 maxScale(const Matrix4 &m)
 {
@@ -252,7 +262,20 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			// Camera looks down -Z: view-space depth is -z.
 			const f32 depth = -static_cast<f32>((view * centre).getZ());
 			DrawItem &d = draws_[drawCount_++];
-			d.key = makeKey(mat->shader->id(), mat->id(), depth);
+			switch (mat->blend) {
+			case BlendMode::AlphaTest:
+				d.layer = LayerAlphaTest;
+				break;
+			case BlendMode::AlphaBlend:
+			case BlendMode::Additive:
+				d.layer = LayerBlended;
+				break;
+			default:
+				d.layer = LayerOpaque;
+				break;
+			}
+			d.key = d.layer == LayerBlended ? makeBackToFrontKey(depth)
+											: makeKey(mat->shader->id(), mat->id(), depth);
 			d.node = node;
 			d.centre[0] = centre.getX();
 			d.centre[1] = centre.getY();
@@ -285,7 +308,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 		collect(n, frustum, view);
 
 	std::sort(draws_, draws_ + drawCount_,
-			  [](const DrawItem &a, const DrawItem &b) { return a.key < b.key; });
+			  [](const DrawItem &a, const DrawItem &b) { return a.layer != b.layer ? a.layer < b.layer : a.key < b.key; });
 
 	drawQueue(renderer, camera);
 	stats_.drawn = drawCount_;
@@ -362,9 +385,18 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 	const u64 frame = renderer.frameIndex();
 	const ShaderProgram *boundShader = nullptr;
 	const Material *boundMaterial = nullptr;
+	MaterialState state;
 
 	for (u32 i = 0; i < drawCount_; ++i) {
-		ShaderProgram *shader = draws_[i].node->material_->shader;
+		const Material &mat = *draws_[i].node->material_;
+		ShaderProgram *shader = mat.shader;
+
+		if (mat.blend != state.blend) {
+			applyBlend(ctx, mat.blend);
+			state.blend = mat.blend;
+		}
+		applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+		applyCulling(renderer, mat.doubleSided, state);
 
 		// Draws are sorted by shader, so each shader is bound once per frame: patch its
 		// per-frame fragment constants into this frame's ucode copy, then load it.
@@ -378,6 +410,70 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 		}
 		drawItem(ctx, *shader, draws_[i], view, projection, boundMaterial, renderer);
 	}
+	resetMaterialState(renderer, state);
+}
+
+void Scene::applyBlend(gcmContextData *ctx, BlendMode blend)
+{
+	switch (blend) {
+	case BlendMode::AlphaBlend:
+		rsxSetBlendFunc(ctx, GCM_SRC_ALPHA, GCM_ONE_MINUS_SRC_ALPHA, GCM_ZERO, GCM_ONE);
+		rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+		rsxSetBlendEnable(ctx, GCM_TRUE);
+		rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+		break;
+	case BlendMode::Additive:
+		rsxSetBlendFunc(ctx, GCM_SRC_ALPHA, GCM_ONE, GCM_ZERO, GCM_ONE);
+		rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+		rsxSetBlendEnable(ctx, GCM_TRUE);
+		rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+		break;
+	default:	// Opaque, AlphaTest
+		rsxSetBlendEnable(ctx, GCM_FALSE);
+		rsxSetDepthWriteEnable(ctx, GCM_TRUE);
+		break;
+	}
+}
+
+// Fixed-function alpha test on the fragment program's output alpha: no shader variants.
+void Scene::applyAlphaTest(gcmContextData *ctx, f32 cutoff, MaterialState &state)
+{
+	u32 ref = 0;	// 0: test off
+	if (cutoff >= 0.0f) {
+		const f32 c = cutoff > 1.0f ? 1.0f : cutoff;
+		ref = static_cast<u32>(c * 255.0f + 0.5f) + 1;	// + 1: 0 stays "off"
+	}
+	if (ref == state.alphaRef)
+		return;
+	if (ref == 0) {
+		rsxSetAlphaTestEnable(ctx, GCM_FALSE);
+	} else {
+		rsxSetAlphaFunc(ctx, GCM_GEQUAL, ref - 1);
+		if (state.alphaRef == 0)
+			rsxSetAlphaTestEnable(ctx, GCM_TRUE);
+	}
+	state.alphaRef = ref;
+}
+
+void Scene::applyCulling(Renderer &renderer, bool doubleSided, MaterialState &state)
+{
+	if (doubleSided == state.doubleSided)
+		return;
+	if (doubleSided)
+		rsxSetCullFaceEnable(renderer.context(), GCM_FALSE);
+	else
+		renderer.setCullMode(renderer.cullMode());	// re-applies the renderer's culling
+	state.doubleSided = doubleSided;
+}
+
+void Scene::resetMaterialState(Renderer &renderer, MaterialState &state)
+{
+	gcmContextData *ctx = renderer.context();
+	if (state.blend != BlendMode::Opaque && state.blend != BlendMode::AlphaTest)
+		applyBlend(ctx, BlendMode::Opaque);
+	applyAlphaTest(ctx, -1.0f, state);
+	applyCulling(renderer, false, state);
+	state.blend = BlendMode::Opaque;
 }
 
 void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frustum &frustum)
@@ -387,6 +483,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 	const Matrix4 projection = camera.projection();
 	const u64 frame = renderer.frameIndex();
 	bool passState = false;
+	MaterialState state;	// alpha test and culling follow the material; blend stays additive
 
 	for (u32 li = 0; li < kMaxPointLights; ++li) {
 		const PointLight &light = lighting_.points[li];
@@ -413,6 +510,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		u32 lightDraws = 0;
 		for (u32 i = 0; i < drawCount_; ++i) {
 			const DrawItem &item = draws_[i];
+			if (item.layer == LayerBlended)
+				break;	// sorted last; blended objects get no point light passes
 			ShaderProgram *shader = item.node->material_->lightShader;
 			if (!shader || !shader->valid() || !shader->standardParams().usesPointLight())
 				continue;
@@ -432,6 +531,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 			}
 			if (lightDraws == 0)
 				renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+			applyAlphaTest(ctx, alphaTestCutoff(*item.node->material_), state);
+			applyCulling(renderer, item.node->material_->doubleSided, state);
 			if (shader != boundShader) {
 				// Constant registers are per program layout: set the light after each load.
 				shader->setFrame(frame);
@@ -452,6 +553,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 	}
 
 	if (passState) {
+		applyAlphaTest(ctx, -1.0f, state);
+		applyCulling(renderer, false, state);
 		rsxSetBlendEnable(ctx, GCM_FALSE);
 		rsxSetDepthWriteEnable(ctx, GCM_TRUE);
 		rsxSetDepthFunc(ctx, GCM_LESS);

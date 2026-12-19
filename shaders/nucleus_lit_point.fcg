@@ -25,6 +25,8 @@ void main(float3 viewPos : TEXCOORD0,
 
 	float window = saturate(1.0f - dot(d, d) * lightPosition.w);
 	float3 c = lightColor.rgb * (window * window);
-	float3 albedo = materialDiffuse.rgb * tex2D(diffuseMap, uv).rgb;
-	oColor = float4((albedo * k.y + materialSpecular.rgb * k.z) * c, 0.0f);
+	// Alpha is the surface's, as in the base pass: an alpha-tested material drops the same
+	// pixels here. The blend keeps the frame's alpha (ZERO, ONE), so it is not added.
+	float4 albedo = materialDiffuse * tex2D(diffuseMap, uv);
+	oColor = float4((albedo.rgb * k.y + materialSpecular.rgb * k.z) * c, albedo.a);
 }

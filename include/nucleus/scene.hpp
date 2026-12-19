@@ -5,6 +5,7 @@
 #include <rsx/gcm_sys.h>
 
 #include <nucleus/light.hpp>
+#include <nucleus/material.hpp>
 #include <nucleus/texture.hpp>
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
@@ -80,9 +81,11 @@ struct SceneStats {
 // Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
 //
 // render(): update world matrices -> move the lights into view space -> frustum-cull bounding
-// spheres -> sort draws by (shader, material, front-to-back depth) -> base pass: draw, binding
-// each shader and material once per run; a shader that declares the ambient / directional
-// light constants gets them each frame right before it is bound -> point light passes.
+// spheres -> sort draws into layers: opaque, then alpha-tested (both by shader, material,
+// front-to-back depth), then blended (back to front only) -> base pass: draw, binding each
+// shader and material once per run; a shader that declares the ambient / directional light
+// constants gets them each frame right before it is bound -> point light passes (opaque and
+// alpha-tested objects only).
 //
 // Point lights (multi-pass forward): for each enabled point light whose sphere is in view, the
 // objects its sphere reaches are drawn again with their material's lightShader, blended
@@ -119,8 +122,15 @@ public:
 	u32 capacity() const { return capacity_; }
 
 private:
+	enum Layer : u8 {
+		LayerOpaque,
+		LayerAlphaTest,	// after the opaque layer, so its pixels can be depth-rejected early
+		LayerBlended,	// AlphaBlend and Additive, back to front
+	};
+
 	struct DrawItem {
-		u64 key;
+		u64 key;		// within the layer
+		u8 layer;
 		const SceneNode *node;
 		f32 centre[3];	// world bounding sphere, for the light passes
 		f32 radius;
@@ -134,6 +144,21 @@ private:
 	void drawLightPasses(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
 	void drawItem(gcmContextData *context, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
 				  const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer) const;
+	// Render state that follows the material: blend, alpha test, culling. Set only on change.
+	struct MaterialState {
+		BlendMode blend = BlendMode::Opaque;
+		u32 alphaRef = 0;
+		bool doubleSided = false;
+	};
+	static void applyBlend(gcmContextData *context, BlendMode blend);
+	// cutoff < 0: alpha test off.
+	static void applyAlphaTest(gcmContextData *context, f32 cutoff, MaterialState &state);
+	static void applyCulling(Renderer &renderer, bool doubleSided, MaterialState &state);
+	static f32 alphaTestCutoff(const Material &material)
+	{
+		return material.blend == BlendMode::AlphaTest ? material.alphaCutoff : -1.0f;
+	}
+	static void resetMaterialState(Renderer &renderer, MaterialState &state);
 	void prepareLights(const Matrix4 &view);
 	void uploadLights(gcmContextData *context, const ShaderProgram &shader) const;
 
