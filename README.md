@@ -13,7 +13,8 @@ libnucleus.a            the engine (namespace nucleus)
 include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
 shaders/                built-in Cg shaders, compiled offline and linked into the library
-samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights
+samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights,
+                        a cut-out fence, glass panes and light halos
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
 ```
 
@@ -266,7 +267,8 @@ data in vertex constants.
 - `SceneNode::setRenderable(mesh, material)` makes it draw; `setVisible(false)` hides it and
   its children. Mesh and material are not owned.
 - `Material`: `shader`, `lightShader`, `diffuse`, `specular`, `shininess`, `diffuseMap`
-  (texture, not owned) and `uvTransform` (e.g. `(8, 8, 0, 0)` repeats the texture 8 times).
+  (texture, not owned), `uvTransform` (e.g. `(8, 8, 0, 0)` repeats the texture 8 times),
+  `blend`, `alphaCutoff` and `doubleSided` (see Transparency below).
 - `Scene::render(renderer, camera)` updates world matrices, frustum-culls bounding spheres,
   sorts by shader, material and depth, and draws. `stats()` reports what was culled and drawn.
 - `Scene::lighting()`: `ambient`, one `directional` light, and up to `kMaxPointLights` (16)
@@ -279,6 +281,22 @@ objects inside its range once more with their `lightShader` (built-in `LitPoint`
 additively and limited to the light's screen rectangle. A light costs one pass over the
 objects it reaches; a material without `lightShader` gets no point light. The falloff
 `(1 - (d / range)²)²` reaches zero exactly at the range.
+
+Transparency goes by `Material::blend`. Alpha is the shader's output alpha; for the built-in
+shaders that is vertex colour alpha x `diffuse.a` x diffuse map alpha.
+
+| `blend` | Result | Depth writes | Point lights |
+|---|---|---|---|
+| `Opaque` (default) | replaces | yes | yes |
+| `AlphaTest` | opaque, pixels with alpha below `alphaCutoff` (0.5) dropped: foliage, fences | yes | yes |
+| `AlphaBlend` | `src * alpha + dst * (1 - alpha)`: glass, fades | no | no |
+| `Additive` | `dst + src * alpha`: glow, fire | no | no |
+
+The scene draws opaque objects first, then alpha-tested ones, then the blended ones back to
+front by the centre of their bounding sphere, so a blended object shows what lies behind it.
+Objects that overlap or intersect each other can still sort wrong. `doubleSided` turns face
+culling off for the material, e.g. for a fence or a glass pane seen from both sides. The alpha
+test is the RSX fixed-function test, so any shader works with it.
 
 ### Textures and images
 
@@ -328,5 +346,7 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
 - Older `rsx-cgc` builds compile `lit()` to the `LIT` instruction, which renders wrong on RSX.
   If lighting looks flat or too bright, check the compiled `.fp` listing for `LIT` and update
   the compiler.
-- Not done yet: compressed (DXT) textures, normal maps, alpha blending, model loading,
+- Alpha-tested textures get mip levels with averaged alpha, so fine cut-out detail can thin
+  out in the distance.
+- Not done yet: compressed (DXT) textures, normal maps, model loading,
   shadows, audio, SPU jobs.
