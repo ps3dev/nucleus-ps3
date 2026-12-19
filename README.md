@@ -3,8 +3,8 @@
 A small C++ 3D render engine library for the PlayStation 3, built on
 [PSL1GHT](https://github.com/ps3dev/PSL1GHT). It gives a game a fixed-step game loop, gamepad
 input, a scene graph with frustum culling and a sorted render queue, a quaternion camera, basic
-shapes, Cg shaders (offline or compiled at run time) and per-pixel Blinn-Phong lighting with a
-directional light and point lights.
+shapes, textures (procedural or loaded from PNG and JPEG), Cg shaders (offline or compiled at
+run time) and per-pixel Blinn-Phong lighting with a directional light and point lights.
 
 It targets real hardware. The library is plain C++17 without exceptions or RTTI.
 
@@ -13,7 +13,8 @@ libnucleus.a            the engine (namespace nucleus)
 include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
 shaders/                built-in Cg shaders, compiled offline and linked into the library
-samples/camera_demo/    fly-camera demo: shapes, a parent/child orrery, 12 point lights
+samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights
+samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
 ```
 
 ## Building
@@ -54,6 +55,7 @@ make pkg        # camera_demo.pkg, to install from the XMB
 | L3 (hold) | boost |
 | R3 | reset the camera |
 | D-pad left | invert Y |
+| D-pad right | textures on / off |
 | D-pad up / down | shininess |
 | Circle | directional light on / off |
 | Cross | point lights on / off |
@@ -61,6 +63,29 @@ make pkg        # camera_demo.pkg, to install from the XMB
 | Square | pause the animation |
 | Select | stats overlay |
 | Start | quit |
+
+### texture_demo
+
+Two rows of panels and a tiled floor, drawn with `Unlit`. Lower row, left to right:
+
+1. checker, swizzled, with mip levels
+2. checker, linear, one level
+3. checker, linear, with mip levels
+4. mip level test 256x256, swizzled: one colour per level (red, orange, yellow, green, cyan,
+   blue, purple, magenta, white); fly away and it steps through them
+5. mip level test 200x120, linear (not a power of two)
+6. grid 200x120, linear, tiled 2x2
+
+Upper row, images from `data/` linked in with `bin2o`:
+
+7. `emblem.png`, RGBA, as stored: the transparent area shows its stored colour (magenta)
+8. `emblem.png` blended over a checker by its alpha on the CPU
+9. `badge.png`, palette with a transparent entry, blended over a checker
+10. `tiles.jpg`, read from `data/` next to the program (the embedded copy when that fails)
+
+The fly camera works as in camera_demo. Cross switches the floor to the mip level test,
+Circle cycles the filter (nearest, bilinear, trilinear), Square cycles anisotropy (1, 4, 16),
+Start quits.
 
 ## Writing a game
 
@@ -146,8 +171,9 @@ int main(int, const char **)
 ```
 
 Copy `samples/camera_demo/Makefile` for the build: it links `-lnucleus` and the PSL1GHT
-libraries the engine needs (`-lrsxcgc -lsimdmath -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm`)
-and finds the engine through `NUCLEUS`, by default two directories up.
+libraries the engine needs (`-lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule
+-lio -lsysutil -lrt -llv2 -lm`) and finds the engine through `NUCLEUS`, by default two
+directories up. `samples/texture_demo/Makefile` also links in files from `data/` with `bin2o`.
 
 ### The frame
 
@@ -182,8 +208,8 @@ down.
 - `Renderer`: RSX context, tiled colour and depth buffers with Zcull, triple buffering with
   flips at vblank. The CPU builds up to `kFramesInFlight` (2) frames ahead of the GPU. It picks
   960x1080, 720p, 480 or 576 lines, whichever the display takes first. Set
-  `setClearColor()` and `setCullMode()`; `lastFrameStats()` gives draws, vertex binds and
-  triangles.
+  `setClearColor()` and `setCullMode()`; `lastFrameStats()` gives draws, vertex binds, texture
+  binds and triangles. `finish()` waits until the GPU is idle.
 - `Input`: up to 7 pads. `held()`, `pressed()` and `released()` take a mask of `Btn*` values;
   `leftStick()` / `rightStick()` return [-1, 1] with a radial dead zone.
 - `DebugText`: on-screen text inside the TV safe area, `print()` / `printf()` return the y of
@@ -203,8 +229,8 @@ uv, RGBA colour) and 16-bit indices. It keeps a bounding sphere for culling.
 `ShaderProgram` is a Cg vertex + fragment program pair:
 
 - `BuiltinShaders::load(program, id)` uses the shaders in `shaders/`, compiled offline:
-  `Unlit` (vertex colour x diffuse), `Normals` (debug view), `Lit` and `LitPoint` (lighting,
-  see below).
+  `Unlit` (vertex colour x diffuse x diffuse map), `Normals` (debug view), `Lit` and
+  `LitPoint` (lighting, see below; both textured with the diffuse map).
 - `load(name, vpo, fpo)` uses your own programs compiled offline with `rsx-cgc -bin`.
 - `compile()` / `compileFiles()` compile Cg source on the console, with `-D` defines.
 
@@ -215,6 +241,8 @@ The scene renderer fills these constants when a program declares them, matched b
 |---|---|---|
 | `modelViewProj`, `modelView`, `model`, `normalMatrix` | vertex | per object, `float4x4` |
 | `materialDiffuse`, `materialSpecular` | vertex | per material; specular w = shininess |
+| `uvTransform` | vertex | per material: uv * xy + zw |
+| `diffuseMap` (`sampler2D`) | fragment | per material: `Material::diffuseMap`, else a white texture |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; position w = 1 / range² |
 | `ambientColor`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
 
@@ -229,7 +257,8 @@ data in vertex constants.
   `destroyNode()` removes it and its children.
 - `SceneNode::setRenderable(mesh, material)` makes it draw; `setVisible(false)` hides it and
   its children. Mesh and material are not owned.
-- `Material`: `shader`, `lightShader`, `diffuse`, `specular`, `shininess`.
+- `Material`: `shader`, `lightShader`, `diffuse`, `specular`, `shininess`, `diffuseMap`
+  (texture, not owned) and `uvTransform` (e.g. `(8, 8, 0, 0)` repeats the texture 8 times).
 - `Scene::render(renderer, camera)` updates world matrices, frustum-culls bounding spheres,
   sorts by shader, material and depth, and draws. `stats()` reports what was culled and drawn.
 - `Scene::lighting()`: `ambient`, one `directional` light, and up to `kMaxPointLights` (16)
@@ -243,6 +272,37 @@ additively and limited to the light's screen rectangle. A light costs one pass o
 objects it reaches; a material without `lightShader` gets no point light. The falloff
 `(1 - (d / range)²)²` reaches zero exactly at the range.
 
+### Textures and images
+
+`Texture` is a 2D A8R8G8B8 texture in RSX memory, up to 4096x4096.
+
+- `create(pixels, width, height, options)` takes 0xAARRGGBB pixels, rows top to bottom.
+  `TextureLayout::Auto` (the default) stores power-of-two sizes swizzled and other sizes
+  linear. Both get a full mip chain, box filtered on the CPU, unless `mipmaps` is false.
+  `createWithLevels()` takes every level ready-made.
+- `sampler()`: `filter` (`Nearest`, `Bilinear`, `Trilinear`), `wrapU` / `wrapV` (`Repeat`,
+  `Mirror`, `Clamp`) and `maxAnisotropy` (1 to 16). It can change at any time and applies at
+  the next bind.
+- Release a texture only when the GPU no longer reads it: in `onShutdown()`, or after
+  `Renderer::finish()`.
+- `Textures::createChecker`, `createGrid` and `createMipLevelTest` make test textures.
+
+`Image` decodes PNG and JPEG with the system decoders into the same 0xAARRGGBB layout. Every
+PNG colour type works, including palettes and tRNS; `hasAlpha()` tells whether it has
+transparency, JPEGs are opaque. `load(data, size)` takes the file in memory, `loadFile(path)`
+reads it first. `Textures::load()` and `Textures::loadFile()` decode straight into a texture:
+
+```cpp
+#include "stone_jpg.h"	// data/stone.jpg linked in with bin2o
+
+Texture stone;
+Result r = Textures::load(stone, stone_jpg, stone_jpg_size);
+if (ok(r)) {
+	material.diffuseMap = &stone;
+	material.uvTransform = Vector4(4.0f, 4.0f, 0.0f, 0.0f);
+}
+```
+
 ### Camera
 
 `Camera` holds a position and a `Quat` orientation. `yaw()`, `pitch()` and `roll()` turn it
@@ -254,7 +314,11 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
 
 - The PS3 must run the program from start to exit: stop it with Start (or the XMB) before
   loading the next build.
+- Under ps3run, `/app_home` is not the program's directory. `argv[0]` is
+  `/app_home/<host path of the .self>`: build paths to files next to the program from its
+  directory, as `texture_demo` does for `data/tiles.jpg`.
 - Older `rsx-cgc` builds compile `lit()` to the `LIT` instruction, which renders wrong on RSX.
   If lighting looks flat or too bright, check the compiled `.fp` listing for `LIT` and update
   the compiler.
-- Not done yet: textures, model loading, shadows, audio, SPU jobs.
+- Not done yet: compressed (DXT) textures, normal maps, alpha blending, model loading,
+  shadows, audio, SPU jobs.
