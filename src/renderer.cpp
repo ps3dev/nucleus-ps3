@@ -316,8 +316,19 @@ void Renderer::shutdown()
 
 	waitIdle();
 	if (gFlip.active) {
-		// Let the last frame reach the screen (at most a few vblanks), then stop flipping.
-		for (u32 i = 0; i < 200 && (gFlip.displayed != lastPreparedBuffer_ || gFlip.pending); ++i)
+		// Show a black frame before the surfaces go: the display keeps scanning the buffer on
+		// screen, and once its tile is unbound a picture reads as garbage. Black (all zero bytes)
+		// reads the same tiled or not.
+		if (!inFrame_) {
+			const u32 clearColor = clearColor_;
+			clearColor_ = 0;
+			beginFrame();
+			endFrame();
+			clearColor_ = clearColor;
+			waitIdle();
+		}
+		// Let it reach the screen (a few vblanks), then stop flipping.
+		for (u32 i = 0; i < 1000 && (gFlip.displayed != lastPreparedBuffer_ || gFlip.pending); ++i)
 			usleep(1000);
 		gFlip.active = false;
 		gcmSetVBlankHandler(nullptr);
