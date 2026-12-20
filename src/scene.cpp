@@ -740,9 +740,12 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 		if (logged < 3 || renderer.frameIndex() % 120 == 0) {
 			++logged;
 			printf("nucleus: light jobs: %u jobs, tiles %u with surface, %u lit; depth / zFar %.4f..%.4f; lights "
-				   "culled by depth %u, by side %u, kept %u\n",
+				   "culled by depth %u, by side %u, kept %u; ms %.2f = setup %.2f + shade %.2f (rows %.2f) + rest; quads set up %u, "
+				   "lit %u\n",
 				   c.jobs, c.tiles_surface, c.tiles_lit, halfToFloat(c.d_min ? c.d_min - 1 : 0), halfToFloat(c.d_max),
-				   c.culled_depth, c.culled_side, c.tile_lights);
+				   c.culled_depth, c.culled_side, c.tile_lights, c.spu_ticks / kTicksPerMs,
+				   c.setup_ticks / kTicksPerMs, c.shade_ticks / kTicksPerMs, c.row_ticks / kTicksPerMs, c.quad_setups,
+				   c.quad_lights);
 		}
 	}
 #endif

@@ -55,7 +55,12 @@ typedef struct NucleusLightCounters {
 	uint32_t d_min, d_max;	/* depth / zFar's smallest and largest over the surfaces, as half bits (d_min + 1; 0: unset) */
 	uint32_t culled_depth;	/* lights culled for tiles with a surface: by its depth range */
 	uint32_t culled_side;	/* ... by its sides */
-	uint32_t pad[21];
+	uint32_t setup_ticks;	/* of spu_ticks: tiles' depth range, culling, light setup */
+	uint32_t shade_ticks;	/* ... the pixel loops */
+	uint32_t quad_setups;	/* quads (4 pixels) unpacked for lighting */
+	uint32_t quad_lights;	/* quads lit by a light */
+	uint32_t row_ticks;		/* of shade_ticks: unpacking the rows */
+	uint32_t pad[16];
 } __attribute__((aligned(128))) NucleusLightCounters;
 
 typedef struct NucleusLightParams {

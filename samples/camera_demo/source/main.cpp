@@ -18,6 +18,9 @@
 //   light buffer goes to <dir>nucleus-<n>-<mode>-light.argb (Scene::dumpLighting; the SPU
 //   frame adds its G-buffer and lights). <dir>: the program's first argument, by default
 //   /host_root/tmp/ (the host's /tmp under ps3run).
+//   --bench (any argument): a fixed benchmark for comparing builds (make DEBUG=1 for the
+//   numbers): the camera over the field with the swarm on, the animation frozen, each lighting
+//   mode in turn for kBenchLines perf lines, then the SPU part of the L3 dump, then quit.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), dump light buffers (click)   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
@@ -26,6 +29,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <initializer_list>
 
@@ -88,6 +92,7 @@ Color hueColor(f32 h)
 class CameraDemo : public Application {
 public:
 	void setDumpDir(const char *dir) { snprintf(dumpDir_, sizeof(dumpDir_), "%s", dir); }
+	void setBench() { bench_ = true; }
 
 protected:
 	Result onInit() override
@@ -170,7 +175,54 @@ protected:
 		// Start above and in front of the row of shapes, looking at it.
 		camera_.lookAt(Point3(6.0f, 6.5f, 13.0f), Point3(0.0f, 0.0f, 0.0f));
 		fly_.setHome(camera_.position(), camera_.orientation());
+		if (bench_) {
+			// Over the field, where the swarm lights most tiles.
+			camera_.lookAt(Point3(13.5f, 7.8f, 11.7f), Point3(13.5f - 6.4f, 7.8f - 1.1f, 11.7f - 7.6f));
+			setPointLights(true, true);
+			paused_ = true;
+			setBenchMode(0);
+		}
 		return Result::Ok;
+	}
+
+	// The point lights: the twelve set up in init, the swarm.
+	void setPointLights(bool on, bool swarm)
+	{
+		pointLightsOn_ = on;
+		swarmOn_ = swarm;
+		for (u32 i = 0; i < kFirstSwarmLight; ++i)
+			scene_.lighting().points[i].enabled = on;
+		for (u32 i = 0; i < kSwarmLights; ++i)
+			scene_.lighting().points[kFirstSwarmLight + i].enabled = swarm;
+		for (SceneNode *m : markers_)
+			m->setVisible(on);
+	}
+
+	// --bench: forward, deferred, deferred-spu lit by the GPU, deferred-spu.
+	static constexpr u32 kBenchModes = 4;
+	static constexpr u32 kBenchLines = 2;	// perf lines per mode (120 frames each), the last counts
+	void setBenchMode(u32 step)
+	{
+		scene_.setSpuLightsOnGpu(step == 2);
+		scene_.setLightingMode(step == 0 ? LightingMode::Forward
+							   : step == 1 || !scene_.deferredSpuReady() ? LightingMode::Deferred
+							   : LightingMode::DeferredSpu);
+		benchStep_ = step;
+		benchLines_ = 0;
+	}
+	void benchLine()
+	{
+		if (!bench_ || benchStep_ >= kBenchModes || ++benchLines_ < kBenchLines)
+			return;
+		if (benchStep_ + 1 < kBenchModes) {
+			setBenchMode(benchStep_ + 1);
+		} else {
+			benchStep_ = kBenchModes;	// then the SPU frame's dump (a reference can be computed from it); it quits
+			if (scene_.deferredSpuReady())
+				startDump(kDumpSteps - 1);
+			else
+				quit();
+		}
 	}
 
 	void onShutdown() override
@@ -221,14 +273,8 @@ protected:
 			scene_.lighting().directional.enabled = !scene_.lighting().directional.enabled;
 		if (in.pressed(BtnCross)) {
 			// the twelve -> with the swarm -> none
-			swarmOn_ = pointLightsOn_ && !swarmOn_;
-			pointLightsOn_ = !pointLightsOn_ || swarmOn_;
-			for (u32 i = 0; i < kFirstSwarmLight; ++i)
-				scene_.lighting().points[i].enabled = pointLightsOn_;
-			for (u32 i = 0; i < kSwarmLights; ++i)
-				scene_.lighting().points[kFirstSwarmLight + i].enabled = swarmOn_;
-			for (SceneNode *m : markers_)
-				m->setVisible(pointLightsOn_);
+			const bool swarm = pointLightsOn_ && !swarmOn_;
+			setPointLights(!pointLightsOn_ || swarm, swarm);
 		}
 		if (in.held(BtnUp))
 			shininess_ *= 1.0f + 1.5f * dt;
@@ -242,7 +288,7 @@ protected:
 								   : m == CullMode::Front ? CullMode::None : CullMode::Back);
 		}
 
-		if (dumpStep_ < 0)	// the camera holds still while dumping (clicking L3 nudges the stick)
+		if (dumpStep_ < 0 && !bench_)	// the camera holds still while dumping (clicking L3 nudges the stick)
 			fly_.update(in, dt, camera_);
 
 		if (!paused_)
@@ -265,15 +311,15 @@ protected:
 		dumpWait_ = kDumpSettle;
 	}
 
-	void startDump()
+	void startDump(u32 firstStep = 0)
 	{
 		dumpSavedMode_ = scene_.lightingMode();
 		dumpSavedGpu_ = scene_.spuLightsOnGpu();
 		dumpSavedPaused_ = paused_;
 		paused_ = true;
-		dumpStep_ = 0;
+		dumpStep_ = static_cast<s32>(firstStep);
 		++dumpCount_;
-		setDumpMode(0);
+		setDumpMode(firstStep);
 	}
 
 	void continueDump()
@@ -293,6 +339,10 @@ protected:
 		scene_.setLightingMode(dumpSavedMode_);
 		paused_ = dumpSavedPaused_;
 		dumpStep_ = -1;
+		if (bench_) {
+			printf("bench: done\n");
+			quit();
+		}
 	}
 
 	// The lighting mode's name, for the overlay's short label and the console log.
@@ -354,6 +404,7 @@ protected:
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
 			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
 		perf_ = Perf{};
+		benchLine();
 	}
 
 	void onRender(f32) override
@@ -619,6 +670,9 @@ private:
 	u32 perfSettle_ = 0;
 	bool pointLightsOn_ = true;
 	bool swarmOn_ = false;
+	bool bench_ = false;
+	u32 benchStep_ = 0;
+	u32 benchLines_ = 0;
 	bool texturesOn_ = true;
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
@@ -635,8 +689,12 @@ private:
 int main(int argc, const char **argv)
 {
 	CameraDemo demo;
-	if (argc > 1)
-		demo.setDumpDir(argv[1]);
+	for (int i = 1; i < argc; ++i) {
+		if (strcmp(argv[i], "--bench") == 0)
+			demo.setBench();
+		else
+			demo.setDumpDir(argv[i]);
+	}
 	AppConfig config;
 	config.renderer.hostBufferSize = 32 * 1024 * 1024;	// room for DeferredSpu's main-memory buffers
 	return demo.run(config);
