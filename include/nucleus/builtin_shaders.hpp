@@ -23,9 +23,11 @@ enum class Id {
 	Normals,
 	// Lit base pass: per-pixel Blinn-Phong in view space, ambient plus diffuse and specular
 	// from the directional light. Colour = vertex colour * materialDiffuse * diffuse map *
-	// light + materialSpecular.rgb * specular light (shininess in w).
+	// light + materialSpecular.rgb * specular light (shininess in w). In deferred lighting it
+	// also adds the point lights from the light buffer.
 	//   uses modelViewProj, modelView, normalMatrix, materialDiffuse, materialSpecular,
-	//   uvTransform, diffuseMap, ambientColor, dirLightDirection, dirLightColor
+	//   uvTransform, diffuseMap, ambientColor, dirLightDirection, dirLightColor,
+	//   deferredParams, lightBuffer
 	Lit,
 	// Point light pass for Lit: one point light's diffuse and specular, drawn additively over
 	// the base pass (set it as Material::lightShader). Same vertex program as Lit.
@@ -39,6 +41,20 @@ enum class Id {
 	LitSkinned,
 	LitPointSkinned,
 	UnlitSkinned,
+	// Deferred lighting, used by the scene renderer itself (Scene::initDeferred loads them).
+	// G-buffer pass: the Lit vertex programs with a fragment program writing normal and
+	// shininess (depth goes to the depth buffer); the Alpha variants also write the surface
+	// alpha for the alpha test.
+	//   uses modelViewProj, modelView, normalMatrix, materialSpecular (Alpha: also
+	//   materialDiffuse, uvTransform, diffuseMap; Skinned: also joints)
+	GBuffer,
+	GBufferAlpha,
+	GBufferSkinned,
+	GBufferAlphaSkinned,
+	// Light pass: one point light from the G-buffer and the depth buffer into the light
+	// buffer, on a full-screen quad (vertex positions in clip space).
+	//   uses lightPosition, lightColor, deferredParams, normalBuffer, depthBuffer
+	DeferredLight,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

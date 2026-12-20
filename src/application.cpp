@@ -138,8 +138,8 @@ void Application::drawStats()
 	// Two lines (y = 0 and one line down): games start their own text two lines down.
 	const s32 y = t.printf(0, 0, "FPS %5.1f  frame %5.2f ms  cpu %5.2f ms  wait %5.2f ms  steps %u", fps_, frameMs_,
 						   cpuMs_, waitMs_, stepsLastFrame_);
-	t.printf(0, y, "draws %u  binds %u  tris %u  present %s", rs.drawCalls, rs.vertexBinds, rs.triangles,
-			 renderer_.presentMode() == PresentMode::Fifo ? "fifo" : "latest");
+	t.printf(0, y, "gpu %5.2f ms  draws %u  binds %u  tris %u  present %s", renderer_.gpuFrameMs(), rs.drawCalls,
+			 rs.vertexBinds, rs.triangles, renderer_.presentMode() == PresentMode::Fifo ? "fifo" : "latest");
 	t.setColor(1.0f, 1.0f, 1.0f);
 }
 

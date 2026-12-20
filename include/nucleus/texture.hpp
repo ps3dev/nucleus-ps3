@@ -71,9 +71,19 @@ public:
 	// layout Auto picks swizzled for power-of-two sizes; levelCount 1..kMaxLevels.
 	Result createWithLevels(const u32 *const *levels, u32 levelCount, u32 width, u32 height,
 							TextureLayout layout = TextureLayout::Auto, const Sampler &sampler = Sampler());
+	// A render target: width x height, linear, one level, contents undefined until rendered.
+	// Renderer::setRenderTarget draws into it; bind() samples it (default sampler: nearest,
+	// clamped). The width and height must be the renderer's, the pitch its surfacePitch().
+	// tiled: in a tile region of its own (memory bank 0-3), which the RSX draws into and reads
+	// much faster than linear memory; falls back to linear when no tile region is free or the
+	// pitch is not one the tile unit supports.
+	Result createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled = false, u8 bank = 0);
+	bool tiled() const { return tile_ >= 0; }
 	void release();
 
 	bool valid() const { return data_ != nullptr; }
+	u32 offset() const { return offset_; }	// RSX local memory offset of level 0
+	u32 pitch() const { return swizzled_ ? width_ * 4 : pitch_; }	// bytes per row
 	u32 width() const { return width_; }
 	u32 height() const { return height_; }
 	u32 levels() const { return levels_; }
@@ -101,6 +111,7 @@ private:
 	u32 levelOffset_[kMaxLevels] = {};
 	u32 id_ = 0;			// unique per create, for the renderer's binding cache
 	bool swizzled_ = false;
+	s8 tile_ = -1;			// render target: its tile region, or -1
 	Sampler sampler_;
 };
 

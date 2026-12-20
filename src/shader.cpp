@@ -158,6 +158,8 @@ Result ShaderProgram::finishSetup()
 	standard_.ambientColor = fragmentConst("ambientColor");
 	standard_.dirLightDirection = fragmentConst("dirLightDirection");
 	standard_.dirLightColor = fragmentConst("dirLightColor");
+	standard_.deferredParams = fragmentConst("deferredParams");
+	standard_.lightBuffer = textureUnit("lightBuffer");
 
 	static u16 nextId = 1;
 	id_ = nextId++;
@@ -208,6 +210,9 @@ void ShaderProgram::bind(gcmContextData *context) const
 		return;
 	rsxLoadVertexProgram(context, vp_, vpUcode_);
 	rsxLoadFragmentProgramLocation(context, fp_, fpOffset_[fpCopy_], GCM_LOCATION_RSX);
+	// As libgcm does when it loads a fragment program: pass on only the vertex outputs the
+	// fragment program reads (librsx's vertex program load enables all the vertex program writes).
+	rsxSetVertexAttribOutputMask(context, fp_->program.fragment.inputMask);
 }
 
 s32 ShaderProgram::vertexAttrib(const char *name) const

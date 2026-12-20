@@ -9,9 +9,11 @@
 //   included), three overlapping tinted glass panes in front of it (alpha blended, sorted back
 //   to front) and an additive halo around each orbiting light.
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
+//   D-pad left switches the point lights between forward (a pass per light) and deferred
+//   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
-//   L3: boost   R3: reset camera   D-pad left: invert Y   D-pad right: textures
+//   L3: boost   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
 //   Circle: directional light   Cross: point lights   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
@@ -87,6 +89,8 @@ protected:
 									 Color(0.75f, 0.6f, 0.45f, 1.0f));
 		if (ok(r))
 			r = scene_.init(512, 512);
+		if (ok(r))
+			r = scene_.initDeferred(renderer());
 		if (!ok(r))
 			return r;
 
@@ -163,7 +167,8 @@ protected:
 		if (in.pressed(BtnSquare))
 			paused_ = !paused_;
 		if (in.pressed(BtnLeft))
-			fly_.settings().invertY = !fly_.settings().invertY;
+			scene_.setLightingMode(scene_.lightingMode() == LightingMode::Forward ? LightingMode::Deferred
+																			  : LightingMode::Forward);
 		if (in.pressed(BtnRight)) {
 			texturesOn_ = !texturesOn_;
 			applyTextures();
@@ -172,8 +177,8 @@ protected:
 			scene_.lighting().directional.enabled = !scene_.lighting().directional.enabled;
 		if (in.pressed(BtnCross)) {
 			pointLightsOn_ = !pointLightsOn_;
-			for (PointLight &p : scene_.lighting().points)
-				p.enabled = pointLightsOn_;
+			for (u32 i = 0; i < kFirstFieldLight + kFieldLights; ++i)	// the lights set up in init
+				scene_.lighting().points[i].enabled = pointLightsOn_;
 			for (SceneNode *m : markers_)
 				m->setVisible(pointLightsOn_);
 		}
@@ -203,7 +208,7 @@ protected:
 		const s32 line = t.lineHeight();
 		s32 y = 2 * line;
 		t.setColor(0.6f, 0.9f, 1.0f);
-		y = t.print(0, y, "nucleus camera_demo - fly camera, multi-pass lights");
+		y = t.print(0, y, "nucleus camera_demo - fly camera, forward / deferred lights");
 		t.setColor(1.0f, 1.0f, 1.0f);
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
@@ -211,7 +216,16 @@ protected:
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
 					 scene_.lighting().directional.enabled ? "on" : "off", pointLightsOn_ ? "on" : "off",
 					 shininess_, texturesOn_ ? "on" : "off");
-		y = t.printf(0, y, "light passes %u  light draws %u", st.lightPasses, st.lightDraws);
+		const bool deferred = scene_.lightingMode() == LightingMode::Deferred;
+		if (deferred) {
+			y = t.printf(0, y, "DEFERRED  g-buffer draws %u  lights %u  forward light passes %u",
+						 st.gbufferDraws, st.deferredLights, st.lightPasses);
+			y = t.printf(0, y, "gpu scene %5.2f ms = g-buffer %5.2f + lights %5.2f + shading %5.2f", st.gpuTotalMs,
+						 st.gpuGBufferMs, st.gpuLightsMs, st.gpuShadingMs);
+		} else {
+			y = t.printf(0, y, "FORWARD  light passes %u  light draws %u", st.lightPasses, st.lightDraws);
+			y = t.printf(0, y, "gpu scene %5.2f ms", st.gpuTotalMs);
+		}
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
 		const Vector3 up = camera_.up();
@@ -224,7 +238,7 @@ protected:
 					 paused_ ? "  [paused]" : "");
 		t.setColor(0.7f, 0.7f, 0.7f);
 		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost  R3: reset");
-		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: invert Y  RIGHT: textures");
+		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: fwd/deferred  RIGHT: textures");
 		t.print(0, y, "TRI: cull  SQ: pause  START: quit");
 	}
 
@@ -414,6 +428,7 @@ private:
 	bool pointLightsOn_ = true;
 	bool texturesOn_ = true;
 	bool paused_ = false;
+
 };
 
 } // namespace

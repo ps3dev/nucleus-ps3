@@ -62,6 +62,10 @@ public:
 	// N - kFramesInFlight, so per-frame data indexed frameIndex() % kFramesInFlight is free again.
 	static constexpr u32 kFramesInFlight = 2;
 	static constexpr u32 kTextureUnits = 16;	// fragment texture units
+	// Tile regions (RSX has 15) for surfaces besides the frame's: acquireTile() returns a free
+	// one, or -1; releaseTile() gives it back (unbinding it is the caller's job).
+	static s32 acquireTile();
+	static void releaseTile(s32 tile);
 
 	Renderer() = default;
 	~Renderer();
@@ -102,6 +106,34 @@ public:
 	void setScissor(u32 x, u32 y, u32 w, u32 h);
 	void resetScissor() { setScissor(0, 0, width_, height_); }
 
+	// Render targets, inside a frame. setRenderTarget draws into a texture made with
+	// Texture::createRenderTarget (of the frame's size), keeping the frame's depth buffer;
+	// setBackBufferTarget() returns to the frame. Before sampling a target drawn this frame,
+	// call invalidateTextureCache(). (One target at a time: drawing into several at once (MRT)
+	// hangs the RSX with PSL1GHT, cause unknown.)
+	void setRenderTarget(const class Texture &target);
+	void setBackBufferTarget();
+	// Clears the colour of the current target to argb (0xAARRGGBB).
+	void clearTarget(u32 argb);
+	void invalidateTextureCache();
+	// Binds the frame's depth buffer (Z24S8) to a fragment texture unit as an A8R8G8B8 texture,
+	// nearest, clamped: a = depth bits 23-16, r = 15-8, g = 7-0, b = stencil. Depth (0..1) =
+	// dot(float3(a, r, g), float3(65536, 256, 1) * 255 / 16777215). Read it only while nothing
+	// writes depth.
+	void bindDepthTexture(u32 unit);
+
+	// GPU timing. gpuMark(m) has the GPU record the time it reaches this point of the frame
+	// (a report timestamp, ns). gpuMs(from, to) is the time between two marks in the newest frame
+	// the GPU has finished (kFramesInFlight frames old), negative when either mark was not set in
+	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
+	// work (after waiting for the back buffer, before the flip); the others are free to use.
+	static constexpr u32 kGpuMarks = 8;
+	static constexpr u32 kGpuMarkFrameStart = 0;
+	static constexpr u32 kGpuMarkFrameEnd = kGpuMarks - 1;
+	void gpuMark(u32 mark);
+	f32 gpuMs(u32 from, u32 to) const;
+	f32 gpuFrameMs() const { return gpuMs(kGpuMarkFrameStart, kGpuMarkFrameEnd); }
+
 	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
 	void addDraw(u32 triangles) { ++frameStats_.drawCalls; frameStats_.triangles += triangles; }
 
@@ -133,6 +165,8 @@ public:
 	bool initialized() const { return context_ != nullptr; }
 	u32 width() const { return width_; }
 	u32 height() const { return height_; }
+	// Bytes per row of the frame's colour and depth surfaces; render targets use the same.
+	u32 surfacePitch() const { return colorPitch_; }
 	f32 aspectRatio() const { return aspect_; }
 	gcmContextData *context() const { return context_; }
 	// Number of frames ended so far; per-frame data indexes by it (N % kFramesInFlight).
@@ -145,6 +179,7 @@ private:
 	void recordDefaultState();
 	void initFlip();
 	void setRenderTarget(u32 index);
+	void setSurface(u32 colorOffset, u32 colorPitch, u8 colorFormat);
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();
@@ -175,6 +210,9 @@ private:
 
 	u32 backBuffer_ = 0;
 	u32 lastPreparedBuffer_ = 0;
+	u8 gpuMarksSet_[kFramesInFlight] = {};	// per frame slot: bit m = gpuMark(m) was called
+	u8 gpuTimesSet_ = 0;					// gpuTimes_: marks of the newest finished frame
+	u64 gpuTimes_[kGpuMarks] = {};
 	u64 frameIndex_ = 0;
 	u32 clearColor_ = 0xff000000;	// A8R8G8B8
 	CullMode cullMode_ = CullMode::Back;

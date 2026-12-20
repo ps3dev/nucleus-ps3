@@ -7,6 +7,8 @@
 #include <ppu-asm.h>
 #include <sysutil/video.h>
 
+#include <nucleus/texture.hpp>
+
 namespace nucleus {
 
 namespace {
@@ -21,11 +23,14 @@ constexpr u32 kLabelPrepared = 129;				// seq << 16 | buffer << 8 | flip queue i
 constexpr u32 kLabelBufferStatus = 130;			// + buffer: kBufferIdle / kBufferBusy
 constexpr u32 kLabelReady = 133;				// + seq % kFrameBufferCount: as kLabelPrepared
 constexpr u32 kLabelWait = 255;
+constexpr u32 kReportGpuMarks = 0;			// + slot * kGpuMarks + mark: gpuMark timestamps
 constexpr u32 kBufferIdle = 0;
 constexpr u32 kBufferBusy = 1;
 
 constexpr u8 kColorTile = 0;
 constexpr u8 kDepthTile = 1;
+constexpr u32 kTileCount = 15;
+u32 g_tilesInUse = (1u << kColorTile) | (1u << kDepthTile);	// bit t: tile region t is taken
 constexpr u8 kZcull = 0;
 
 // Preferred first; 960x1080 is the 1080 mode RSX fill rate copes with.
@@ -360,13 +365,18 @@ void Renderer::setClearColor(f32 r, f32 g, f32 b, f32 a)
 
 void Renderer::setRenderTarget(u32 index)
 {
+	setSurface(colorOffset_[index], colorPitch_, GCM_SURFACE_X8R8G8B8);
+}
+
+void Renderer::setSurface(u32 colorOffset, u32 colorPitch, u8 colorFormat)
+{
 	gcmSurface sf = {};
 
-	sf.colorFormat = GCM_SURFACE_X8R8G8B8;
+	sf.colorFormat = colorFormat;
 	sf.colorTarget = GCM_SURFACE_TARGET_0;
 	sf.colorLocation[0] = GCM_LOCATION_RSX;
-	sf.colorOffset[0] = colorOffset_[index];
-	sf.colorPitch[0] = colorPitch_;
+	sf.colorOffset[0] = colorOffset;
+	sf.colorPitch[0] = colorPitch;
 	for (u32 i = 1; i < GCM_MAX_MRT_COUNT; ++i) {
 		sf.colorLocation[i] = GCM_LOCATION_RSX;
 		sf.colorOffset[i] = 0;
@@ -387,6 +397,64 @@ void Renderer::setRenderTarget(u32 index)
 	sf.y = 0;
 
 	rsxSetSurface(context_, &sf);
+}
+
+void Renderer::setRenderTarget(const Texture &target)
+{
+	if (context_ && inFrame_)
+		setSurface(target.offset(), target.pitch(), GCM_SURFACE_A8R8G8B8);	// keeps alpha, unlike the frame
+}
+
+void Renderer::setBackBufferTarget()
+{
+	if (context_ && inFrame_)
+		setRenderTarget(backBuffer_);
+}
+
+void Renderer::clearTarget(u32 argb)
+{
+	if (!context_ || !inFrame_)
+		return;
+	rsxSetClearColor(context_, argb);
+	rsxClearSurface(context_, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
+}
+
+void Renderer::invalidateTextureCache()
+{
+	if (context_)
+		rsxInvalidateTextureCache(context_, GCM_INVALIDATE_TEXTURE);
+}
+
+void Renderer::bindDepthTexture(u32 unit)
+{
+	if (!context_ || unit >= kTextureUnits)
+		return;
+	const u8 u = static_cast<u8>(unit);
+	gcmTexture tex = {};
+	tex.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN;
+	tex.mipmap = 1;
+	tex.dimension = GCM_TEXTURE_DIMS_2D;
+	tex.cubemap = GCM_FALSE;
+	tex.remap = (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
+				(GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
+				(GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
+				(GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
+				(GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
+				(GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
+				(GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
+				(GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT);
+	tex.width = static_cast<u16>(width_);
+	tex.height = static_cast<u16>(height_);
+	tex.depth = 1;
+	tex.location = GCM_LOCATION_RSX;
+	tex.pitch = depthPitch_;
+	tex.offset = depthOffset_;
+	rsxLoadTexture(context_, u, &tex);
+	rsxTextureControl(context_, u, GCM_TRUE, 0, 0, GCM_TEXTURE_MAX_ANISO_1);
+	rsxTextureFilter(context_, u, 0, GCM_TEXTURE_NEAREST, GCM_TEXTURE_NEAREST, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+	rsxTextureWrapMode(context_, u, GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE, GCM_TEXTURE_CLAMP_TO_EDGE,
+					   GCM_TEXTURE_UNSIGNED_REMAP_NORMAL, GCM_TEXTURE_ZFUNC_LESS, 0);
+	invalidateTextureBinding(unit);	// not a Texture: the next Texture::bind on this unit must load
 }
 
 void Renderer::setCullMode(CullMode mode)
@@ -426,8 +494,16 @@ void Renderer::beginFrame()
 
 	// Per-frame data of frame N - kFramesInFlight is about to be reused: the GPU must be done
 	// with that frame.
-	if (frameIndex_ >= kFramesInFlight)
+	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
+	if (frameIndex_ >= kFramesInFlight) {
 		waitLabel(kLabelFrameDone, static_cast<u32>(frameIndex_ - kFramesInFlight + 1));
+		// The backend writes reports in order: that frame's timestamps have landed too.
+		gpuTimesSet_ = gpuMarksSet_[slot];
+		for (u32 m = 0; m < kGpuMarks; ++m)
+			if (gpuTimesSet_ & (1u << m))
+				gpuTimes_[m] = gcmGetTimeStamp(kReportGpuMarks + slot * kGpuMarks + m);
+	}
+	gpuMarksSet_[slot] = 0;
 
 	inFrame_ = true;
 	frameStats_ = RenderStats();
@@ -437,6 +513,7 @@ void Renderer::beginFrame()
 	// The GPU waits until the back buffer has left the screen, then claims it.
 	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
 	rsxSetWriteCommandLabel(context_, kLabelBufferStatus + backBuffer_, kBufferBusy);
+	gpuMark(kGpuMarkFrameStart);
 
 	setRenderTarget(backBuffer_);
 	rsxSetCallCommand(context_, stateBufferOffset_);
@@ -457,6 +534,8 @@ void Renderer::endFrame()
 {
 	if (!context_)
 		return;
+
+	gpuMark(kGpuMarkFrameEnd);
 
 	// Queue the flip; the queue is full only while several frames wait for vblanks.
 	s32 qid;
@@ -490,6 +569,39 @@ PresentMode Renderer::presentMode() const
 }
 
 // Until the label reaches value (wrap-safe), polled.
+s32 Renderer::acquireTile()
+{
+	for (u32 t = 0; t < kTileCount; ++t) {
+		if (!(g_tilesInUse & (1u << t))) {
+			g_tilesInUse |= 1u << t;
+			return static_cast<s32>(t);
+		}
+	}
+	return -1;
+}
+
+void Renderer::releaseTile(s32 tile)
+{
+	if (tile > kDepthTile && static_cast<u32>(tile) < kTileCount)
+		g_tilesInUse &= ~(1u << tile);
+}
+
+void Renderer::gpuMark(u32 mark)
+{
+	if (!context_ || !inFrame_ || mark >= kGpuMarks)
+		return;
+	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
+	rsxSetTimeStamp(context_, kReportGpuMarks + slot * kGpuMarks + mark);
+	gpuMarksSet_[slot] |= static_cast<u8>(1u << mark);
+}
+
+f32 Renderer::gpuMs(u32 from, u32 to) const
+{
+	if (from >= kGpuMarks || to >= kGpuMarks || !(gpuTimesSet_ & (1u << from)) || !(gpuTimesSet_ & (1u << to)))
+		return -1.0f;
+	return static_cast<f32>(static_cast<s64>(gpuTimes_[to] - gpuTimes_[from])) * 1e-6f;
+}
+
 void Renderer::waitLabel(u32 index, u32 value)
 {
 	while (static_cast<s32>(*label(index) - value) < 0)

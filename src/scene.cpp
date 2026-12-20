@@ -1,5 +1,7 @@
 #include <nucleus/scene.hpp>
 
+#include <stdio.h>
+
 #include <malloc.h>
 #include <math.h>
 #include <stdlib.h>
@@ -8,6 +10,7 @@
 #include <algorithm>
 #include <new>
 
+#include <nucleus/builtin_shaders.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/frustum.hpp>
 #include <nucleus/material.hpp>
@@ -18,6 +21,12 @@
 namespace nucleus {
 
 namespace {
+
+// Renderer GPU marks of render()'s passes (see SceneStats::gpu*).
+constexpr u32 kGpuMarkScene = 1;
+constexpr u32 kGpuMarkGBuffer = 2;
+constexpr u32 kGpuMarkLights = 3;
+constexpr u32 kGpuMarkSceneEnd = 4;
 
 constexpr u32 kNodeAlignment = 16;	// vectormath types are 16-byte aligned
 
@@ -139,8 +148,12 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 	const u32 white = 0xffffffffu;
 	TextureOptions whiteOptions;
 	whiteOptions.mipmaps = false;
+	const u32 black = 0;
 	Result r = white_.create(&white, 1, 1, whiteOptions);
+	if (ok(r))
+		r = black_.create(&black, 1, 1, whiteOptions);
 	if (!ok(r)) {
+		white_.release();
 		free(nodes_);
 		free(draws_);
 		free(palette_);
@@ -174,6 +187,9 @@ void Scene::release()
 	free(draws_);
 	free(palette_);
 	white_.release();
+	black_.release();
+	releaseDeferred();
+	lightingMode_ = LightingMode::Forward;
 	nodes_ = nullptr;
 	draws_ = nullptr;
 	palette_ = nullptr;
@@ -301,6 +317,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			d.radius = radius;
 			d.palette = paletteUsed_;
 			d.jointCount = rows / 3;
+			d.deferred = deferredFrame_ && d.layer != LayerBlended && mat->shader->standardParams().readsLightBuffer();
 			if (skinned) {
 				writePalette(node, *mesh, palette_ + paletteUsed_);
 				paletteUsed_ += rows;
@@ -364,10 +381,18 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	const u32 nodes = stats_.nodes;
 	stats_ = SceneStats();
 	stats_.nodes = nodes;
+	stats_.gpuGBufferMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkGBuffer);
+	stats_.gpuLightsMs = renderer.gpuMs(kGpuMarkGBuffer, kGpuMarkLights);
+	stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkLights, kGpuMarkSceneEnd);
+	if (stats_.gpuShadingMs < 0.0f)
+		stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
+	stats_.gpuTotalMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
+	renderer.gpuMark(kGpuMarkScene);
 
 	const Matrix4 view = camera.view();
 	const Frustum frustum(camera.projection() * view);
-	prepareLights(view);
+	prepareLights(camera, view);
+	deferredFrame_ = lightingMode_ == LightingMode::Deferred && deferred_.ready;
 
 	drawCount_ = 0;
 	paletteUsed_ = 0;
@@ -377,14 +402,209 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	std::sort(draws_, draws_ + drawCount_,
 			  [](const DrawItem &a, const DrawItem &b) { return a.layer != b.layer ? a.layer < b.layer : a.key < b.key; });
 
+	if (deferredFrame_) {
+		drawGBuffer(renderer, camera);
+		renderer.gpuMark(kGpuMarkGBuffer);
+		if (stats_.gbufferDraws)
+			drawDeferredLights(renderer, camera, frustum);
+		renderer.gpuMark(kGpuMarkLights);
+		// The base pass redraws the G-buffer's surfaces with the same vertex programs: equal depth.
+		rsxSetDepthFunc(renderer.context(), GCM_LEQUAL);
+	}
 	drawQueue(renderer, camera);
+	if (deferredFrame_)
+		rsxSetDepthFunc(renderer.context(), GCM_LESS);
 	stats_.drawn = drawCount_;
 	drawLightPasses(renderer, camera, frustum);
+	renderer.gpuMark(kGpuMarkSceneEnd);
 }
 
-void Scene::prepareLights(const Matrix4 &view)
+Result Scene::initDeferred(Renderer &renderer)
+{
+	if (!nodes_ || !renderer.initialized())
+		return Result::ErrNotInitialized;
+	if (deferred_.ready)
+		return Result::Ok;
+	Deferred &d = deferred_;
+	const u32 w = renderer.width(), h = renderer.height(), pitch = renderer.surfacePitch();
+	// Tiled, on banks apart from colour (0) and depth (2): the light pass reads the normal target
+	// and depth while it writes the light buffer.
+	Result r = d.normal.createRenderTarget(w, h, pitch, true, 1);
+	if (ok(r)) r = d.lightBuffer.createRenderTarget(w, h, pitch, true, 3);
+	if (ok(r))
+		printf("nucleus: deferred lighting, render targets %s\n",
+			   d.normal.tiled() && d.lightBuffer.tiled() ? "tiled" : "linear (no tile region)");
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[0], BuiltinShaders::Id::GBuffer);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[1], BuiltinShaders::Id::GBufferAlpha);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[2], BuiltinShaders::Id::GBufferSkinned);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[3], BuiltinShaders::Id::GBufferAlphaSkinned);
+	if (ok(r)) r = BuiltinShaders::load(d.lightShader, BuiltinShaders::Id::DeferredLight);
+	if (ok(r)) {
+		Vertex v[4] = {};
+		const f32 corners[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
+		for (u32 i = 0; i < 4; ++i) {
+			v[i].position[0] = corners[i][0];
+			v[i].position[1] = corners[i][1];
+		}
+		const u16 indices[6] = { 0, 1, 2, 0, 2, 3 };
+		r = d.quad.create(v, 4, indices, 6);
+	}
+	if (ok(r)) {
+		d.normalUnit = d.lightShader.textureUnit("normalBuffer");
+		d.depthUnit = d.lightShader.textureUnit("depthBuffer");
+		if (d.normalUnit < 0 || d.depthUnit < 0)
+			r = Result::ErrInvalidData;
+	}
+	if (!ok(r)) {
+		releaseDeferred();
+		return r;
+	}
+	d.ready = true;
+	return Result::Ok;
+}
+
+void Scene::releaseDeferred()
+{
+	Deferred &d = deferred_;
+	d.normal.release();
+	d.lightBuffer.release();
+	for (ShaderProgram &s : d.gbuffer)
+		s.release();
+	d.lightShader.release();
+	d.quad.release();
+	d.normalUnit = d.depthUnit = -1;
+	d.ready = false;
+}
+
+Result Scene::setLightingMode(LightingMode mode)
+{
+	if (mode == LightingMode::Deferred && !deferred_.ready)
+		return Result::ErrNotInitialized;
+	lightingMode_ = mode;
+	return Result::Ok;
+}
+
+// G-buffer pass: the deferred draws (opaque, then alpha-tested) into the normal target and the
+// frame's depth buffer, which keeps 1 (the far plane) where nothing was drawn.
+void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
+{
+	gcmContextData *ctx = renderer.context();
+	const Matrix4 view = camera.view();
+	const Matrix4 projection = camera.projection();
+	const u64 frame = renderer.frameIndex();
+	renderer.setRenderTarget(deferred_.normal);
+	renderer.clearTarget(0xff808080u);	// normal (0, 0, 0): no surface
+
+	const ShaderProgram *boundShader = nullptr;
+	const Material *boundMaterial = nullptr;
+	MaterialState state;
+	for (u32 i = 0; i < drawCount_; ++i) {
+		const DrawItem &item = draws_[i];
+		if (item.layer == LayerBlended)
+			break;	// sorted last
+		if (!item.deferred)
+			continue;
+		const Material &mat = *item.node->material_;
+		ShaderProgram *shader = &deferred_.gbuffer[(item.layer == LayerAlphaTest ? 1 : 0) + (item.jointCount ? 2 : 0)];
+		applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+		applyCulling(renderer, mat.doubleSided, state);
+		if (shader != boundShader) {
+			shader->setFrame(frame);
+			uploadLights(ctx, *shader);
+			shader->bind(ctx);
+			boundShader = shader;
+			boundMaterial = nullptr;
+		}
+		drawItem(ctx, *shader, item, view, projection, boundMaterial, renderer);
+		++stats_.gbufferDraws;
+	}
+	resetMaterialState(renderer, state);
+	renderer.setBackBufferTarget();
+}
+
+// Light pass: every point light in view adds its light to the G-buffer's pixels inside its
+// screen rectangle whose depth lies within the light sphere's depth range (the depth bounds
+// test rejects the rest, sky included, before the fragment program runs). Depth writes off:
+// the depth buffer is also read as a texture, and says where each pixel's surface is.
+void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const Frustum &frustum)
+{
+	gcmContextData *ctx = renderer.context();
+	const Matrix4 view = camera.view();
+	const Matrix4 projection = camera.projection();
+	Deferred &d = deferred_;
+	renderer.setRenderTarget(d.lightBuffer);
+	renderer.clearTarget(0);
+	renderer.invalidateTextureCache();	// the G-buffer was just drawn
+
+	// Depth test on but always passing: the depth unit runs, so the depth bounds test applies.
+	rsxSetDepthFunc(ctx, GCM_ALWAYS);
+	rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+	rsxSetDepthBoundsTestEnable(ctx, GCM_TRUE);
+	rsxSetBlendFunc(ctx, GCM_ONE, GCM_ONE, GCM_ONE, GCM_ONE);
+	rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+	rsxSetBlendEnable(ctx, GCM_TRUE);
+	rsxSetCullFaceEnable(ctx, GCM_FALSE);
+
+	ShaderProgram &shader = d.lightShader;
+	shader.setFrame(renderer.frameIndex());
+	uploadLights(ctx, shader);
+	shader.bind(ctx);
+	d.normal.bind(renderer, static_cast<u32>(d.normalUnit));
+	renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
+	const ShaderProgram::StandardParams &p = shader.standardParams();
+
+	for (u32 li = 0; li < kMaxPointLights; ++li) {
+		const PointLight &light = lighting_.points[li];
+		if (!light.enabled || light.range <= 0.0f)
+			continue;
+		Point3 world = light.position;
+		if (light.node)
+			world = Point3((light.node->worldMatrix() * light.position).getXYZ());
+		if (!frustum.intersectsSphere(world, light.range))
+			continue;
+		const Vector3 viewPos = (view * world).getXYZ();
+		ScissorRect rect;
+		if (!lightScissor(viewPos, light.range, projection, camera.zNear(), renderer.width(), renderer.height(),
+						  rect))
+			continue;
+		f32 position[4], color[4];
+		setVector(position, viewPos, 1.0f / (light.range * light.range));
+		setColor(color, light.color, light.intensity);
+		shader.setVertexConst(ctx, p.lightPosition, position);
+		shader.setVertexConst(ctx, p.lightColor, color);
+		// Depth buffer values of the sphere's nearest and farthest view z (nearest clamped to the
+		// near plane): d(z) = 0.5 * (P22 * z + P23) / -z + 0.5.
+		const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
+		const f32 zNear = fminf(viewPos.getZ() + light.range, -camera.zNear());
+		const f32 zFar = viewPos.getZ() - light.range;
+		const f32 dNear = 0.5f * (p22 * zNear + p23) / -zNear + 0.5f;
+		const f32 dFar = fminf(0.5f * (p22 * zFar + p23) / -zFar + 0.5f, 1.0f);
+		rsxSetDepthBounds(ctx, fmaxf(dNear, 0.0f), dFar);
+		renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+		d.quad.draw(renderer);
+		++stats_.deferredLights;
+	}
+
+	rsxSetBlendEnable(ctx, GCM_FALSE);
+	rsxSetDepthBoundsTestEnable(ctx, GCM_FALSE);
+	rsxSetDepthWriteEnable(ctx, GCM_TRUE);
+	rsxSetDepthFunc(ctx, GCM_LESS);
+	renderer.setCullMode(renderer.cullMode());
+	renderer.resetScissor();
+	renderer.setBackBufferTarget();
+	renderer.invalidateTextureCache();	// the light buffer was just drawn
+}
+
+void Scene::prepareLights(const Camera &camera, const Matrix4 &view)
 {
 	FrameLights &f = frameLights_;
+	const Matrix4 projection = camera.projection();
+	// Depth buffer value d = 0.5 * (P22 * z + P23) / -z + 0.5 at view z, so view distance
+	// -z = (P23 / 2) / (d + (P22 - 1) / 2).
+	f.deferredParams[0] = projection.getCol0().getX();
+	f.deferredParams[1] = projection.getCol1().getY();
+	f.deferredParams[2] = (projection.getCol2().getZ() - 1.0f) * 0.5f;
+	f.deferredParams[3] = projection.getCol3().getZ() * 0.5f;
 	setColor(f.ambient, lighting_.ambient, 1.0f);
 
 	// Shaders want the direction towards the light; a zero direction would make NaNs.
@@ -406,6 +626,7 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 	shader.setFragmentConst(ctx, p.ambientColor, f.ambient);
 	shader.setFragmentConst(ctx, p.dirLightDirection, f.dirDirection);
 	shader.setFragmentConst(ctx, p.dirLightColor, f.dirColor);
+	shader.setFragmentConst(ctx, p.deferredParams, f.deferredParams);
 }
 
 void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
@@ -425,6 +646,8 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 			const Texture *map = mat->diffuseMap && mat->diffuseMap->valid() ? mat->diffuseMap : &white_;
 			map->bind(renderer, static_cast<u32>(p.diffuseMap));
 		}
+		if (p.lightBuffer >= 0)
+			(item.deferred ? deferred_.lightBuffer : black_).bind(renderer, static_cast<u32>(p.lightBuffer));
 		boundMaterial = mat;
 	}
 	if (item.jointCount)
@@ -581,6 +804,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 			const DrawItem &item = draws_[i];
 			if (item.layer == LayerBlended)
 				break;	// sorted last; blended objects get no point light passes
+			if (item.deferred)
+				continue;	// lit from the light buffer
 			ShaderProgram *shader = item.node->material_->lightShader;
 			if (!shader || !shader->valid() || !shader->standardParams().usesPointLight())
 				continue;

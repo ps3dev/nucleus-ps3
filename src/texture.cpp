@@ -153,6 +153,11 @@ Texture::~Texture()
 
 void Texture::release()
 {
+	if (tile_ >= 0) {
+		gcmUnbindTile(static_cast<u8>(tile_));
+		Renderer::releaseTile(tile_);
+		tile_ = -1;
+	}
 	if (data_)
 		rsxFree(data_);
 	data_ = nullptr;
@@ -305,6 +310,46 @@ Result Texture::createWithLevels(const u32 *const *levels, u32 levelCount, u32 w
 	sampler_ = sampler;
 	for (u32 i = 0; i < levelCount; ++i)
 		writeLevel(i, levels[i]);
+	return Result::Ok;
+}
+
+Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled, u8 bank)
+{
+	if (width == 0 || height == 0 || width > kMaxSize || height > kMaxSize || pitch < width * 4 || pitch % 64 != 0 ||
+		bank > 3)
+		return Result::ErrInvalidArgument;
+	release();
+	s32 tile = tiled && gcmGetTiledPitchSize(pitch) == pitch ? Renderer::acquireTile() : -1;
+	// A tile region starts on a 64 KiB boundary and covers whole 64 KiB blocks.
+	const u32 size = tile >= 0 ? (pitch * height + GCM_TILE_ALIGN_OFFSET - 1) / GCM_TILE_ALIGN_OFFSET * GCM_TILE_ALIGN_OFFSET : pitch * height;
+	data_ = rsxMemalign(tile >= 0 ? GCM_TILE_ALIGN_OFFSET : kTextureAlignment, size);
+	if (!data_ || rsxAddressToOffset(data_, &offset_) != 0) {
+		if (data_)
+			rsxFree(data_);
+		data_ = nullptr;
+		Renderer::releaseTile(tile);
+		return Result::ErrRsxAlloc;
+	}
+	if (tile >= 0) {
+		if (gcmSetTileInfo(static_cast<u8>(tile), GCM_LOCATION_RSX, offset_, size, pitch, GCM_COMPMODE_DISABLED, 0,
+						   bank) == 0 &&
+			gcmBindTile(static_cast<u8>(tile)) == 0) {
+			tile_ = static_cast<s8>(tile);
+		} else {
+			Renderer::releaseTile(tile);	// stays linear
+		}
+	}
+	size_ = size;
+	width_ = width;
+	height_ = height;
+	pitch_ = pitch;
+	levels_ = 1;
+	levelOffset_[0] = 0;
+	swizzled_ = false;
+	id_ = nextTextureId();
+	sampler_ = Sampler();
+	sampler_.filter = TextureFilter::Nearest;
+	sampler_.wrapU = sampler_.wrapV = TextureWrap::Clamp;
 	return Result::Ok;
 }
 

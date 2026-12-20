@@ -1,6 +1,11 @@
 // Lit base pass: ambient plus the directional light, Blinn-Phong in view space.
-// Point lights are added afterwards, one additive pass each (nucleus_lit_point.fcg).
 // The diffuse map multiplies the material's diffuse colour (and alpha); specular is untextured.
+//
+// Point lights: forward lighting adds them afterwards, one additive pass each
+// (nucleus_lit_point.fcg). Deferred lighting has summed them into the light buffer
+// (nucleus_deferred_light.fcg: diffuse / 2 in rgb, specular intensity / 2 in alpha), read here
+// at the pixel's own position; in forward lighting the scene binds a black texture instead.
+// deferredParams: P00, P11 (projection scale), depth parameters; patched once per frame.
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
@@ -8,9 +13,11 @@ void main(float3 viewPos : TEXCOORD0,
 		  float2 uv : TEXCOORD5,
 		  float4 materialDiffuse : COLOR0,
 		  uniform sampler2D diffuseMap,
+		  uniform sampler2D lightBuffer,
 		  uniform float4 ambientColor,
 		  uniform float4 dirLightDirection,
 		  uniform float4 dirLightColor,
+		  uniform float4 deferredParams,
 		  out float4 oColor : COLOR0)
 {
 	float3 n = normalize(normal);
@@ -18,8 +25,11 @@ void main(float3 viewPos : TEXCOORD0,
 	float3 h = normalize(dirLightDirection.xyz + v);
 	float4 k = lit(dot(n, dirLightDirection.xyz), dot(n, h), materialSpecular.w);
 
+	float2 screen = viewPos.xy * deferredParams.xy / -viewPos.z * float2(0.5f, -0.5f) + 0.5f;
+	float4 points = tex2D(lightBuffer, screen) * 2.0f;
+
 	float4 albedo = materialDiffuse * tex2D(diffuseMap, uv);
-	float3 diffuse = ambientColor.rgb + k.y * dirLightColor.rgb;
-	float3 specular = k.z * dirLightColor.rgb;
+	float3 diffuse = ambientColor.rgb + k.y * dirLightColor.rgb + points.rgb;
+	float3 specular = k.z * dirLightColor.rgb + points.a;
 	oColor = float4(albedo.rgb * diffuse + materialSpecular.rgb * specular, albedo.a);
 }

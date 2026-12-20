@@ -51,9 +51,19 @@ public:
 		rsxProgramConst *ambientColor = nullptr;		// float4: rgb
 		rsxProgramConst *dirLightDirection = nullptr;	// float4: xyz unit vector towards the light
 		rsxProgramConst *dirLightColor = nullptr;		// float4: rgb
+		// Fragment program, per frame: P00, P11 (the projection's x and y scale), (P22 - 1) / 2,
+		// P23 / 2. For screen positions and, from the depth buffer, view distances (deferred
+		// lighting: distance = w / (depth + z)).
+		rsxProgramConst *deferredParams = nullptr;
+		// Fragment texture unit of sampler2D lightBuffer: the point light sum of deferred
+		// lighting (see Scene::setLightingMode), black in forward lighting; -1 when absent.
+		s32 lightBuffer = -1;
 
 		// Takes the ambient and directional light (fragment constants, patched once per frame).
-		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor; }
+		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor || deferredParams; }
+		// Takes deferred point lighting from the light buffer: such a material's opaque and
+		// alpha-tested draws go through the G-buffer in deferred lighting.
+		bool readsLightBuffer() const { return lightBuffer >= 0; }
 		// Can draw a point light pass: takes lightPosition and lightColor.
 		bool usesPointLight() const { return lightPosition && lightColor; }
 		// Skins: takes joints (and reads BLENDWEIGHT / BLENDINDICES).

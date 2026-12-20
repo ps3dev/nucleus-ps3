@@ -1,0 +1,17 @@
+// Deferred lighting, light pass: a full-screen quad (positions already in clip space), cut to
+// the light's screen rectangle by the scissor. The light arrives as vertex constants and is
+// passed on unchanged, as in nucleus_lit.vcg.
+
+void main(float3 position : POSITION,
+		  uniform float4 lightPosition,
+		  uniform float4 lightColor,
+		  out float4 oPosition : POSITION,
+		  out float2 oNdc : TEXCOORD0,
+		  out float4 oLightPosition : TEXCOORD3,
+		  out float4 oLightColor : TEXCOORD4)
+{
+	oPosition = float4(position.xy, 0.0f, 1.0f);
+	oNdc = position.xy;
+	oLightPosition = lightPosition;
+	oLightColor = lightColor;
+}

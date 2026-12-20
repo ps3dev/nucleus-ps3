@@ -15,8 +15,8 @@ include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
 shaders/                built-in Cg shaders, compiled offline and linked into the library
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
-samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights,
-                        a cut-out fence, glass panes and light halos
+samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights
+                        (forward or deferred), a cut-out fence, glass panes and light halos
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
 samples/model_demo/     glTF models: a house, trees, a metallic knot, an animated windmill and
                         skinned tentacles
@@ -61,7 +61,7 @@ make pkg        # camera_demo.pkg, to install from the XMB
 | L2 / R2 | move down / up |
 | L3 (hold) | boost |
 | R3 | reset the camera |
-| D-pad left | invert Y |
+| D-pad left | forward / deferred lighting |
 | D-pad right | textures on / off |
 | D-pad up / down | shininess |
 | Circle | directional light on / off |
@@ -236,6 +236,16 @@ when the system ended it).
   960x1080, 720p, 480 or 576 lines, whichever the display takes first. Set
   `setClearColor()` and `setCullMode()`; `lastFrameStats()` gives draws, vertex binds, texture
   binds and triangles. `finish()` waits until the GPU is idle.
+- GPU timing: `gpuMark(m)` has the GPU timestamp that point of the frame, and `gpuMs(from, to)`
+  gives the time between two marks in the newest frame the GPU has finished (two frames old).
+  Marks 0 and 7 bracket the whole frame (`gpuFrameMs()`, shown in the stats overlay as `gpu`);
+  `Scene::render()` uses 1 to 4 for its passes (`SceneStats::gpu*Ms`).
+- Render targets: `Texture::createRenderTarget(width, height, renderer.surfacePitch(), tiled,
+  bank)` makes a texture to draw into with `setRenderTarget()`, `setBackBufferTarget()`
+  returns to the frame; call `invalidateTextureCache()` before sampling it. Give it a tile
+  region (`tiled = true`): the RSX draws into and reads linear memory several times slower.
+  `bindDepthTexture(unit)` binds the depth buffer for reading as a texture. One target at a
+  time: drawing into several at once (MRT) hangs the RSX here, cause not found yet.
 - Present mode (`RendererConfig::presentMode`, or `setPresentMode()` at run time):
   `PresentMode::Fifo`, the default, shows every frame in order, one per vblank at most, so the
   game runs at the display rate (60 fps at 60 Hz). `PresentMode::Latest` shows the newest
@@ -267,7 +277,8 @@ with byte weights, and per joint its inverse bind matrix; it can have up to 128 
 - `BuiltinShaders::load(program, id)` uses the shaders in `shaders/`, compiled offline:
   `Unlit` (vertex colour x diffuse x diffuse map), `Normals` (debug view), `Lit` and
   `LitPoint` (lighting, see below; both textured with the diffuse map), and `LitSkinned`,
-  `LitPointSkinned` and `UnlitSkinned`, the same with skinning.
+  `LitPointSkinned` and `UnlitSkinned`, the same with skinning. `GBuffer*` and
+  `DeferredLight` are the deferred lighting passes the scene uses.
 - `load(name, vpo, fpo)` uses your own programs compiled offline with `rsx-cgc -bin`.
 - `compile()` / `compileFiles()` compile Cg source on the console, with `-D` defines.
 
@@ -282,6 +293,7 @@ The scene renderer fills these constants when a program declares them, matched b
 | `diffuseMap` (`sampler2D`) | fragment | per material: `Material::diffuseMap`, else a white texture |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; position w = 1 / range² |
 | `ambientColor`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
+| `lightBuffer` (`sampler2D`), `deferredParams` | fragment | deferred lighting: the point light sum, and the projection terms to find it at the pixel (see below) |
 | `joints[384]` (`float4`) | vertex | per skinned draw: 3 rows (a 3x4 matrix) per joint, up to 128 joints |
 
 Meshes bind `POSITION`, `NORMAL`, `COLOR0` and `TEXCOORD0`; skinned meshes also `BLENDWEIGHT`
@@ -310,12 +322,34 @@ data in vertex constants.
   draw and bounds it by its joints' current positions; drawn with a skinning shader, the mesh
   follows the joints' pose. Without `setSkin` it stays in its bind pose.
 
-Lighting is multi-pass forward. The material's `shader` draws the base pass: ambient plus the
+Lighting is multi-pass forward by default. The material's `shader` draws the base pass: ambient plus the
 directional light (built-in `Lit`). Then every enabled point light that is in view draws the
 objects inside its range once more with their `lightShader` (built-in `LitPoint`), blended
 additively and limited to the light's screen rectangle. A light costs one pass over the
 objects it reaches; a material without `lightShader` gets no point light. The falloff
 `(1 - (d / range)²)²` reaches zero exactly at the range.
+
+Deferred lighting (`Scene::initDeferred(renderer)` once, then
+`setLightingMode(LightingMode::Deferred)`) is a light pre-pass:
+
+1. The opaque and alpha-tested objects whose material shader reads `lightBuffer` (the built-in
+   `Lit` and `LitSkinned` do) draw their normal and shininess into a G-buffer target, and their
+   depth into the depth buffer.
+2. Each point light in view draws a quad over its screen rectangle into a light buffer, reading
+   normal and depth. The depth bounds test skips pixels outside the light sphere's depth range.
+3. The base pass draws as usual, and `Lit` adds the light buffer at its pixel.
+
+The other objects, blended ones included, keep their forward light passes. A light then costs
+the pixels it covers, not a pass over the objects it reaches. The fixed cost is the G-buffer
+pass and two full-screen targets. In camera_demo at 960x1080 with 7 lights in view:
+
+| | Forward | Deferred |
+|---|---|---|
+| point lights off | 1.3 ms | 2.2 ms |
+| 7 point lights | 6.0 ms | 5.5 ms (G-buffer 0.7, lights 3.5, base 1.3) |
+
+Deferred lighting adds a light's specular in its mean colour, so coloured highlights come out
+whiter than forward.
 
 Transparency goes by `Material::blend`. Alpha is the shader's output alpha; for the built-in
 shaders that is vertex colour alpha x `diffuse.a` x diffuse map alpha.
@@ -479,5 +513,8 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   the compiler.
 - Alpha-tested textures get mip levels with averaged alpha, so fine cut-out detail can thin
   out in the distance.
+- Drawing into more than one render target at once (MRT) hangs the RSX with PSL1GHT, though
+  the setup matches libgcm's. Deferred lighting works around it with one G-buffer target and
+  the depth buffer read as a texture.
 - Not done yet: compressed (DXT) textures, normal maps, morph targets, shadows, audio, SPU
   jobs.

@@ -1,0 +1,15 @@
+// Deferred lighting, G-buffer pass for opaque surfaces. Runs with the Lit vertex programs
+// (nucleus_lit.vcg / nucleus_lit_skinned.vcg), so it writes exactly the depth the material
+// pass tests against; the light pass reads that depth from the depth buffer. One A8R8G8B8
+// target:
+//   rgb: view-space normal * s * 0.5 + 0.5, its length s = 0.5 + 0.5 * log2(shininess) / 10
+//        (shininess 1..1024)
+//   a:   1 (alpha-tested surfaces: their alpha, for the alpha test)
+
+void main(float3 normal : TEXCOORD1,
+		  float4 materialSpecular : TEXCOORD2,
+		  out float4 oColor : COLOR0)
+{
+	float t = saturate(log2(max(materialSpecular.w, 1.0f)) * 0.1f);
+	oColor = float4(normalize(normal) * (0.25f + 0.25f * t) + 0.5f, 1.0f);
+}
