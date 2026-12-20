@@ -335,9 +335,10 @@ data in vertex constants.
 - `Scene::render(renderer, camera)` updates world matrices, frustum-culls bounding spheres,
   sorts by shader, material and depth, and draws. `stats()` reports what was culled and drawn
   (`make DEBUG=1`; only `nodes` is kept up otherwise).
-- `Scene::lighting()`: `ambient`, one `directional` light, and up to `kMaxPointLights` (16)
+- `Scene::lighting()`: `ambient`, one `directional` light, and up to `kMaxPointLights` (256)
   `points`. A point light has a world position, colour, intensity and range, and can follow a
-  node (`PointLight::node`).
+  node (`PointLight::node`). In Forward mode each light reaching the view costs a pass over the
+  objects in its range, so many lights suit the deferred modes.
 - `SceneNode::setSkin(nodes)` gives a node with a skinned mesh the nodes its joints refer to
   (kept by pointer). Each frame the scene computes the joint matrices of every visible skinned
   draw and bounds it by its joints' current positions; drawn with a skinning shader, the mesh

@@ -760,7 +760,8 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	// The frame's lights in view space, as the light pass takes them.
 	NucleusLight *list = d.lightLists + set * NUCLEUS_LIGHT_MAX;
 	u32 count = 0;
-	for (u32 li = 0; li < kMaxPointLights && count < NUCLEUS_LIGHT_MAX; ++li) {
+	static_assert(kMaxPointLights <= NUCLEUS_LIGHT_MAX, "the light job takes every point light");
+	for (u32 li = 0; li < kMaxPointLights; ++li) {
 		const PointLight &light = lighting_.points[li];
 		if (!light.enabled || light.range <= 0.0f)
 			continue;

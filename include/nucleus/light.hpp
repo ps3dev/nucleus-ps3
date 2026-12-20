@@ -10,9 +10,11 @@ namespace nucleus {
 
 class SceneNode;
 
-// Point lights a scene holds. Each one that reaches the view costs one additive pass over the
-// objects inside its range (see Scene).
-constexpr u32 kMaxPointLights = 16;
+// Point lights a scene holds. What one that reaches the view costs depends on the lighting
+// mode (see Scene): Forward, an additive pass over the objects inside its range; Deferred, a
+// screen rectangle drawn into the light buffer; DeferredSpu, a place in the light lists of the
+// SPU tiles it reaches. Many lights suit the deferred modes.
+constexpr u32 kMaxPointLights = 256;
 
 // Light from infinitely far away, e.g. the sun: the same direction everywhere.
 struct DirectionalLight {

@@ -8,6 +8,8 @@
 //   Transparency: an alpha-tested, double-sided fence behind the row (lit, point lights
 //   included), three overlapping tinted glass panes in front of it (alpha blended, sorted back
 //   to front) and an additive halo around each orbiting light.
+//   Cross cycles the point lights: the twelve, the twelve and a swarm of 100 small moving lights
+//   over the field of cubes (a load for the deferred modes), none.
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //   D-pad left switches the point lights between forward (a pass per light) and deferred
 //   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
@@ -19,7 +21,7 @@
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), dump light buffers (click)   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
-//   Circle: directional light   Cross: point lights   D-pad up/down: shininess
+//   Circle: directional light   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -69,6 +71,19 @@ const Color kFieldLightColors[kFieldLights] = {
 	Color(1.0f, 0.5f, 0.2f), Color(0.2f, 0.8f, 1.0f), Color(1.0f, 0.3f, 0.7f), Color(0.6f, 1.0f, 0.3f),
 	Color(0.4f, 0.4f, 1.0f), Color(1.0f, 0.9f, 0.3f), Color(0.3f, 1.0f, 0.8f), Color(1.0f, 0.4f, 0.4f),
 };
+
+// The swarm: small lights circling over the field of cubes, on a 10 x 10 grid.
+constexpr u32 kSwarmLights = 100;
+constexpr u32 kFirstSwarmLight = kFirstFieldLight + kFieldLights;
+static_assert(kFirstSwarmLight + kSwarmLights <= kMaxPointLights, "the scene holds every light");
+
+// A saturated colour around the hue circle, h in [0, 1).
+Color hueColor(f32 h)
+{
+	const f32 r = fabsf(h * 6.0f - 3.0f) - 1.0f, g = 2.0f - fabsf(h * 6.0f - 2.0f), b = 2.0f - fabsf(h * 6.0f - 4.0f);
+	const auto clamp01 = [](f32 v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; };
+	return Color(clamp01(r), clamp01(g), clamp01(b));
+}
 
 class CameraDemo : public Application {
 public:
@@ -205,9 +220,13 @@ protected:
 		if (in.pressed(BtnCircle))
 			scene_.lighting().directional.enabled = !scene_.lighting().directional.enabled;
 		if (in.pressed(BtnCross)) {
-			pointLightsOn_ = !pointLightsOn_;
-			for (u32 i = 0; i < kFirstFieldLight + kFieldLights; ++i)	// the lights set up in init
+			// the twelve -> with the swarm -> none
+			swarmOn_ = pointLightsOn_ && !swarmOn_;
+			pointLightsOn_ = !pointLightsOn_ || swarmOn_;
+			for (u32 i = 0; i < kFirstSwarmLight; ++i)
 				scene_.lighting().points[i].enabled = pointLightsOn_;
+			for (u32 i = 0; i < kSwarmLights; ++i)
+				scene_.lighting().points[kFirstSwarmLight + i].enabled = swarmOn_;
 			for (SceneNode *m : markers_)
 				m->setVisible(pointLightsOn_);
 		}
@@ -352,7 +371,8 @@ protected:
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
 					 st.nodes, st.candidates, st.culled, st.drawn, st.dropped);
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
-					 scene_.lighting().directional.enabled ? "on" : "off", pointLightsOn_ ? "on" : "off",
+					 scene_.lighting().directional.enabled ? "on" : "off",
+					 swarmOn_ ? "112" : pointLightsOn_ ? "12" : "off",
 					 shininess_, texturesOn_ ? "on" : "off");
 		const bool deferred = scene_.lightingMode() != LightingMode::Forward;
 		if (deferred) {
@@ -508,6 +528,13 @@ private:
 			p.range = 16.0f;
 			p.enabled = true;
 		}
+		for (u32 i = 0; i < kSwarmLights; ++i) {
+			PointLight &p = lighting.points[kFirstSwarmLight + i];
+			p.color = hueColor(fmodf(static_cast<f32>(i) * 0.618034f, 1.0f));
+			p.intensity = 1.2f;
+			p.range = 6.0f;
+			p.enabled = false;	// Cross
+		}
 		placeLights();
 
 		// Wide field of cubes: most are outside the view at any time.
@@ -544,6 +571,13 @@ private:
 		for (u32 i = 0; i < kOrbitLights; ++i) {
 			const f32 a = time_ * (0.5f + 0.2f * static_cast<f32>(i)) + static_cast<f32>(i) * (2.0f * kPi / 3.0f);
 			markers_[i]->setPosition(Vector3(6.5f * cosf(a), 0.6f + 0.5f * static_cast<f32>(i), 2.5f * sinf(a)));
+		}
+		// Each swarm light circles its grid point over the field, at its own speed and phase.
+		for (u32 i = 0; i < kSwarmLights; ++i) {
+			const f32 cx = (static_cast<f32>(i % 10) - 4.5f) * 11.0f, cz = (static_cast<f32>(i / 10) - 4.5f) * 11.0f + 20.0f;
+			const f32 a = time_ * (0.6f + 0.08f * static_cast<f32>(i % 11)) + static_cast<f32>(i) * 2.4f;
+			scene_.lighting().points[kFirstSwarmLight + i].position =
+				Point3(cx + 3.0f * cosf(a), 1.2f + 0.6f * sinf(a * 1.7f), cz + 3.0f * sinf(a));
 		}
 	}
 
@@ -584,6 +618,7 @@ private:
 	const char *perfMode_ = nullptr;
 	u32 perfSettle_ = 0;
 	bool pointLightsOn_ = true;
+	bool swarmOn_ = false;
 	bool texturesOn_ = true;
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
