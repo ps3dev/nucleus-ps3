@@ -244,8 +244,15 @@ when the system ended it).
   bank)` makes a texture to draw into with `setRenderTarget()`, `setBackBufferTarget()`
   returns to the frame; call `invalidateTextureCache()` before sampling it. Give it a tile
   region (`tiled = true`): the RSX draws into and reads linear memory several times slower.
-  `bindDepthTexture(unit)` binds the depth buffer for reading as a texture. One target at a
-  time: drawing into several at once (MRT) hangs the RSX here, cause not found yet.
+  `bindDepthTexture(unit)` binds the depth buffer for reading as a texture. The renderer draws
+  into one target at a time; see the notes on drawing into several (MRT).
+- GPU faults: on a graphics exception, or when a wait for the GPU runs past 3 seconds, the
+  renderer logs `nucleus: GPU stalled ...` and the application quits (`Renderer::stalled()`)
+  instead of hanging. Build with `make DEBUG_RSX=1` (after `make clean`) and the GPU also writes
+  a label after every draw: the log then names the last draw it finished, and dumps the
+  command words where it stopped. Graphics exception `0x105` is the RSX refusing a state it does
+  not support. Start ps3run as `stdbuf -oL ps3run ...` when its output goes to a file, or it
+  stays buffered.
 - Present mode (`RendererConfig::presentMode`, or `setPresentMode()` at run time):
   `PresentMode::Fifo`, the default, shows every frame in order, one per vblank at most, so the
   game runs at the display rate (60 fps at 60 Hz). `PresentMode::Latest` shows the newest
@@ -513,8 +520,15 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   the compiler.
 - Alpha-tested textures get mip levels with averaged alpha, so fine cut-out detail can thin
   out in the distance.
-- Drawing into more than one render target at once (MRT) hangs the RSX with PSL1GHT, though
-  the setup matches libgcm's. Deferred lighting works around it with one G-buffer target and
-  the depth buffer read as a texture.
+- Drawing into several render targets at once (MRT) has two RSX rules; breaking either faults
+  the GPU (graphics exception `0x105`) on the first draw:
+  - The fragment program must declare a register for every target: the RSX writes target 0
+    from R0 and targets 1-3 from R2-R4, so 2 targets need at least 3 registers, 4 need 5. A
+    program that writes `COLOR1`-`COLOR3` gets them from the compiler; one that writes only
+    `COLOR0` does not.
+  - No alpha test: alpha-tested surfaces drop their pixels with `discard` instead.
+
+  Deferred lighting needs only one target (normal and shininess) and reads depth from the
+  depth buffer.
 - Not done yet: compressed (DXT) textures, normal maps, morph targets, shadows, audio, SPU
   jobs.

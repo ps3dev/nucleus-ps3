@@ -33,9 +33,10 @@ int Application::run(const AppConfig &config)
 	const u64 startTicks = Clock::now();
 	accumulator_ = 0.0f;
 	running_ = true;
-	while (running_ && !System::quitRequested())
+	while (running_ && !System::quitRequested() && !renderer_.stalled())
 		frame();
-	const bool systemExit = running_;	// still set: the XMB asked to exit, not quit()
+	const bool stalled = renderer_.stalled();
+	const bool systemExit = running_ && !stalled;	// still set: the XMB asked to exit, not quit()
 	const u64 frames = renderer_.frameIndex();
 	const f64 seconds = Clock::toSeconds(Clock::now() - startTicks);
 
@@ -44,7 +45,8 @@ int Application::run(const AppConfig &config)
 	renderer_.finish();
 	onShutdown();
 	shutdownEngine();
-	printf("nucleus: application ended (%s) after %llu frames, %.1f s\n", systemExit ? "exit from the XMB" : "quit",
+	printf("nucleus: application ended (%s) after %llu frames, %.1f s\n",
+		   stalled ? "GPU stalled" : systemExit ? "exit from the XMB" : "quit",
 		   static_cast<unsigned long long>(frames), seconds);
 	return 0;
 }

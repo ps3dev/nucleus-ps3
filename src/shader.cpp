@@ -210,8 +210,8 @@ void ShaderProgram::bind(gcmContextData *context) const
 		return;
 	rsxLoadVertexProgram(context, vp_, vpUcode_);
 	rsxLoadFragmentProgramLocation(context, fp_, fpOffset_[fpCopy_], GCM_LOCATION_RSX);
-	// As libgcm does when it loads a fragment program: pass on only the vertex outputs the
-	// fragment program reads (librsx's vertex program load enables all the vertex program writes).
+	// Pass on only the vertex outputs the fragment program reads (librsx's vertex program load
+	// enables all the vertex program writes).
 	rsxSetVertexAttribOutputMask(context, fp_->program.fragment.inputMask);
 }
 

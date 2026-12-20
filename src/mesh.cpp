@@ -157,6 +157,7 @@ void Mesh::draw(Renderer &renderer) const
 	}
 
 	rsxDrawIndexArray(ctx, GCM_TYPE_TRIANGLES, indexOffset_, indexCount_, GCM_INDEX_TYPE_16B, GCM_LOCATION_RSX);
+	renderer.labelDraw();
 	renderer.addDraw(triangleCount());
 }
 

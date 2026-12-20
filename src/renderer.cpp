@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <ppu-asm.h>
+#include <sys/systime.h>
 #include <sysutil/video.h>
 
 #include <nucleus/texture.hpp>
@@ -22,6 +23,7 @@ constexpr u32 kLabelFrameDone = 128;			// frameIndex + 1 of the last frame the G
 constexpr u32 kLabelPrepared = 129;				// seq << 16 | buffer << 8 | flip queue id
 constexpr u32 kLabelBufferStatus = 130;			// + buffer: kBufferIdle / kBufferBusy
 constexpr u32 kLabelReady = 133;				// + seq % kFrameBufferCount: as kLabelPrepared
+constexpr u32 kLabelDraw = 136;					// NUCLEUS_DEBUG_RSX: frame << 16 | draw, after each draw
 constexpr u32 kLabelWait = 255;
 constexpr u32 kReportGpuMarks = 0;			// + slot * kGpuMarks + mark: gpuMark timestamps
 constexpr u32 kBufferIdle = 0;
@@ -30,6 +32,16 @@ constexpr u32 kBufferBusy = 1;
 constexpr u8 kColorTile = 0;
 constexpr u8 kDepthTile = 1;
 constexpr u32 kTileCount = 15;
+
+// Graphics exceptions the RSX reported (gcmSetGraphicsHandler: called on another thread).
+volatile u32 g_gfxExceptions = 0;
+volatile u32 g_gfxExceptionValue = 0;
+
+void graphicsHandler(const u32 value)
+{
+	g_gfxExceptionValue = value;
+	g_gfxExceptions = g_gfxExceptions + 1;
+}
 u32 g_tilesInUse = (1u << kColorTile) | (1u << kDepthTile);	// bit t: tile region t is taken
 constexpr u8 kZcull = 0;
 
@@ -45,7 +57,7 @@ u32 alignUp(u32 v, u32 a) { return (v + a - 1) & ~(a - 1); }
 
 vu32 *label(u32 index) { return reinterpret_cast<vu32 *>(gcmGetLabelAddress(static_cast<u8>(index))); }
 
-// Shared with the vblank and flip handlers, which run on libgcm's interrupt thread.
+// Shared with the vblank and flip handlers, which run on the GCM interrupt thread.
 struct FlipState {
 	volatile bool active;
 	volatile bool pending;		// a flip was issued and has not happened yet
@@ -85,9 +97,13 @@ Result Renderer::init(const RendererConfig &config)
 		return Result::ErrRsxInit;
 	}
 
+	gcmSetGraphicsHandler(graphicsHandler);
+	stalled_ = false;
+
 	// Host buffer layout: [command buffer][state command buffer][host heap].
 	u8 *host = static_cast<u8 *>(hostBuffer_);
 	stateBuffer_ = reinterpret_cast<u32 *>(host + config.commandBufferSize);
+	commandBufferSize_ = config.commandBufferSize;
 	rsxAddressToOffset(stateBuffer_, &stateBufferOffset_);
 	const u32 heapStart = config.commandBufferSize + kStateBufferSize;
 	hostHeapReady_ = false;
@@ -244,6 +260,34 @@ void Renderer::recordDefaultState()
 	rsxSetAlphaTestEnable(&rec, GCM_FALSE);
 	rsxSetShadeModel(&rec, GCM_SHADE_MODEL_SMOOTH);
 	rsxSetFrontFace(&rec, GCM_FRONTFACE_CCW);
+
+	// The rest of the RSX's documented initial state: librsx sets none at init, so the RSX would
+	// otherwise keep whatever these were before.
+	rsxSetBlendEnableMrt(&rec, GCM_FALSE, GCM_FALSE, GCM_FALSE);
+	rsxSetBlendEquation(&rec, GCM_FUNC_ADD, GCM_FUNC_ADD);
+	rsxSetBlendFunc(&rec, GCM_ONE, GCM_ZERO, GCM_ONE, GCM_ZERO);
+	rsxSetAlphaFunc(&rec, GCM_ALWAYS, 0);
+	rsxSetAntialiasingControl(&rec, GCM_FALSE, GCM_FALSE, GCM_FALSE, 0xffff);
+	rsxSetDepthBoundsTestEnable(&rec, GCM_FALSE);
+	rsxSetStencilTestEnable(&rec, GCM_FALSE);
+	rsxSetTwoSidedStencilTestEnable(&rec, GCM_FALSE);
+	rsxSetLogicOpEnable(&rec, GCM_FALSE);
+	rsxSetDitherEnable(&rec, GCM_TRUE);
+	rsxSetFragmentProgramGammaEnable(&rec, GCM_FALSE);
+	rsxSetPolygonOffsetFillEnable(&rec, GCM_FALSE);
+	rsxSetPolygonSmoothEnable(&rec, GCM_FALSE);
+	rsxSetFrontPolygonMode(&rec, GCM_POLYGON_MODE_FILL);
+	rsxSetBackPolygonMode(&rec, GCM_POLYGON_MODE_FILL);
+	rsxSetPointSpriteControl(&rec, GCM_FALSE, 0, 0);
+	rsxSetUserClipPlaneControl(&rec, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
+							   GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
+							   GCM_USER_CLIP_PLANE_DISABLE);
+	rsxSetRestartIndexEnable(&rec, GCM_FALSE);
+	rsxSetFrequencyDividerOperation(&rec, 0);
+	rsxSetTwoSideLightEnable(&rec, GCM_FALSE);
+	rsxSetZPixelCountEnable(&rec, GCM_FALSE);
+	rsxSetZCullStatsEnable(&rec, GCM_FALSE);
+	rsxSetRenderEnable(&rec, GCM_TRUE, 0);
 	rsxSetReturnCommand(&rec);
 }
 
@@ -254,6 +298,7 @@ void Renderer::initFlip()
 	// Buffer 0 is on screen (display buffer 0 after videoConfigure); rendering starts in 1.
 	*label(kLabelBufferStatus + 0) = kBufferBusy;
 	*label(kLabelPrepared) = 0;
+	*label(kLabelDraw) = 0;
 	*label(kLabelFrameDone) = 0;
 	backBuffer_ = 1;
 	lastPreparedBuffer_ = 0;
@@ -320,7 +365,7 @@ void Renderer::shutdown()
 		return;
 
 	waitIdle();
-	if (gFlip.active) {
+	if (gFlip.active && !stalled_) {
 		// Show a black frame before the surfaces go: the display keeps scanning the buffer on
 		// screen, and once its tile is unbound a picture reads as garbage. Black (all zero bytes)
 		// reads the same tiled or not.
@@ -539,8 +584,12 @@ void Renderer::endFrame()
 
 	// Queue the flip; the queue is full only while several frames wait for vblanks.
 	s32 qid;
-	while ((qid = static_cast<s32>(gcmSetPrepareFlip(context_, static_cast<u8>(backBuffer_)))) < 0)
+	const u64 start = sysGetSystemTime();
+	while ((qid = static_cast<s32>(gcmSetPrepareFlip(context_, static_cast<u8>(backBuffer_)))) < 0) {
+		if (waitTimedOut(start, kLabelPrepared, 0))
+			return;
 		usleep(100);
+	}
 
 	// Written by the GPU once everything before it is rendered: the vblank handler then flips.
 	const u32 seq = static_cast<u32>(frameIndex_ + 1);
@@ -568,7 +617,6 @@ PresentMode Renderer::presentMode() const
 	return presentMode_;
 }
 
-// Until the label reaches value (wrap-safe), polled.
 s32 Renderer::acquireTile()
 {
 	for (u32 t = 0; t < kTileCount; ++t) {
@@ -602,10 +650,71 @@ f32 Renderer::gpuMs(u32 from, u32 to) const
 	return static_cast<f32>(static_cast<s64>(gpuTimes_[to] - gpuTimes_[from])) * 1e-6f;
 }
 
+// Until the label reaches value (wrap-safe), polled.
 void Renderer::waitLabel(u32 index, u32 value)
 {
-	while (static_cast<s32>(*label(index) - value) < 0)
+	const u64 start = sysGetSystemTime();
+	while (static_cast<s32>(*label(index) - value) < 0 && !waitTimedOut(start, index, value))
 		usleep(100);
+}
+
+// True once the GPU is taken for stalled: on a graphics exception, or kGpuTimeoutUs after start.
+bool Renderer::waitTimedOut(u64 startUs, u32 index, u32 value)
+{
+	if (stalled_)
+		return true;
+	if (g_gfxExceptions == 0 && sysGetSystemTime() - startUs < kGpuTimeoutUs)
+		return false;
+	reportStall(index, value);
+	stalled_ = true;
+	return true;
+}
+
+void Renderer::labelDraw()
+{
+#ifdef NUCLEUS_DEBUG_RSX
+	if (context_ && inFrame_)
+		rsxSetWriteBackendLabel(context_, kLabelDraw,
+								static_cast<u32>(frameIndex_ & 0xffff) << 16 | (frameStats_.drawCalls & 0xffff));
+#endif
+}
+
+// Logs why the GPU is taken for stalled; with NUCLEUS_DEBUG_RSX also where it stopped. Kept
+// short: after a GPU fault only about 2 KB of output reaches the console.
+void Renderer::reportStall(u32 index, u32 value)
+{
+	if (g_gfxExceptions)
+		printf("nucleus: GPU stalled in frame %llu: graphics exception 0x%x\n",
+			   static_cast<unsigned long long>(frameIndex_), g_gfxExceptionValue);
+	else
+		printf("nucleus: GPU stalled in frame %llu: no progress for %u ms (label %u is 0x%x, waiting for 0x%x)\n",
+			   static_cast<unsigned long long>(frameIndex_), kGpuTimeoutUs / 1000, index, *label(index), value);
+#ifdef NUCLEUS_DEBUG_RSX
+	// The draw label: frame and draw (Mesh::draw order within the frame) the GPU last finished.
+	const u32 drawn = *label(kLabelDraw);
+	printf("nucleus: last draw the GPU finished: frame %u draw %u (frame %u issued %u draws, frame %u %u)\n",
+		   drawn >> 16, drawn & 0xffff, static_cast<u32>((frameIndex_ - 1) & 0xffff), lastStats_.drawCalls,
+		   static_cast<u32>(frameIndex_ & 0xffff), frameStats_.drawCalls);
+	// get is the next command the GPU fetches; it can be a few draws past the one that failed.
+	gcmControlRegister *ctrl = gcmGetControlRegister();
+	const u32 get = ctrl->get, put = ctrl->put;
+	u32 hostOffset = 0;
+	rsxAddressToOffset(hostBuffer_, &hostOffset);
+	printf("nucleus: FIFO get 0x%08x put 0x%08x (command buffer 0x%08x, default state 0x%08x)\n", get, put,
+		   hostOffset, stateBufferOffset_);
+	constexpr u32 kWords = 64;	// before get
+	if (get >= hostOffset + kWords * 4 && get + 32 <= hostOffset + commandBufferSize_ + kStateBufferSize) {
+		const u32 *base = static_cast<const u32 *>(hostBuffer_);
+		const u32 at = (get - hostOffset) / 4;
+		for (u32 i = (at - kWords) & ~7u; i <= at; i += 8) {
+			printf("nucleus:  %08x:", hostOffset + i * 4);
+			for (u32 j = i; j < i + 8; ++j)
+				printf(j == at ? " [%08x]" : " %08x", base[j]);
+			printf("\n");
+		}
+	}
+#endif
+	fflush(stdout);
 }
 
 void Renderer::finish()
@@ -622,7 +731,8 @@ void Renderer::waitIdle()
 
 	rsxSetWriteBackendLabel(context_, kLabelWait, labelValue_);
 	rsxFlushBuffer(context_);
-	while (*label(kLabelWait) != labelValue_)
+	const u64 start = sysGetSystemTime();
+	while (*label(kLabelWait) != labelValue_ && !waitTimedOut(start, kLabelWait, labelValue_))
 		usleep(30);
 	++labelValue_;
 }

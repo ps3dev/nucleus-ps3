@@ -5,6 +5,7 @@
 #   make lib        library only
 #   make samples    samples only (builds the library first)
 #   make clean
+#   make DEBUG_RSX=1   library with GPU fault diagnostics (see Renderer::stalled)
 #
 # Built-in shaders: shaders/*.vcg and *.fcg, compiled offline and linked into the library.
 #---------------------------------------------------------------------------------
@@ -29,6 +30,12 @@ SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo
 #---------------------------------------------------------------------------------
 CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
+
+# make DEBUG_RSX=1: GPU fault diagnostics (a label after every draw, FIFO dump in the stall log).
+# Rebuild the library when switching (make clean).
+ifneq ($(strip $(DEBUG_RSX)),)
+CFLAGS		+=	-DNUCLEUS_DEBUG_RSX
+endif
 
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))

@@ -428,7 +428,6 @@ private:
 	bool pointLightsOn_ = true;
 	bool texturesOn_ = true;
 	bool paused_ = false;
-
 };
 
 } // namespace

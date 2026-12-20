@@ -84,6 +84,15 @@ public:
 	// Waits until the GPU has executed every command sent so far, e.g. before freeing meshes or
 	// textures it may still read. Application calls it before onShutdown.
 	void finish();
+	// GPU faults: on a graphics exception, or when a wait for the GPU runs past kGpuTimeoutUs,
+	// the renderer logs it, takes the GPU for stalled and stops waiting for it; the application
+	// then quits. Built with NUCLEUS_DEBUG_RSX (make DEBUG_RSX=1), the GPU also writes a label
+	// after every draw, and the log adds the last draw it finished and the commands it stopped
+	// at (FIFO offsets and words, to decode against the NV4097 methods).
+	bool stalled() const { return stalled_; }
+	static constexpr u32 kGpuTimeoutUs = 3000000;
+	// Mesh::draw calls it after each draw: with NUCLEUS_DEBUG_RSX, the draw label (see above).
+	void labelDraw();
 
 	// RSX-visible main memory (GCM_LOCATION_CELL, offsets from rsxAddressToOffset), for data the
 	// PPU rewrites often, such as per-frame vertices. nullptr when full or not initialized.
@@ -109,8 +118,8 @@ public:
 	// Render targets, inside a frame. setRenderTarget draws into a texture made with
 	// Texture::createRenderTarget (of the frame's size), keeping the frame's depth buffer;
 	// setBackBufferTarget() returns to the frame. Before sampling a target drawn this frame,
-	// call invalidateTextureCache(). (One target at a time: drawing into several at once (MRT)
-	// hangs the RSX with PSL1GHT, cause unknown.)
+	// call invalidateTextureCache(). One target at a time (see the README on drawing into
+	// several at once).
 	void setRenderTarget(const class Texture &target);
 	void setBackBufferTarget();
 	// Clears the colour of the current target to argb (0xAARRGGBB).
@@ -183,6 +192,8 @@ private:
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();
+	bool waitTimedOut(u64 startUs, u32 index, u32 value);
+	void reportStall(u32 index, u32 value);
 	static void vblankHandler(u32 head);
 	static void flipHandler(u32 head);
 
@@ -218,6 +229,8 @@ private:
 	CullMode cullMode_ = CullMode::Back;
 	PresentMode presentMode_ = PresentMode::Fifo;
 	bool inFrame_ = false;
+	bool stalled_ = false;
+	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;
 	RenderStats lastStats_;
 	u32 labelValue_ = 1;
