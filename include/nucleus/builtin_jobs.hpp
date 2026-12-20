@@ -14,6 +14,9 @@ enum class Id {
 	// out[i] = matrix * in[i] over float4 vectors: one input of up to 16 KB, output of the same
 	// size to NucleusTransformParams::out_ea (nucleus/spu/transform_job.h).
 	Transform,
+	// Waits for a GPU label or a word in main memory, or writes one, to order SPU jobs and GPU work
+	// (with barriers): NucleusLabelParams (nucleus/spu/label_job.h). No inputs.
+	Label,
 };
 
 Result load(SpuProgram &program, Id id);

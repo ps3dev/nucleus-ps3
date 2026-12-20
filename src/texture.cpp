@@ -158,9 +158,12 @@ void Texture::release()
 		Renderer::releaseTile(tile_);
 		tile_ = -1;
 	}
-	if (data_)
+	if (data_ && host_)
+		host_->freeHostMemory(data_);
+	else if (data_)
 		rsxFree(data_);
 	data_ = nullptr;
+	host_ = nullptr;
 	offset_ = 0;
 	size_ = 0;
 	width_ = height_ = pitch_ = levels_ = 0;
@@ -353,6 +356,36 @@ Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled,
 	return Result::Ok;
 }
 
+Result Texture::createInHostMemory(Renderer &renderer, u32 width, u32 height)
+{
+	release();
+	if (width == 0 || height == 0 || width > kMaxSize || height > kMaxSize || (width & 15))
+		return Result::ErrInvalidArgument;
+	const u32 pitch = width * 4;
+	const u32 size = pitch * height;
+	data_ = renderer.allocHostMemory(size, 128);
+	if (!data_)
+		return Result::ErrHostAlloc;
+	if (rsxAddressToOffset(data_, &offset_) != 0) {
+		renderer.freeHostMemory(data_);
+		data_ = nullptr;
+		return Result::ErrHostAlloc;
+	}
+	host_ = &renderer;
+	size_ = size;
+	width_ = width;
+	height_ = height;
+	pitch_ = pitch;
+	levels_ = 1;
+	levelOffset_[0] = 0;
+	swizzled_ = false;
+	id_ = nextTextureId();
+	sampler_ = Sampler();
+	sampler_.filter = TextureFilter::Bilinear;
+	sampler_.wrapU = sampler_.wrapV = TextureWrap::Clamp;
+	return Result::Ok;
+}
+
 void Texture::bind(Renderer &renderer, u32 unit) const
 {
 	if (!data_ || unit >= Renderer::kTextureUnits)
@@ -373,7 +406,7 @@ void Texture::bind(Renderer &renderer, u32 unit) const
 	tex.width = static_cast<u16>(width_);
 	tex.height = static_cast<u16>(height_);
 	tex.depth = 1;
-	tex.location = GCM_LOCATION_RSX;
+	tex.location = host_ ? GCM_LOCATION_CELL : GCM_LOCATION_RSX;
 	tex.pitch = swizzled_ ? width_ * 4 : pitch_;
 	tex.offset = offset_;
 	rsxLoadTexture(ctx, u, &tex);

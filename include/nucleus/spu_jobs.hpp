@@ -25,7 +25,9 @@ namespace nucleus {
 //   jobs.submit(job, fence);
 //   fence.wait();                                           // every job of the fence finished
 //
-// A descriptor (SpuJob), and what it names, must stay unchanged until its job finished.
+// A descriptor (SpuJob), and what it names, must stay unchanged until its job finished. Neither
+// may lie on a PPU thread's stack (local variables, or an object created in main()): SPU DMA
+// does not reach PPU stacks, and the job's module would hang. Submit and addInput refuse them.
 
 struct SpuJobsConfig {
 	u32 spuCount = 5;		// SPUs of the context and its queue (the PS3 gives a game 6)

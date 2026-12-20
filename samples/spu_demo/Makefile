@@ -1,5 +1,6 @@
 #---------------------------------------------------------------------------------
-# spu_demo: SPU job test (console output only), linking libnucleus.a
+# spu_demo: SPU job test and GPU / SPU sync demo, linking libnucleus.a. Its own SPU jobs, in
+# spu/, are built with nucleus' spu/Makefile and linked in with bin2o (<name>_job).
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 
@@ -12,7 +13,7 @@ include $(PSL1GHT)/ppu_rules
 TARGET		:=	$(notdir $(CURDIR))
 BUILD		:=	build
 SOURCES		:=	source
-INCLUDES	:=
+INCLUDES	:=	spu
 
 TITLE		:=	nucleus SPU job demo
 APPID		:=	NUCL00004
@@ -35,13 +36,16 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/$(TARGET)
-export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(CURDIR)/$(BUILD)/spu
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 export BUILDDIR	:=	$(CURDIR)/$(BUILD)
 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 export LD		:=	$(CXX)
-export OFILES	:=	$(CPPFILES:.cpp=.o)
+JOBFILES	:=	$(notdir $(wildcard spu/*.c))
+export JOB_OFILES	:=	$(JOBFILES:.c=.job.o)
+export CPP_OFILES	:=	$(CPPFILES:.cpp=.o)
+export OFILES	:=	$(JOB_OFILES) $(CPP_OFILES)
 
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
@@ -51,11 +55,15 @@ export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
 					$(LIBPSL1GHT_LIB)
 
-.PHONY: $(BUILD) clean run pkg
+.PHONY: $(BUILD) spujobs clean run pkg
 
-$(BUILD):
+$(BUILD): spujobs
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+# The SPU jobs first: the program embeds them.
+spujobs:
+	@$(MAKE) --no-print-directory -C $(NUCLEUS)/spu SRCDIR=$(CURDIR)/spu OUTDIR=$(CURDIR)/$(BUILD)/spu
 
 clean:
 	@echo clean ...
@@ -74,6 +82,13 @@ DEPENDS	:=	$(OFILES:.o=.d)
 
 $(OUTPUT).self: $(OUTPUT).elf
 $(OUTPUT).elf: $(OFILES) $(NUCLEUS)/lib/libnucleus.a
+
+# The sources include the headers bin2o writes next to the job objects.
+$(CPP_OFILES): | $(JOB_OFILES)
+
+%.job.o: %.job
+	@echo $(notdir $<)
+	@$(bin2o)
 
 -include $(DEPENDS)
 

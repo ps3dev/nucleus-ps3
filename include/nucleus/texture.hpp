@@ -79,6 +79,14 @@ public:
 	// pitch is not one the tile unit supports.
 	Result createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled = false, u8 bank = 0);
 	bool tiled() const { return tile_ >= 0; }
+	// A texture in RSX-visible main memory (Renderer::allocHostMemory), for pixels the PPU or the
+	// SPUs write: width x height, linear, one level, A8R8G8B8 words (0xAARRGGBB) at data(), rows
+	// of pitch() bytes. width a multiple of 16. Contents undefined until written. The RSX reads
+	// main memory more slowly than its local memory. Call Renderer::invalidateTextureCache()
+	// after rewriting it, before the GPU samples it again.
+	Result createInHostMemory(Renderer &renderer, u32 width, u32 height);
+	bool inHostMemory() const { return host_ != nullptr; }
+	void *data() const { return host_ ? data_ : nullptr; }	// host textures only
 	void release();
 
 	bool valid() const { return data_ != nullptr; }
@@ -112,6 +120,7 @@ private:
 	u32 id_ = 0;			// unique per create, for the renderer's binding cache
 	bool swizzled_ = false;
 	s8 tile_ = -1;			// render target: its tile region, or -1
+	Renderer *host_ = nullptr;	// in host memory: the renderer that allocated it
 	Sampler sampler_;
 };
 

@@ -21,8 +21,8 @@ samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery,
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
 samples/model_demo/     glTF models: a house, trees, a metallic knot, an animated windmill and
                         skinned tentacles
-samples/spu_demo/       SPU job queue test on the console: transforms vectors on the PPU and the
-                        SPUs, compares and times them
+samples/spu_demo/       SPU jobs: transforms vectors on the PPU and the SPUs (console benchmark),
+                        then a texture SPU jobs write each frame, synced with the GPU
 ```
 
 ## Building
@@ -531,12 +531,41 @@ fence.wait();                                  // every job of the fence finishe
 - `addReadOnly()` adds data the modules cache by address for later jobs, for data that does not
   change while jobs use it. `barrier(groupMask)` orders the jobs of groups (0-15).
 - A job that calls `marsJobFail()` makes `fence.wait()` return `Result::ErrSpu`.
+- Descriptors (`SpuJob`) and the data jobs read or write must not lie on a PPU thread's stack
+  (locals, or members of an object created in `main()`): SPU DMA does not reach PPU stacks
+  (0xD0000000 and up), and the job's module hangs without an error. `submit()` and `addInput()`
+  refuse such addresses. Keep them static or on the heap.
 - Built-in jobs: `spu/<name>.c` with `marsJobMain` as entry, its parameters in
   `include/nucleus/spu/<name>_job.h` (C, shared with the PPU). The library Makefile builds them
   with `spu_rules`' job flags and links them in as `<name>_job`. `Transform`: `out[i] = matrix *
   in[i]` over float4 vectors.
 - On hardware (`spu_demo`), 65536 vectors in 64 jobs of 16 KB: PPU 4.7 ms, 1 SPU 1.66 ms, 5 SPUs
   0.43 ms.
+- A game's own jobs: `spu/Makefile` builds them too, `$(MAKE) -C $(NUCLEUS)/spu
+  SRCDIR=$(CURDIR)/spu OUTDIR=$(CURDIR)/build/spu`, then `bin2o` links each `<name>.job` in
+  (see `samples/spu_demo/Makefile` and its `spu/stripes.c`).
+
+#### Synchronizing with the GPU
+
+- GPU labels: `Renderer::labelAddress(index)`; indices from `Renderer::kUserLabelFirst` (32 of
+  them) are free. Inside a frame, `gpuWriteLabel(index, value)` has the GPU write a label once
+  everything before it is rendered, and `gpuWaitLabel(index, value)` makes the GPU wait until a
+  label holds exactly value. `gpuWriteHostWord(word, value)` has the GPU write a word in host
+  memory when its command processor gets there (not after the drawing before it). SPUs read and
+  write labels and host memory by DMA.
+- `Texture::createInHostMemory(renderer, width, height)` makes a linear A8R8G8B8 texture in
+  RSX-visible main memory that the PPU or SPUs write through `data()`; call
+  `invalidateTextureCache()` before the GPU samples it again.
+- `include/nucleus/spu/sync.h` (SPU side): `nucleus_wait_label()`, `nucleus_write_label()`,
+  `nucleus_atomic_add()` and `nucleus_put_wait()`. The built-in `Label` job waits for a word or
+  writes one, for ordering with job queue barriers.
+- The pattern in `spu_demo`, without barriers: each frame the PPU submits jobs that write a
+  texture; each puts its output with `nucleus_put_wait()`, then adds 1 to the frame's counter, and
+  the job that completes the count writes a label the GPU waits for (`gpuWaitLabel`) before it
+  draws. Two textures, counters, descriptor sets and labels, used in turn: the renderer has
+  waited for frame N - 2 on the GPU before frame N starts, so the set is free again. One label per
+  set matters: the PPU runs ahead, the next frame's jobs may finish before the GPU waits for
+  this frame's, and the GPU waits for an exact value.
 
 ### Camera
 

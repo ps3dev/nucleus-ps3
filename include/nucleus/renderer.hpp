@@ -99,6 +99,23 @@ public:
 	void *allocHostMemory(u32 size, u32 alignment = 128);
 	void freeHostMemory(void *ptr);
 
+	// Labels for synchronizing the GPU with the PPU or the SPUs: 32-bit words the GPU writes and
+	// waits for, at labelAddress(). Indices kUserLabelFirst to kUserLabelFirst + kUserLabelCount
+	// - 1 are free for the application. SPUs reach them by DMA.
+	static constexpr u32 kUserLabelFirst = 192;
+	static constexpr u32 kUserLabelCount = 32;
+	volatile u32 *labelAddress(u32 index) const;
+	// Inside a frame: the GPU writes value to the label once everything before has been rendered
+	// (and the textures read).
+	void gpuWriteLabel(u32 index, u32 value);
+	// Inside a frame: the GPU waits until the label holds value (exactly), then goes on. A label
+	// never written stalls the GPU: the renderer reports it after kGpuTimeoutUs.
+	void gpuWaitLabel(u32 index, u32 value);
+	// Inside a frame: the GPU writes value to the 32-bit word at word (in host memory, from
+	// allocHostMemory, 4-byte aligned) when its command processor gets there. It does not wait
+	// for the drawing before it to finish.
+	void gpuWriteHostWord(volatile u32 *word, u32 value);
+
 	void setClearColor(f32 r, f32 g, f32 b, f32 a = 1.0f);
 	void setClearColor(const Color &c) { clearColor_ = c.toARGB32(); }
 

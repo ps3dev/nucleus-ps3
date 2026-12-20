@@ -47,6 +47,21 @@ marsJqId queueId(_mars_context *mars, u64 jqEa)
 	return id;
 }
 
+// PPU thread stacks lie at 0xD0000000 and up, where SPU DMA does not reach: a descriptor or data
+// there would hang its job queue module.
+bool inPpuStack(const void *p)
+{
+	return reinterpret_cast<uintptr_t>(p) >= 0xd0000000u && reinterpret_cast<uintptr_t>(p) < 0xe0000000u;
+}
+
+bool refuseStack(const void *p, const char *what)
+{
+	if (!inPpuStack(p))
+		return false;
+	printf("nucleus: %s at %p is on a PPU stack, which SPUs cannot reach\n", what, p);
+	return true;
+}
+
 bool aligned16(const void *data, u32 bytes)
 {
 	return ((reinterpret_cast<uintptr_t>(data) | bytes) & 0xf) == 0;
@@ -135,7 +150,7 @@ bool SpuJob::addInput(const void *data, u32 bytes)
 {
 	marsJobHeader &h = asJob(words_)->header;
 	if (!valid_ || sealed_ || h.num_ro || !data || bytes == 0 || bytes > kMaxInputBytes ||
-		!aligned16(data, bytes)) {
+		!aligned16(data, bytes) || refuseStack(data, "SPU job input")) {
 		valid_ = false;
 		return false;
 	}
@@ -156,7 +171,8 @@ bool SpuJob::addInput(const void *data, u32 bytes)
 bool SpuJob::addReadOnly(const void *data, u32 bytes)
 {
 	marsJobHeader &h = asJob(words_)->header;
-	if (!valid_ || sealed_ || h.num_ro >= kMaxReadOnly || !data || bytes == 0 || !aligned16(data, bytes)) {
+	if (!valid_ || sealed_ || h.num_ro >= kMaxReadOnly || !data || bytes == 0 || !aligned16(data, bytes) ||
+		refuseStack(data, "SPU job read-only data")) {
 		valid_ = false;
 		return false;
 	}
@@ -264,7 +280,7 @@ Result SpuJobs::submit(const SpuJob &job, const SpuFence &fence, u32 group)
 {
 	if (!mars_)
 		return Result::ErrNotInitialized;
-	if (!job.valid() || !fence.valid() || group >= MARS_JQ_GROUPS)
+	if (!job.valid() || !fence.valid() || group >= MARS_JQ_GROUPS || refuseStack(job.descriptor(), "SPU job"))
 		return Result::ErrInvalidArgument;
 	const marsJqId jq = queueId(mars_, jqEa_);
 	const int ret = marsJqSubmit(&jq, asJob(job.descriptor()), group, fence.ea(), MARS_JQ_SUBMIT_NONE);
@@ -282,7 +298,7 @@ Result SpuJobs::submitList(const SpuJob *const *jobs, u32 count, const SpuFence 
 	for (u32 first = 0; first < count; first += kBatch) {
 		const u32 n = count - first < kBatch ? count - first : kBatch;
 		for (u32 i = 0; i < n; ++i) {
-			if (!jobs[first + i] || !jobs[first + i]->valid())
+			if (!jobs[first + i] || !jobs[first + i]->valid() || refuseStack(jobs[first + i]->descriptor(), "SPU job"))
 				return Result::ErrInvalidArgument;
 			descriptors[i] = asJob(jobs[first + i]->descriptor());
 		}

@@ -481,6 +481,31 @@ void Renderer::clearTarget(u32 argb)
 	rsxClearSurface(context_, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A);
 }
 
+volatile u32 *Renderer::labelAddress(u32 index) const
+{
+	return index < 256 ? label(index) : nullptr;
+}
+
+void Renderer::gpuWriteLabel(u32 index, u32 value)
+{
+	if (context_ && inFrame_ && index < 256)
+		rsxSetWriteBackendLabel(context_, static_cast<u8>(index), value);
+}
+
+void Renderer::gpuWaitLabel(u32 index, u32 value)
+{
+	if (context_ && inFrame_ && index < 256)
+		rsxSetWaitLabel(context_, static_cast<u8>(index), value);
+}
+
+void Renderer::gpuWriteHostWord(volatile u32 *word, u32 value)
+{
+	u32 offset = 0;
+	if (!context_ || !inFrame_ || !word || rsxAddressToOffset(const_cast<u32 *>(word), &offset) != 0)
+		return;
+	rsxInlineTransfer(context_, offset, &value, 1, GCM_LOCATION_CELL);
+}
+
 void Renderer::invalidateTextureCache()
 {
 	if (context_)

@@ -2,6 +2,7 @@
 
 #include <nucleus/spu_jobs.hpp>
 
+#include "label_job.h"
 #include "transform_job.h"
 
 namespace nucleus {
@@ -12,6 +13,8 @@ Result load(SpuProgram &program, Id id)
 	switch (id) {
 	case Id::Transform:
 		return program.init(transform_job, transform_job_size);
+	case Id::Label:
+		return program.init(label_job, label_job_size);
 	}
 	return Result::ErrInvalidArgument;
 }
