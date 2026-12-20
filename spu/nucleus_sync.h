@@ -1,8 +1,8 @@
-#ifndef NUCLEUS_SPU_SYNC_H
-#define NUCLEUS_SPU_SYNC_H
+#ifndef NUCLEUS_SYNC_H
+#define NUCLEUS_SYNC_H
 
 /*
- * SPU side only: synchronizing SPU jobs with the GPU and with each other, without barriers.
+ * SPU side only (spu/Makefile puts this directory on the include path): synchronizing SPU jobs with the GPU and with each other, without barriers.
  *
  *   nucleus_wait_label()   polls a GPU label or a word in main memory until it reaches a value
  *   nucleus_write_label()  writes a GPU label (Renderer::labelAddress), for Renderer::gpuWaitLabel

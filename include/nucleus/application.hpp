@@ -16,6 +16,7 @@ struct AppConfig {
 	f32 fixedStep = 1.0f / 60.0f;	// simulation step of onFixedUpdate, seconds
 	u32 maxStepsPerFrame = 5;		// caps catch-up after a slow frame (avoids a spiral of death)
 	bool showStats = true;			// FPS / frame time overlay; Select toggles it at run time
+									// (NUCLEUS_DEBUG builds only)
 };
 
 // Base class of a game: override the on* hooks and call run().
@@ -54,6 +55,12 @@ protected:
 	// Fixed steps run in the last frame, and FPS averaged over the last half second.
 	u32 stepsLastFrame() const { return stepsLastFrame_; }
 	f32 fps() const { return fps_; }
+	// The last frame's times, ms (as the stats line shows them): update + render command
+	// building without waiting for the GPU; beginFrame() waiting for the GPU; the whole frame.
+	// fps() and these are measured in NUCLEUS_DEBUG builds only (nucleus/debug.hpp); 0 otherwise.
+	f32 cpuMs() const { return cpuMs_; }
+	f32 waitMs() const { return waitMs_; }
+	f32 frameMs() const { return frameMs_; }
 
 private:
 	Result initEngine();

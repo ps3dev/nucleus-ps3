@@ -1,10 +1,10 @@
 #ifndef NUCLEUS_MATH_HPP
 #define NUCLEUS_MATH_HPP
 
-// All engine math is Sony's vectormath (AoS, C++), the SIMD (AltiVec) build PSL1GHT ships.
+// All engine math is vectormath (AoS, C++), the SIMD (AltiVec) build PSL1GHT ships.
 // Conventions: column vectors, column-major storage, right-handed, matrices compose as
 // P * V * M * v. Matrix4::perspective maps z to [-1, 1]; the RSX viewport maps that to [0, 1].
-// The SDK headers trip -Wdeprecated-copy (implicit copy next to a user operator=); silence
+// The vectormath headers trip -Wdeprecated-copy (implicit copy next to a user operator=); silence
 // only that, only for them.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-copy"

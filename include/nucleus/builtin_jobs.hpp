@@ -17,6 +17,9 @@ enum class Id {
 	// Waits for a GPU label or a word in main memory, or writes one, to order SPU jobs and GPU work
 	// (with barriers): NucleusLabelParams (nucleus/spu/label_job.h). No inputs.
 	Label,
+	// Deferred point lights for a run of screen tiles (LightingMode::DeferredSpu, run by Scene):
+	// NucleusLightParams (src/light_params.h, internal to the library).
+	Light,
 };
 
 Result load(SpuProgram &program, Id id);

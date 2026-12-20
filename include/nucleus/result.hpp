@@ -22,6 +22,8 @@ enum class Result {
 	ErrDecode,			// image data could not be decoded (details printed to TTY)
 	ErrInvalidData,		// file data is malformed or of an unsupported version (details printed to TTY)
 	ErrSpu,				// SPU setup or an SPU job failed (MARS error printed to TTY)
+	ErrFileWrite,
+	ErrNotInBuild,		// a development feature this build leaves out (see nucleus/debug.hpp)
 };
 
 const char *resultString(Result r);

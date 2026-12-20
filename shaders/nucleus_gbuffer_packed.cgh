@@ -1,0 +1,45 @@
+// The packed G-buffer of deferred lighting on the SPUs (LightingMode::DeferredSpu): one
+// Half4 texel per pixel (TextureFormat::Half4, 4 half floats, 8 bytes; in memory x first, each
+// half big-endian):
+//   x  view depth / zFar, below 1; 1 or more: no surface (the clear value, 0xffffffff, is 1)
+//   y  the view-space normal, octahedral: x
+//   z  ... y
+//   w  shininess
+// A half keeps 11 significant bits: the normal to about 0.08 degrees, the depth to 1 / 2048 of
+// itself, shininess up to 2048 exactly.
+
+float2 nucleusOctEncode(float3 n)
+{
+	float2 p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+	if (n.z < 0.0f) {
+		float2 s = float2(p.x >= 0.0f ? 1.0f : -1.0f, p.y >= 0.0f ? 1.0f : -1.0f);
+		p = (1.0f - abs(p.yx)) * s;
+	}
+	return p;
+}
+
+float3 nucleusOctDecode(float2 p)
+{
+	float3 n = float3(p, 1.0f - abs(p.x) - abs(p.y));
+	if (n.z < 0.0f) {
+		float2 s = float2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f);
+		n.xy = (1.0f - abs(n.yx)) * s;
+	}
+	return normalize(n);
+}
+
+// The texel for a surface; viewDepth >= 0, n need not be normalized.
+float4 nucleusPackGBuffer(float viewDepth, float zFar, float3 n, float shininess)
+{
+	// 0.9995: the largest half below 1 is 0.99951.
+	return float4(min(viewDepth / zFar, 0.9995f), nucleusOctEncode(normalize(n)), max(shininess, 1.0f));
+}
+
+// From a texel (read with nearest filtering): returns view depth / zFar, 1 or more where no
+// surface is; the normal (normalized) and shininess.
+float nucleusUnpackGBuffer(float4 texel, out float3 n, out float shininess)
+{
+	n = nucleusOctDecode(texel.yz);
+	shininess = texel.w;
+	return texel.x;
+}

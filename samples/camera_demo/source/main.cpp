@@ -11,9 +11,14 @@
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //   D-pad left switches the point lights between forward (a pass per light) and deferred
 //   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
+//   L3 (click) dumps the light buffers for comparing: the animation freezes, the same frame is
+//   rendered deferred, deferred-spu lit by the GPU and deferred-spu lit by the SPUs, and each
+//   light buffer goes to <dir>nucleus-<n>-<mode>-light.argb (Scene::dumpLighting; the SPU
+//   frame adds its G-buffer and lights). <dir>: the program's first argument, by default
+//   /host_root/tmp/ (the host's /tmp under ps3run).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
-//   L3: boost   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
+//   L3: boost (held), dump light buffers (click)   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
 //   Circle: directional light   Cross: point lights   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
@@ -66,6 +71,9 @@ const Color kFieldLightColors[kFieldLights] = {
 };
 
 class CameraDemo : public Application {
+public:
+	void setDumpDir(const char *dir) { snprintf(dumpDir_, sizeof(dumpDir_), "%s", dir); }
+
 protected:
 	Result onInit() override
 	{
@@ -89,8 +97,12 @@ protected:
 									 Color(0.75f, 0.6f, 0.45f, 1.0f));
 		if (ok(r))
 			r = scene_.init(512, 512);
+		// The SPU job queue for deferred lighting on the SPUs; without it the scene leaves that
+		// mode out.
+		if (ok(r) && !ok(jobs_.init()))
+			printf("camera_demo: no SPU job queue\n");
 		if (ok(r))
-			r = scene_.initDeferred(renderer());
+			r = scene_.initDeferred(renderer(), jobs_.ready() ? &jobs_ : nullptr);
 		if (!ok(r))
 			return r;
 
@@ -149,6 +161,7 @@ protected:
 	void onShutdown() override
 	{
 		scene_.release();
+		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
 		fenceTex_.release();
 		floorTex_.release();
@@ -164,11 +177,27 @@ protected:
 		Input &in = input();
 		if (in.pressed(BtnStart))
 			quit();
-		if (in.pressed(BtnSquare))
+		if (in.pressed(BtnSquare) && dumpStep_ < 0)
 			paused_ = !paused_;
-		if (in.pressed(BtnLeft))
-			scene_.setLightingMode(scene_.lightingMode() == LightingMode::Forward ? LightingMode::Deferred
-																			  : LightingMode::Forward);
+		if (in.pressed(BtnL3) && dumpStep_ < 0 && scene_.deferredSpuReady())
+			startDump();
+		if (dumpStep_ >= 0)
+			continueDump();
+		if (in.pressed(BtnLeft) && dumpStep_ < 0) {
+			// forward -> deferred -> deferred-spu lit by the GPU (the packed G-buffer, for comparing)
+			// -> deferred-spu (when available)
+			const LightingMode m = scene_.lightingMode();
+			if (m == LightingMode::Forward) {
+				scene_.setLightingMode(LightingMode::Deferred);
+			} else if (m == LightingMode::Deferred && scene_.deferredSpuReady()) {
+				scene_.setSpuLightsOnGpu(true);
+				scene_.setLightingMode(LightingMode::DeferredSpu);
+			} else if (m == LightingMode::DeferredSpu && scene_.spuLightsOnGpu()) {
+				scene_.setSpuLightsOnGpu(false);
+			} else {
+				scene_.setLightingMode(LightingMode::Forward);
+			}
+		}
 		if (in.pressed(BtnRight)) {
 			texturesOn_ = !texturesOn_;
 			applyTextures();
@@ -194,15 +223,124 @@ protected:
 								   : m == CullMode::Front ? CullMode::None : CullMode::Back);
 		}
 
-		fly_.update(in, dt, camera_);
+		if (dumpStep_ < 0)	// the camera holds still while dumping (clicking L3 nudges the stick)
+			fly_.update(in, dt, camera_);
 
 		if (!paused_)
 			animate(dt);
 	}
 
+	// The light buffer dump (L3): one step per mode, each kDumpSettle frames after switching
+	// (frames in flight drawn in the old mode), the animation frozen meanwhile.
+	static constexpr u32 kDumpSteps = 3;
+	static constexpr u32 kDumpSettle = 6;
+
+	void setDumpMode(u32 step)
+	{
+		if (step == 0) {
+			scene_.setLightingMode(LightingMode::Deferred);
+		} else {
+			scene_.setSpuLightsOnGpu(step == 1);
+			scene_.setLightingMode(LightingMode::DeferredSpu);
+		}
+		dumpWait_ = kDumpSettle;
+	}
+
+	void startDump()
+	{
+		dumpSavedMode_ = scene_.lightingMode();
+		dumpSavedGpu_ = scene_.spuLightsOnGpu();
+		dumpSavedPaused_ = paused_;
+		paused_ = true;
+		dumpStep_ = 0;
+		++dumpCount_;
+		setDumpMode(0);
+	}
+
+	void continueDump()
+	{
+		if (--dumpWait_ > 0)
+			return;
+		static const char *const kNames[kDumpSteps] = { "deferred", "gpu-lights", "spu" };
+		char prefix[320];
+		snprintf(prefix, sizeof(prefix), "%snucleus-%u-%s-", dumpDir_, dumpCount_, kNames[dumpStep_]);
+		const Result r = scene_.dumpLighting(renderer(), prefix);
+		printf("dump: %s* %s\n", prefix, ok(r) ? "written" : resultString(r));
+		if (++dumpStep_ < static_cast<s32>(kDumpSteps)) {
+			setDumpMode(static_cast<u32>(dumpStep_));
+			return;
+		}
+		scene_.setSpuLightsOnGpu(dumpSavedGpu_);
+		scene_.setLightingMode(dumpSavedMode_);
+		paused_ = dumpSavedPaused_;
+		dumpStep_ = -1;
+	}
+
+	// The lighting mode's name, for the overlay's short label and the console log.
+	const char *modeName() const
+	{
+		switch (scene_.lightingMode()) {
+		case LightingMode::Forward:
+			return "forward";
+		case LightingMode::Deferred:
+			return "deferred";
+		case LightingMode::DeferredSpu:
+			return scene_.spuLightsOnGpu() ? "deferred-spu/gpu-lights" : "deferred-spu";
+		}
+		return "?";
+	}
+
+	// Prints the GPU pass times to the console, averaged over kPerfFrames frames of one mode,
+	// with the camera's place (the same view gives comparable numbers). After a mode change the
+	// first kFramesSettle frames are skipped: their stats are of frames drawn in the old mode.
+	void logPerf()
+	{
+		static constexpr u32 kPerfFrames = 120;
+		static constexpr u32 kFramesSettle = 4;
+		const char *mode = modeName();
+		if (mode != perfMode_) {
+			perfMode_ = mode;
+			perf_ = Perf{};
+			perfSettle_ = kFramesSettle;
+			printf("perf: mode %s\n", mode);
+			return;
+		}
+		if (perfSettle_ > 0) {
+			--perfSettle_;
+			return;
+		}
+		const SceneStats &st = scene_.stats();
+		auto add = [](f32 &sum, f32 v) { sum += v > 0.0f ? v : 0.0f; };
+		add(perf_.total, st.gpuTotalMs);
+		add(perf_.gbuffer, st.gpuGBufferMs);
+		add(perf_.copy, st.gpuCopyMs);
+		add(perf_.lights, st.gpuLightsMs);
+		add(perf_.shading, st.gpuShadingMs);
+		add(perf_.spu, st.spuMs);
+		add(perf_.spuWait, st.spuWaitMs);
+		perf_.cpu += cpuMs();
+		perf_.frame += frameMs();
+		if (++perf_.frames < kPerfFrames)
+			return;
+		const f32 n = static_cast<f32>(perf_.frames);
+		const Point3 &pos = camera_.position();
+		const Vector3 fwd = camera_.forward();
+		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f | cpu %.2f frame %.2f"
+			   " | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
+			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
+			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
+			   perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
+			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
+			   st.spuTimeouts, static_cast<f32>(pos.getX()),
+			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
+			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
+		perf_ = Perf{};
+	}
+
 	void onRender(f32) override
 	{
 		scene_.render(renderer(), camera_);
+		logPerf();
 
 		DebugText &t = debugText();
 		const s32 line = t.lineHeight();
@@ -216,12 +354,24 @@ protected:
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
 					 scene_.lighting().directional.enabled ? "on" : "off", pointLightsOn_ ? "on" : "off",
 					 shininess_, texturesOn_ ? "on" : "off");
-		const bool deferred = scene_.lightingMode() == LightingMode::Deferred;
+		const bool deferred = scene_.lightingMode() != LightingMode::Forward;
 		if (deferred) {
-			y = t.printf(0, y, "DEFERRED  g-buffer draws %u  lights %u  forward light passes %u",
+			y = t.printf(0, y, "%s  g-buffer draws %u  lights %u  forward light passes %u",
+						 scene_.lightingMode() != LightingMode::DeferredSpu ? "DEFERRED"
+						 : scene_.spuLightsOnGpu()							 ? "DEFERRED SPU, lit by the GPU (packed g-buffer)"
+																			 : "DEFERRED SPU (lit by the SPUs)",
 						 st.gbufferDraws, st.deferredLights, st.lightPasses);
 			y = t.printf(0, y, "gpu scene %5.2f ms = g-buffer %5.2f + lights %5.2f + shading %5.2f", st.gpuTotalMs,
 						 st.gpuGBufferMs, st.gpuLightsMs, st.gpuShadingMs);
+			if (scene_.lightingMode() == LightingMode::DeferredSpu) {
+				y = t.printf(0, y, "  g-buffer copy into main memory %5.2f ms (in the g-buffer time); lights: GPU waits",
+							 st.gpuCopyMs);
+				y = t.printf(0, y, "  spu: %u jobs, tiles %u lit of %u, %.1f lights per lit tile, %.2f ms SPU time, "
+							 "%.2f ms waiting%s",
+							 st.spuJobs, st.spuTilesLit, st.spuTiles,
+							 st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f, st.spuMs,
+							 st.spuWaitMs, st.spuTimeouts ? "  TIMEOUTS" : "");
+			}
 		} else {
 			y = t.printf(0, y, "FORWARD  light passes %u  light draws %u", st.lightPasses, st.lightDraws);
 			y = t.printf(0, y, "gpu scene %5.2f ms", st.gpuTotalMs);
@@ -237,7 +387,7 @@ protected:
 					 cullModeName(renderer().cullMode()), fly_.settings().invertY ? "  [invert Y]" : "",
 					 paused_ ? "  [paused]" : "");
 		t.setColor(0.7f, 0.7f, 0.7f);
-		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost  R3: reset");
+		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost/dump  R3: reset");
 		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: fwd/deferred  RIGHT: textures");
 		t.print(0, y, "TRI: cull  SQ: pause  START: quit");
 	}
@@ -414,6 +564,7 @@ private:
 	Material fenceMat_;
 	Material glassMat_[kGlassPanes];
 
+	SpuJobs jobs_;	// before scene_: destroyed after it
 	Scene scene_;
 	SceneNode *spinners_[6] = {};
 	SceneNode *sun_ = nullptr;
@@ -425,15 +576,33 @@ private:
 	FlyCameraController fly_;
 	f32 time_ = 0.0f;
 	f32 shininess_ = 32.0f;
+	struct Perf {
+		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
+		u32 frames = 0;
+	};
+	Perf perf_;
+	const char *perfMode_ = nullptr;
+	u32 perfSettle_ = 0;
 	bool pointLightsOn_ = true;
 	bool texturesOn_ = true;
 	bool paused_ = false;
+	char dumpDir_[256] = "/host_root/tmp/";
+	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping
+	u32 dumpWait_ = 0;
+	u32 dumpCount_ = 0;
+	LightingMode dumpSavedMode_ = LightingMode::Forward;
+	bool dumpSavedGpu_ = false;
+	bool dumpSavedPaused_ = false;
 };
 
 } // namespace
 
-int main(int, const char **)
+int main(int argc, const char **argv)
 {
 	CameraDemo demo;
-	return demo.run();
+	if (argc > 1)
+		demo.setDumpDir(argv[1]);
+	AppConfig config;
+	config.renderer.hostBufferSize = 32 * 1024 * 1024;	// room for DeferredSpu's main-memory buffers
+	return demo.run(config);
 }

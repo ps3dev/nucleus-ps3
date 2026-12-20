@@ -1,0 +1,33 @@
+// Deferred lighting on the SPUs (LightingMode::DeferredSpu), light pass while the GPU still
+// lights: nucleus_deferred_light.fcg, reading the packed G-buffer (nucleus_gbuffer_packed.cgh)
+// instead of the normal target and the depth buffer. Same light model and output.
+
+#include "nucleus_gbuffer_packed.cgh"
+
+void main(float2 ndc : TEXCOORD0,
+		  float4 lightPosition : TEXCOORD3,
+		  float4 lightColor : TEXCOORD4,
+		  uniform sampler2D packedBuffer,
+		  uniform float4 deferredParams,
+		  out float4 oColor : COLOR0)
+{
+	float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
+	float3 n;
+	float shininess;
+	float t = nucleusUnpackGBuffer(tex2D(packedBuffer, uv), n, shininess);
+	if (t >= 1.0f)
+		discard;
+	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
+	float depth = t * zFar;
+	float3 viewPos = float3(ndc * depth / deferredParams.xy, -depth);
+
+	float3 v = normalize(-viewPos);
+	float3 dl = lightPosition.xyz - viewPos;
+	float3 l = normalize(dl);
+	float3 h = normalize(l + v);
+	float4 k = lit(dot(n, l), dot(n, h), shininess);
+
+	float window = saturate(1.0f - dot(dl, dl) * lightPosition.w);
+	float3 c = lightColor.rgb * (window * window * 0.5f);
+	oColor = float4(c * k.y, dot(c, float3(1.0f / 3.0f)) * k.z);
+}

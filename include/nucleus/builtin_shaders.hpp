@@ -51,10 +51,24 @@ enum class Id {
 	GBufferAlpha,
 	GBufferSkinned,
 	GBufferAlphaSkinned,
+	// Deferred lighting on the SPUs (LightingMode::DeferredSpu): the G-buffer pass into one
+	// Half4 target, view depth, normal and shininess (nucleus_gbuffer_packed.cgh). Alpha discards
+	// pixels: the target's alpha holds shininess.
+	//   uses as the GBuffer variants, and deferredParams
+	GBufferPacked,
+	GBufferPackedAlpha,
+	GBufferPackedSkinned,
+	GBufferPackedAlphaSkinned,
+	// Clears the packed target to "no surface" on a full-screen quad (vertex positions in clip
+	// space): a float target cannot be cleared with a clear command.
+	GBufferPackedClear,
 	// Light pass: one point light from the G-buffer and the depth buffer into the light
 	// buffer, on a full-screen quad (vertex positions in clip space).
 	//   uses lightPosition, lightColor, deferredParams, normalBuffer, depthBuffer
 	DeferredLight,
+	// DeferredLight from the packed G-buffer (DeferredSpu, while the GPU still lights it).
+	//   uses lightPosition, lightColor, deferredParams, packedBuffer
+	DeferredLightPacked,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

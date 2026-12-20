@@ -8,9 +8,13 @@
 #include <nucleus/material.hpp>
 #include <nucleus/mesh.hpp>
 #include <nucleus/shader.hpp>
+#include <nucleus/spu_jobs.hpp>
 #include <nucleus/texture.hpp>
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
+
+struct NucleusLight;
+struct NucleusLightCounters;
 
 namespace nucleus {
 
@@ -91,18 +95,33 @@ struct SceneStats {
 	u32 lightDraws = 0;		// draws in those passes
 	u32 gbufferDraws = 0;	// deferred lighting: draws in the G-buffer pass
 	u32 deferredLights = 0;	// deferred lighting: point lights drawn into the light buffer
-	// GPU time of render()'s passes, ms, from Renderer GPU marks 1-4 (so of the frame the GPU
+	// GPU time of render()'s passes, ms, from Renderer GPU marks 1-5 (so of the frame the GPU
 	// finished last, kFramesInFlight frames old); negative where that frame had no such pass.
-	f32 gpuGBufferMs = -1.0f;	// G-buffer pass
+	f32 gpuGBufferMs = -1.0f;	// G-buffer pass (DeferredSpu: with the copy into main memory)
+	f32 gpuCopyMs = -1.0f;		// DeferredSpu: the G-buffer's copy into main memory
 	f32 gpuLightsMs = -1.0f;	// deferred light pass
 	f32 gpuShadingMs = -1.0f;	// base pass and forward light passes
 	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
+	// DeferredSpu, of the frame two frames back (whose jobs have finished): gpuLightsMs is the
+	// GPU's wait for the SPUs.
+	u32 spuJobs = 0;			// light jobs
+	u32 spuTiles = 0;			// screen tiles
+	u32 spuTilesLit = 0;		// tiles with a surface and a light reaching it
+	u32 spuTileLights = 0;		// lights summed over those tiles
+	u32 spuTimeouts = 0;		// jobs that gave up waiting for the GPU
+	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
+	f32 spuWaitMs = -1.0f;		// time the jobs waited for the G-buffer, summed (about)
 };
 
 enum class LightingMode : u8 {
 	Forward,	// point lights: one additive pass over the objects each light reaches
 	Deferred,	// point lights: summed per pixel from a G-buffer (light pre-pass)
+	// Deferred lighting on the SPUs: view distance, normal and shininess packed into one target
+	// (nucleus_gbuffer_packed.cgh), copied into main memory by the RSX; the light job
+	// (src/light_params.h) writes the light buffer there, tile by tile, while the GPU waits.
+	DeferredSpu,
 };
+
 
 // Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
 //
@@ -153,12 +172,34 @@ public:
 
 	// Deferred lighting: creates the G-buffer and light buffer (render targets of the
 	// renderer's size, tiled, about 4 MB each at 960 x 1080; two tile regions) and loads the scene's own shaders for
-	// it. After init(); the renderer must be initialized.
-	Result initDeferred(Renderer &renderer);
-	// Deferred needs initDeferred first (ErrNotInitialized otherwise). Takes effect at the
-	// next render().
+	// it. With jobs (initialized), also DeferredSpu's: the packed G-buffer (local, tiled: a third
+	// tile region), its copy and the light buffer the SPUs write in the renderer's host memory
+	// (about 4 MB each at 960 x 1080), and the light job, when there is room:
+	// deferredSpuReady(). The renderer's width must be a multiple of 64. jobs must outlive the
+	// scene's deferred lighting (release(), or the scene).
+	// After init(); the renderer must be initialized.
+	Result initDeferred(Renderer &renderer, SpuJobs *jobs = nullptr);
+	bool deferredSpuReady() const { return deferred_.spuReady; }
+	// Deferred needs initDeferred first, DeferredSpu deferredSpuReady() too (ErrNotInitialized
+	// otherwise). Takes effect at the next render().
 	Result setLightingMode(LightingMode mode);
 	LightingMode lightingMode() const { return lightingMode_; }
+	// DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
+	void setSpuLightsOnGpu(bool on) { spuLightsOnGpu_ = on; }
+	bool spuLightsOnGpu() const { return spuLightsOnGpu_; }
+	// Debugging: writes the last rendered frame's deferred lighting to files named prefix + ...
+	// (prefix a directory and name start, such as "/host_root/tmp/lights-"):
+	//   light.argb     the light buffer: width x height u32 0xAARRGGBB (big-endian), rows top
+	//                  to bottom (rgb = diffuse / 2, a = specular / 2)
+	//   gbuffer.half4  DeferredSpu: the packed G-buffer the SPUs read, 8 bytes a pixel
+	//                  (shaders/nucleus_gbuffer_packed.cgh)
+	//   lights.txt     DeferredSpu lit by the SPUs: "width height p00 p11 zFar", then a line
+	//                  per light as the job got it: view x y z, 1 / range^2, r g b (colour *
+	//                  intensity / 2), their mean
+	// Waits for the GPU (Renderer::finish()); outside a frame. ErrInvalidArgument when the last
+	// frame was not deferred. NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does
+	// nothing and returns ErrNotInBuild.
+	Result dumpLighting(Renderer &renderer, const char *prefix);
 
 	void updateTransforms();
 	void render(Renderer &renderer, const Camera &camera);
@@ -198,9 +239,19 @@ private:
 	void drawLightPasses(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
 	void drawGBuffer(Renderer &renderer, const Camera &camera);
 	void drawDeferredLights(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
+	Result initDeferredSpu(Renderer &renderer, SpuJobs *jobs);
+	void releaseDeferredSpu();
+	// DeferredSpu: waits for the jobs of the frame two back (their descriptors are reused) and
+	// takes their stats; false when they did not finish (the mode is then given up).
+	bool beginSpuFrame(Renderer &renderer);
+	// Queues the frame's light jobs; the GPU then waits for them. False when they could not be
+	// queued (the GPU is let through, the mode given up).
+	bool submitLightJobs(Renderer &renderer, const Camera &camera, const class Frustum &frustum, u32 value);
 	void releaseDeferred();
+	// alphaScale multiplies the material's diffuse alpha (the MRT G-buffer's discard).
 	void drawItem(gcmContextData *context, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
-				  const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer) const;
+				  const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer,
+				  f32 alphaScale = 1.0f) const;
 	// Render state that follows the material: blend, alpha test, culling. Set only on change.
 	struct MaterialState {
 		BlendMode blend = BlendMode::Opaque;
@@ -256,10 +307,44 @@ private:
 		s32 normalUnit = -1;
 		s32 depthUnit = -1;
 		bool ready = false;
+		// DeferredSpu: the packed G-buffer (nucleus_gbuffer_packed.cgh), its copy in host
+		// memory (linear) and their shaders.
+		Texture packed;
+		Texture packedHost;
+		ShaderProgram gbufferPacked[4];	// + 1: alpha-tested, + 2: skinned
+		ShaderProgram clearPackedShader;	// clears it (no clear command for float targets)
+		ShaderProgram lightPackedShader;	// the GPU's light pass from it (for comparing)
+		s32 packedUnit = -1;
+		bool spuReady = false;
+		// The light job, on the application's queue. Its descriptors, light lists and counters
+		// live in spuMemory (heap: SPU DMA does not reach PPU stacks), one set per frame in flight.
+		Texture lightHost;	// the light buffer the SPUs write
+		SpuJobs *jobs = nullptr;
+		SpuProgram lightProgram;
+		SpuFence fences[2];
+		void *spuMemory = nullptr;
+		SpuJob *lightJobs = nullptr;					// [2][jobsPerFrame]
+		struct ::NucleusLight *lightLists = nullptr;	// [2][NUCLEUS_LIGHT_MAX]
+		struct ::NucleusLightCounters *counters = nullptr;	// [2]
+		u32 tilesX = 0;
+		u32 tiles = 0;
+		u32 jobsPerFrame = 0;
+		bool setUsed[2] = {};	// the set's jobs ran (its counters hold a frame)
+		// The last frame's light jobs, for dumpLighting.
+		u32 lastSet = 0;
+		u32 lastLightCount = 0;
+		f32 lastP00 = 0.0f, lastP11 = 0.0f, lastZFar = 0.0f;
 	};
 	Deferred deferred_;
 	LightingMode lightingMode_ = LightingMode::Forward;
 	bool deferredFrame_ = false;	// this frame renders deferred
+	bool spuFrame_ = false;			// ... with the main-memory G-buffer (DeferredSpu)
+	bool spuLightsOnGpu_ = false;	// DeferredSpu lit by the GPU (setSpuLightsOnGpu)
+	// The last frame's light buffer, and whether it was a DeferredSpu frame lit by the SPUs
+	// (dumpLighting).
+	const Texture *lastLightBuffer_ = nullptr;
+	bool lastSpuFrame_ = false;
+	bool lastSpuLit_ = false;
 
 	SceneStats stats_;
 };

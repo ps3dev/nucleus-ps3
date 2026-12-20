@@ -18,7 +18,16 @@ SRCDIR		?=	$(CURDIR)
 OUTDIR		?=	../build/spu
 JOBS		:=	$(patsubst $(SRCDIR)/%.c,$(OUTDIR)/%.job,$(wildcard $(SRCDIR)/*.c))
 
-CFLAGS		=	$(JOB_CFLAGS) -Wall -Wextra $(MACHDEP) $(LIBPSL1GHT_INC) -I$(CURDIR)/../include
+# ../include: the public job parameters shared with the PPU (nucleus/spu/*_job.h); ../src: the
+# library-internal ones (light_params.h); this directory: the SPU-only
+# helpers (nucleus_sync.h).
+# JOB_OPT after spu_rules' JOB_CFLAGS (-Os): jobs are small, their inner loops want speed.
+JOB_OPT		?=	-O3
+CFLAGS		=	$(JOB_CFLAGS) $(JOB_OPT) -Wall -Wextra $(MACHDEP) $(LIBPSL1GHT_INC) -I$(CURDIR)/../include -I$(CURDIR)/../src -I$(CURDIR)
+# DEBUG=1 (passed on by the library Makefile): the jobs' timing and diagnostic counters too.
+ifneq ($(strip $(DEBUG)),)
+CFLAGS		+=	-DNUCLEUS_DEBUG
+endif
 
 .PHONY: all
 all: $(JOBS)

@@ -40,6 +40,14 @@ enum class TextureLayout : u8 {
 	Linear,
 };
 
+// What a texel holds. Textures created from pixels are always Argb8; render targets and host
+// memory textures may be Half4.
+enum class TextureFormat : u8 {
+	Argb8,	// u32 0xAARRGGBB, 8 bits a channel, sampled as 0..1
+	Half4,	// 4 half floats (16 bits each, 8 bytes a texel), sampled as they are: x, y, z, w
+			// as r, g, b, a. In memory x first, each half big-endian.
+};
+
 struct TextureOptions {
 	bool mipmaps = true;	// build the full mip chain (box filtered)
 	TextureLayout layout = TextureLayout::Auto;
@@ -77,16 +85,26 @@ public:
 	// tiled: in a tile region of its own (memory bank 0-3), which the RSX draws into and reads
 	// much faster than linear memory; falls back to linear when no tile region is free or the
 	// pitch is not one the tile unit supports.
-	Result createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled = false, u8 bank = 0);
+	// format Half4: the pitch at least width * 8 (the renderer's surfacePitch() is for Argb8;
+	// gcmGetTiledPitchSize(width * 8) gives one the tile unit supports).
+	Result createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled = false, u8 bank = 0,
+							  TextureFormat format = TextureFormat::Argb8);
 	bool tiled() const { return tile_ >= 0; }
 	// A texture in RSX-visible main memory (Renderer::allocHostMemory), for pixels the PPU or the
-	// SPUs write: width x height, linear, one level, A8R8G8B8 words (0xAARRGGBB) at data(), rows
-	// of pitch() bytes. width a multiple of 16. Contents undefined until written. The RSX reads
-	// main memory more slowly than its local memory. Call Renderer::invalidateTextureCache()
-	// after rewriting it, before the GPU samples it again.
-	Result createInHostMemory(Renderer &renderer, u32 width, u32 height);
+	// SPUs write: width x height, linear, one level, texels of format at data() (Argb8: words
+	// 0xAARRGGBB), rows of pitch() bytes (width * bytesPerTexel()). width a multiple of 16.
+	// Contents undefined until written. The RSX reads main memory more slowly than its local
+	// memory. Call Renderer::invalidateTextureCache() after rewriting it, before the GPU samples
+	// it again.
+	Result createInHostMemory(Renderer &renderer, u32 width, u32 height,
+							  TextureFormat format = TextureFormat::Argb8);
 	bool inHostMemory() const { return host_ != nullptr; }
 	void *data() const { return host_ ? data_ : nullptr; }	// host textures only
+	// Copies a linear texture's level 0 to out: height rows of width * bytesPerTexel() bytes,
+	// top to bottom, without padding. For debugging: the PPU reads RSX local memory slowly. Call
+	// it when the GPU no longer writes the texture (Renderer::finish()). False when swizzled, and
+	// in builds without NUCLEUS_DEBUG (nucleus/debug.hpp).
+	bool readTexels(void *out) const;
 	void release();
 
 	bool valid() const { return data_ != nullptr; }
@@ -96,6 +114,8 @@ public:
 	u32 height() const { return height_; }
 	u32 levels() const { return levels_; }
 	bool swizzled() const { return swizzled_; }
+	TextureFormat format() const { return format_; }
+	u32 bytesPerTexel() const { return format_ == TextureFormat::Half4 ? 8 : 4; }
 	u32 sizeInBytes() const { return size_; }
 
 	Sampler &sampler() { return sampler_; }
@@ -119,6 +139,7 @@ private:
 	u32 levelOffset_[kMaxLevels] = {};
 	u32 id_ = 0;			// unique per create, for the renderer's binding cache
 	bool swizzled_ = false;
+	TextureFormat format_ = TextureFormat::Argb8;
 	s8 tile_ = -1;			// render target: its tile region, or -1
 	Renderer *host_ = nullptr;	// in host memory: the renderer that allocated it
 	Sampler sampler_;

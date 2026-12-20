@@ -90,12 +90,16 @@ void Application::shutdownEngine()
 void Application::frame()
 {
 	const f32 dt = clock_.tick();
+#ifdef NUCLEUS_DEBUG
 	const u64 cpuStart = Clock::now();
+#endif
 
 	System::pollEvents();
 	input_.update();
+#ifdef NUCLEUS_DEBUG
 	if (input_.pressed(BtnSelect))
 		showStats_ = !showStats_;
+#endif
 
 	accumulator_ += dt;
 	u32 steps = 0;
@@ -110,6 +114,7 @@ void Application::frame()
 
 	onUpdate(dt);
 
+#ifdef NUCLEUS_DEBUG
 	const u64 waitStart = Clock::now();
 	renderer_.beginFrame();
 	const u64 waitTicks = Clock::now() - waitStart;
@@ -130,10 +135,17 @@ void Application::frame()
 		statTime_ = 0.0f;
 		statFrames_ = 0;
 	}
+#else
+	renderer_.beginFrame();
+	onRender(accumulator_ / config_.fixedStep);
+	debugText_.flush();
+	renderer_.endFrame();
+#endif
 }
 
 void Application::drawStats()
 {
+#ifdef NUCLEUS_DEBUG
 	DebugText &t = debugText_;
 	t.setColor(1.0f, 1.0f, 0.2f);
 	const RenderStats &rs = renderer_.lastFrameStats();
@@ -143,6 +155,7 @@ void Application::drawStats()
 	t.printf(0, y, "gpu %5.2f ms  draws %u  binds %u  tris %u  present %s", renderer_.gpuFrameMs(), rs.drawCalls,
 			 rs.vertexBinds, rs.triangles, renderer_.presentMode() == PresentMode::Fifo ? "fifo" : "latest");
 	t.setColor(1.0f, 1.0f, 1.0f);
+#endif
 }
 
 } // namespace nucleus

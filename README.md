@@ -43,8 +43,17 @@ Then, from the repository root:
 ```sh
 make            # lib/libnucleus.a and every sample
 make lib        # the library only
+make DEBUG=1    # development build: timing, stats and diagnostics (see below)
 make clean
 ```
+
+`make DEBUG=1` defines `NUCLEUS_DEBUG` for the library, its SPU jobs and the samples. Only that
+build measures and reports: GPU timestamps (`Renderer::gpuMark` / `gpuMs`), the frame's PPU
+times and FPS, the stats overlay, `RenderStats` and `SceneStats` counters, the SPU light job's
+timing and counters and its log line, `Scene::dumpLighting` and `Texture::readTexels`. Without
+it the same API compiles and links, and the values stay at their defaults (counters 0, GPU times
+-1); `dumpLighting` returns `ErrNotInBuild` (`include/nucleus/debug.hpp`). Run `make clean`
+when switching, since nothing tracks the flag.
 
 Each sample builds a `.self`. To run it on a console with a loader:
 
@@ -71,7 +80,7 @@ make pkg        # camera_demo.pkg, to install from the XMB
 | Cross | point lights on / off |
 | Triangle | cycle cull mode |
 | Square | pause the animation |
-| Select | stats overlay |
+| Select | stats overlay (`make DEBUG=1`) |
 | Start | quit |
 
 ### texture_demo
@@ -197,8 +206,8 @@ int main(int, const char **)
 ```
 
 Copy `samples/camera_demo/Makefile` for the build: it links `-lnucleus` and the PSL1GHT
-libraries the engine needs (`-lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule
--lio -lsysutil -lrt -llv2 -lm`) and finds the engine through `NUCLEUS`, by default two
+libraries the engine needs (`-lspumarsjq -lspumars -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec
+-ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm`) and finds the engine through `NUCLEUS`, by default two
 directories up. `samples/texture_demo/Makefile` also links in files from `data/` with `bin2o`;
 `samples/model_demo/Makefile` converts the glTF models in `models/` and links them in.
 
@@ -228,7 +237,7 @@ when the system ended it).
 - **Memory:** no allocation per frame. `Scene` has a fixed node pool and render queue, meshes
   live in RSX memory, and `Renderer::allocHostMemory()` gives RSX-visible main memory for data
   the PPU rewrites.
-- **Math:** Sony's vectormath (`Matrix4`, `Vector3`, `Point3`, `Quat`, ...) via
+- **Math:** vectormath (`Matrix4`, `Vector3`, `Point3`, `Quat`, ...) via
   `nucleus/math.hpp`. Right-handed, column vectors, `P * V * M * v`; the camera looks down -Z.
   Colours (`Color`) are linear RGBA in [0, 1].
 
@@ -238,11 +247,11 @@ when the system ended it).
   flips at vblank. The CPU builds up to `kFramesInFlight` (2) frames ahead of the GPU. It picks
   960x1080, 720p, 480 or 576 lines, whichever the display takes first. Set
   `setClearColor()` and `setCullMode()`; `lastFrameStats()` gives draws, vertex binds, texture
-  binds and triangles. `finish()` waits until the GPU is idle.
+  binds and triangles (`make DEBUG=1`). `finish()` waits until the GPU is idle.
 - GPU timing: `gpuMark(m)` has the GPU timestamp that point of the frame, and `gpuMs(from, to)`
   gives the time between two marks in the newest frame the GPU has finished (two frames old).
   Marks 0 and 7 bracket the whole frame (`gpuFrameMs()`, shown in the stats overlay as `gpu`);
-  `Scene::render()` uses 1 to 4 for its passes (`SceneStats::gpu*Ms`).
+  `Scene::render()` uses 1 to 5 for its passes (`SceneStats::gpu*Ms`). `make DEBUG=1` only.
 - Render targets: `Texture::createRenderTarget(width, height, renderer.surfacePitch(), tiled,
   bank)` makes a texture to draw into with `setRenderTarget()`, `setBackBufferTarget()`
   returns to the frame; call `invalidateTextureCache()` before sampling it. Give it a tile
@@ -265,7 +274,7 @@ when the system ended it).
 - `Input`: up to 7 pads. `held()`, `pressed()` and `released()` take a mask of `Btn*` values;
   `leftStick()` / `rightStick()` return [-1, 1] with a radial dead zone.
 - `DebugText`: on-screen text inside the TV safe area, `print()` / `printf()` return the y of
-  the next line. Lines 0 and 1 belong to the stats overlay (Select toggles it): FPS, frame
+  the next line. Lines 0 and 1 belong to the stats overlay (`make DEBUG=1`; Select toggles it): FPS, frame
   time, `cpu` (update and command building), `wait` (`beginFrame()` waiting for the GPU, which
   in Fifo mode means for the display), fixed steps, draws, binds, triangles and the present
   mode.
@@ -324,7 +333,8 @@ data in vertex constants.
   (texture, not owned), `uvTransform` (e.g. `(8, 8, 0, 0)` repeats the texture 8 times),
   `blend`, `alphaCutoff` and `doubleSided` (see Transparency below).
 - `Scene::render(renderer, camera)` updates world matrices, frustum-culls bounding spheres,
-  sorts by shader, material and depth, and draws. `stats()` reports what was culled and drawn.
+  sorts by shader, material and depth, and draws. `stats()` reports what was culled and drawn
+  (`make DEBUG=1`; only `nodes` is kept up otherwise).
 - `Scene::lighting()`: `ambient`, one `directional` light, and up to `kMaxPointLights` (16)
   `points`. A point light has a world position, colour, intensity and range, and can follow a
   node (`PointLight::node`).
@@ -556,7 +566,8 @@ fence.wait();                                  // every job of the fence finishe
 - `Texture::createInHostMemory(renderer, width, height)` makes a linear A8R8G8B8 texture in
   RSX-visible main memory that the PPU or SPUs write through `data()`; call
   `invalidateTextureCache()` before the GPU samples it again.
-- `include/nucleus/spu/sync.h` (SPU side): `nucleus_wait_label()`, `nucleus_write_label()`,
+- `spu/nucleus_sync.h` (SPU side; `spu/Makefile` puts `spu/` on the include path):
+  `nucleus_wait_label()`, `nucleus_write_label()`,
   `nucleus_atomic_add()` and `nucleus_put_wait()`. The built-in `Label` job waits for a word or
   writes one, for ordering with job queue barriers.
 - The pattern in `spu_demo`, without barriers: each frame the PPU submits jobs that write a

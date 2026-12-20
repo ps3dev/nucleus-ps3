@@ -26,9 +26,14 @@ endif
 
 CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
+# make DEBUG=1 (passed down from the top Makefile too): the engine's development build, which
+# must match the library's (nucleus/debug.hpp).
+ifneq ($(strip $(DEBUG)),)
+CFLAGS		+=	-DNUCLEUS_DEBUG
+endif
 LDFLAGS		=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS		:=	-lnucleus -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm
+LIBS		:=	-lnucleus -lspumarsjq -lspumars -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm
 LIBDIRS		:=	$(NUCLEUS)
 
 #---------------------------------------------------------------------------------

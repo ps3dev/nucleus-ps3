@@ -1,0 +1,16 @@
+// Deferred lighting on the SPUs (LightingMode::DeferredSpu), G-buffer pass for opaque surfaces:
+// view depth, normal and shininess in one Half4 target (nucleus_gbuffer_packed.cgh), which is
+// copied into main memory for the SPUs.
+// zFar = P23 / (P22 + 1), from deferredParams (P00, P11, (P22 - 1) / 2, P23 / 2).
+
+#include "nucleus_gbuffer_packed.cgh"
+
+void main(float3 viewPos : TEXCOORD0,
+		  float3 normal : TEXCOORD1,
+		  float4 materialSpecular : TEXCOORD2,
+		  uniform float4 deferredParams,
+		  out float4 oColor : COLOR0)
+{
+	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
+	oColor = nucleusPackGBuffer(-viewPos.z, zFar, normal, materialSpecular.w);
+}

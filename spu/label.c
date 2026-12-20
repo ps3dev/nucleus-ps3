@@ -8,7 +8,7 @@
 #include <mars/job.h>
 
 #include <nucleus/spu/label_job.h>
-#include <nucleus/spu/sync.h>
+#include <nucleus_sync.h>
 
 void marsJobMain(const marsJobEnv *env, const marsJob *job)
 {

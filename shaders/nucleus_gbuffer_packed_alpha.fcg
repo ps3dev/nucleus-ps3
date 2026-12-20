@@ -1,0 +1,21 @@
+// nucleus_gbuffer_packed.fcg for alpha-tested surfaces. The target's alpha holds shininess,
+// so the alpha test cannot apply: pixels are discarded instead. The scene uploads
+// materialDiffuse with its alpha scaled by 0.5 / alphaCutoff for this pass, so alpha < 0.5
+// here is alpha < alphaCutoff.
+
+#include "nucleus_gbuffer_packed.cgh"
+
+void main(float3 viewPos : TEXCOORD0,
+		  float3 normal : TEXCOORD1,
+		  float4 materialSpecular : TEXCOORD2,
+		  float2 uv : TEXCOORD5,
+		  float4 materialDiffuse : COLOR0,
+		  uniform sampler2D diffuseMap,
+		  uniform float4 deferredParams,
+		  out float4 oColor : COLOR0)
+{
+	if (materialDiffuse.a * tex2D(diffuseMap, uv).a < 0.5f)
+		discard;
+	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
+	oColor = nucleusPackGBuffer(-viewPos.z, zFar, normal, materialSpecular.w);
+}

@@ -1,0 +1,7 @@
+// Clears the packed G-buffer (nucleus_gbuffer_packed.cgh) to "no surface" on a full-screen quad
+// (nucleus_deferred_light.vcg): the RSX cannot clear a float target with a clear command.
+
+void main(out float4 oColor : COLOR0)
+{
+	oColor = float4(1.0f, 1.0f, 1.0f, 1.0f);
+}

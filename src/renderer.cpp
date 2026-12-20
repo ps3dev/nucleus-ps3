@@ -410,10 +410,11 @@ void Renderer::setClearColor(f32 r, f32 g, f32 b, f32 a)
 
 void Renderer::setRenderTarget(u32 index)
 {
-	setSurface(&colorOffset_[index], &colorPitch_, 1, GCM_SURFACE_X8R8G8B8);
+	setSurface(&colorOffset_[index], &colorPitch_, nullptr, 1, GCM_SURFACE_X8R8G8B8);
 }
 
-void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, u32 count, u8 colorFormat)
+void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, const u8 *locations, u32 count,
+						  u8 colorFormat)
 {
 	static const u8 kTargets[kMaxRenderTargets] = {
 		GCM_SURFACE_TARGET_0, GCM_SURFACE_TARGET_MRT1, GCM_SURFACE_TARGET_MRT2, GCM_SURFACE_TARGET_MRT3,
@@ -423,7 +424,7 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, u32 
 	sf.colorFormat = colorFormat;
 	sf.colorTarget = kTargets[count - 1];
 	for (u32 i = 0; i < GCM_MAX_MRT_COUNT; ++i) {
-		sf.colorLocation[i] = GCM_LOCATION_RSX;
+		sf.colorLocation[i] = locations && i < count ? locations[i] : GCM_LOCATION_RSX;
 		sf.colorOffset[i] = i < count ? colorOffsets[i] : 0;
 		sf.colorPitch[i] = i < count ? colorPitches[i] : 64;
 	}
@@ -460,11 +461,15 @@ void Renderer::setRenderTargets(const Texture *const *targets, u32 count)
 	if (!context_ || !inFrame_ || !targets || count == 0 || count > kMaxRenderTargets)
 		return;
 	u32 offsets[kMaxRenderTargets], pitches[kMaxRenderTargets];
+	u8 locations[kMaxRenderTargets];
 	for (u32 i = 0; i < count; ++i) {
 		offsets[i] = targets[i]->offset();
 		pitches[i] = targets[i]->pitch();
+		locations[i] = targets[i]->inHostMemory() ? GCM_LOCATION_CELL : GCM_LOCATION_RSX;
 	}
-	setSurface(offsets, pitches, count, GCM_SURFACE_A8R8G8B8);	// keeps alpha, unlike the frame
+	// A8R8G8B8 keeps alpha, unlike the frame's format. Targets drawn together share a format.
+	setSurface(offsets, pitches, locations, count,
+			   targets[0]->format() == TextureFormat::Half4 ? GCM_SURFACE_F_W16Z16Y16X16 : GCM_SURFACE_A8R8G8B8);
 }
 
 void Renderer::setBackBufferTarget()
@@ -584,11 +589,13 @@ void Renderer::beginFrame()
 	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
 	if (frameIndex_ >= kFramesInFlight) {
 		waitLabel(kLabelFrameDone, static_cast<u32>(frameIndex_ - kFramesInFlight + 1));
+#ifdef NUCLEUS_DEBUG
 		// The backend writes reports in order: that frame's timestamps have landed too.
 		gpuTimesSet_ = gpuMarksSet_[slot];
 		for (u32 m = 0; m < kGpuMarks; ++m)
 			if (gpuTimesSet_ & (1u << m))
 				gpuTimes_[m] = gcmGetTimeStamp(kReportGpuMarks + slot * kGpuMarks + m);
+#endif
 	}
 	gpuMarksSet_[slot] = 0;
 
@@ -679,11 +686,15 @@ void Renderer::releaseTile(s32 tile)
 
 void Renderer::gpuMark(u32 mark)
 {
+#ifdef NUCLEUS_DEBUG
 	if (!context_ || !inFrame_ || mark >= kGpuMarks)
 		return;
 	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
 	rsxSetTimeStamp(context_, kReportGpuMarks + slot * kGpuMarks + mark);
 	gpuMarksSet_[slot] |= static_cast<u8>(1u << mark);
+#else
+	(void)mark;
+#endif
 }
 
 f32 Renderer::gpuMs(u32 from, u32 to) const

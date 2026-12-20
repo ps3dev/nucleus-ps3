@@ -6,6 +6,7 @@
 #include <sys/heap.h>
 
 #include <nucleus/color.hpp>
+#include <nucleus/debug.hpp>
 #include <nucleus/result.hpp>
 
 namespace nucleus {
@@ -16,6 +17,7 @@ enum class CullMode : u8 {
 	Front,
 };
 
+// Counted only in NUCLEUS_DEBUG builds (nucleus/debug.hpp); 0 otherwise.
 struct RenderStats {
 	u32 drawCalls = 0;
 	u32 triangles = 0;
@@ -104,6 +106,10 @@ public:
 	// - 1 are free for the application. SPUs reach them by DMA.
 	static constexpr u32 kUserLabelFirst = 192;
 	static constexpr u32 kUserLabelCount = 32;
+	// Indices kEngineLabelFirst to kEngineLabelFirst + kEngineLabelCount - 1: the engine's own
+	// (Scene's deferred lighting on the SPUs).
+	static constexpr u32 kEngineLabelFirst = 160;
+	static constexpr u32 kEngineLabelCount = 32;
 	volatile u32 *labelAddress(u32 index) const;
 	// Inside a frame: the GPU writes value to the label once everything before has been rendered
 	// (and the textures read).
@@ -133,14 +139,16 @@ public:
 	void resetScissor() { setScissor(0, 0, width_, height_); }
 
 	// Render targets, inside a frame. setRenderTarget draws into a texture made with
-	// Texture::createRenderTarget (of the frame's size), keeping the frame's depth buffer;
+	// Texture::createRenderTarget (of the frame's size), or a host memory texture of that size
+	// (Texture::createInHostMemory, pitch a multiple of 64), keeping the frame's depth buffer;
 	// setBackBufferTarget() returns to the frame. Before sampling a target drawn this frame,
 	// call invalidateTextureCache().
 	void setRenderTarget(const class Texture &target);
 	// Several targets at once (MRT, count 1 to kMaxRenderTargets): fragment program output
-	// COLORi goes to targets[i]. The RSX faults on the first draw unless the fragment program
-	// declares registers up to R(count) (it exports targets 1-3 from R2-R4; a program writing
-	// fewer outputs than count: rsx-cgc -regcount count + 1), and unless the alpha test is off.
+	// COLORi goes to targets[i], all of one format. The RSX faults on the first draw unless the
+	// fragment program declares registers up to R(count) (it exports targets 1-3 from R2-R4; a
+	// program writing fewer outputs than count: rsx-cgc -regcount count + 1), and unless the
+	// alpha test is off.
 	static constexpr u32 kMaxRenderTargets = 4;
 	void setRenderTargets(const class Texture *const *targets, u32 count);
 	void setBackBufferTarget();
@@ -158,6 +166,7 @@ public:
 	// the GPU has finished (kFramesInFlight frames old), negative when either mark was not set in
 	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
 	// work (after waiting for the back buffer, before the flip); the others are free to use.
+	// NUCLEUS_DEBUG builds only: otherwise gpuMark does nothing and gpuMs returns -1.
 	static constexpr u32 kGpuMarks = 8;
 	static constexpr u32 kGpuMarkFrameStart = 0;
 	static constexpr u32 kGpuMarkFrameEnd = kGpuMarks - 1;
@@ -166,14 +175,18 @@ public:
 	f32 gpuFrameMs() const { return gpuMs(kGpuMarkFrameStart, kGpuMarkFrameEnd); }
 
 	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
-	void addDraw(u32 triangles) { ++frameStats_.drawCalls; frameStats_.triangles += triangles; }
+	void addDraw([[maybe_unused]] u32 triangles) { NUCLEUS_STAT(++frameStats_.drawCalls; frameStats_.triangles += triangles); }
 
 	// Vertex arrays bound by the last Mesh::draw, as the RSX offset of the vertex data (the
 	// vertex format is fixed, so the offset identifies the bindings). Mesh::draw skips binding
 	// when it matches. Code that binds vertex arrays itself calls invalidateVertexBindings();
 	// beginFrame() does too.
 	bool vertexBindingsMatch(u32 vertexOffset) const { return boundVertexOffset_ == vertexOffset; }
-	void setVertexBindings(u32 vertexOffset) { boundVertexOffset_ = vertexOffset; ++frameStats_.vertexBinds; }
+	void setVertexBindings(u32 vertexOffset)
+	{
+		boundVertexOffset_ = vertexOffset;
+		NUCLEUS_STAT(++frameStats_.vertexBinds);
+	}
 	void invalidateVertexBindings() { boundVertexOffset_ = kNoBinding; }
 
 	// Texture bound to each fragment unit by Texture::bind, as a key of texture and sampler.
@@ -185,7 +198,7 @@ public:
 	{
 		if (unit < kTextureUnits) {
 			boundTexture_[unit] = key;
-			++frameStats_.textureBinds;
+			NUCLEUS_STAT(++frameStats_.textureBinds);
 		}
 	}
 	void invalidateTextureBinding(u32 unit) { if (unit < kTextureUnits) boundTexture_[unit] = 0; }
@@ -210,7 +223,9 @@ private:
 	void recordDefaultState();
 	void initFlip();
 	void setRenderTarget(u32 index);
-	void setSurface(const u32 *colorOffsets, const u32 *colorPitches, u32 count, u8 colorFormat);
+	// locations: GCM_LOCATION_RSX or _CELL per target; nullptr: all in RSX local memory.
+	void setSurface(const u32 *colorOffsets, const u32 *colorPitches, const u8 *locations, u32 count,
+					u8 colorFormat);
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();

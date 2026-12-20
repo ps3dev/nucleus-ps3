@@ -169,6 +169,7 @@ void Texture::release()
 	width_ = height_ = pitch_ = levels_ = 0;
 	id_ = 0;
 	swizzled_ = false;
+	format_ = TextureFormat::Argb8;
 }
 
 Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled)
@@ -316,15 +317,21 @@ Result Texture::createWithLevels(const u32 *const *levels, u32 levelCount, u32 w
 	return Result::Ok;
 }
 
-Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled, u8 bank)
+Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled, u8 bank, TextureFormat format)
 {
-	if (width == 0 || height == 0 || width > kMaxSize || height > kMaxSize || pitch < width * 4 || pitch % 64 != 0 ||
-		bank > 3)
+	const u32 texel = format == TextureFormat::Half4 ? 8 : 4;
+	if (width == 0 || height == 0 || width > kMaxSize || height > kMaxSize || pitch < width * texel ||
+		pitch % 64 != 0 || bank > 3)
 		return Result::ErrInvalidArgument;
 	release();
 	s32 tile = tiled && gcmGetTiledPitchSize(pitch) == pitch ? Renderer::acquireTile() : -1;
-	// A tile region starts on a 64 KiB boundary and covers whole 64 KiB blocks.
-	const u32 size = tile >= 0 ? (pitch * height + GCM_TILE_ALIGN_OFFSET - 1) / GCM_TILE_ALIGN_OFFSET * GCM_TILE_ALIGN_OFFSET : pitch * height;
+	// A tile region starts on a 64 KiB boundary and covers whole 64 KiB blocks, and the RSX
+	// draws into it in groups of 32 lines: its size is pitch x the height rounded up to 32
+	// lines, or the last group writes past the end.
+	const u32 tiledRows = (height + 31) & ~31u;
+	const u32 size = tile >= 0 ? (pitch * tiledRows + GCM_TILE_ALIGN_OFFSET - 1) / GCM_TILE_ALIGN_OFFSET *
+									 GCM_TILE_ALIGN_OFFSET
+							   : pitch * height;
 	data_ = rsxMemalign(tile >= 0 ? GCM_TILE_ALIGN_OFFSET : kTextureAlignment, size);
 	if (!data_ || rsxAddressToOffset(data_, &offset_) != 0) {
 		if (data_)
@@ -349,6 +356,7 @@ Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled,
 	levels_ = 1;
 	levelOffset_[0] = 0;
 	swizzled_ = false;
+	format_ = format;
 	id_ = nextTextureId();
 	sampler_ = Sampler();
 	sampler_.filter = TextureFilter::Nearest;
@@ -356,12 +364,12 @@ Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled,
 	return Result::Ok;
 }
 
-Result Texture::createInHostMemory(Renderer &renderer, u32 width, u32 height)
+Result Texture::createInHostMemory(Renderer &renderer, u32 width, u32 height, TextureFormat format)
 {
 	release();
 	if (width == 0 || height == 0 || width > kMaxSize || height > kMaxSize || (width & 15))
 		return Result::ErrInvalidArgument;
-	const u32 pitch = width * 4;
+	const u32 pitch = width * (format == TextureFormat::Half4 ? 8 : 4);
 	const u32 size = pitch * height;
 	data_ = renderer.allocHostMemory(size, 128);
 	if (!data_)
@@ -379,11 +387,27 @@ Result Texture::createInHostMemory(Renderer &renderer, u32 width, u32 height)
 	levels_ = 1;
 	levelOffset_[0] = 0;
 	swizzled_ = false;
+	format_ = format;
 	id_ = nextTextureId();
 	sampler_ = Sampler();
 	sampler_.filter = TextureFilter::Bilinear;
 	sampler_.wrapU = sampler_.wrapV = TextureWrap::Clamp;
 	return Result::Ok;
+}
+
+bool Texture::readTexels(void *out) const
+{
+#ifdef NUCLEUS_DEBUG
+	if (!data_ || swizzled_ || !out)
+		return false;
+	const u32 row = width_ * bytesPerTexel();
+	for (u32 y = 0; y < height_; ++y)
+		memcpy(static_cast<u8 *>(out) + y * row, static_cast<const u8 *>(data_) + y * pitch_, row);
+	return true;
+#else
+	(void)out;
+	return false;
+#endif
 }
 
 void Texture::bind(Renderer &renderer, u32 unit) const
@@ -398,7 +422,8 @@ void Texture::bind(Renderer &renderer, u32 unit) const
 	const u8 u = static_cast<u8>(unit);
 
 	gcmTexture tex = {};
-	tex.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | (swizzled_ ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
+	tex.format = (format_ == TextureFormat::Half4 ? GCM_TEXTURE_FORMAT_W16_Z16_Y16_X16_FLOAT : GCM_TEXTURE_FORMAT_A8R8G8B8) |
+				 (swizzled_ ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
 	tex.mipmap = static_cast<u8>(levels_);
 	tex.dimension = GCM_TEXTURE_DIMS_2D;
 	tex.cubemap = GCM_FALSE;

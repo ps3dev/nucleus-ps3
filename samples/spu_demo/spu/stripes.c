@@ -7,7 +7,7 @@
 
 #include <mars/job.h>
 
-#include <nucleus/spu/sync.h>
+#include <nucleus_sync.h>
 
 #include "stripes_params.h"
 

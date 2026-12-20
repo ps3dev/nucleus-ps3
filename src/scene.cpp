@@ -1,5 +1,6 @@
 #include <nucleus/scene.hpp>
 
+#include <errno.h>
 #include <stdio.h>
 
 #include <malloc.h>
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <new>
 
+#include <nucleus/builtin_jobs.hpp>
 #include <nucleus/builtin_shaders.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/frustum.hpp>
@@ -17,6 +19,7 @@
 #include <nucleus/mesh.hpp>
 #include <nucleus/renderer.hpp>
 #include <nucleus/shader.hpp>
+#include "light_params.h"
 
 namespace nucleus {
 
@@ -27,6 +30,26 @@ constexpr u32 kGpuMarkScene = 1;
 constexpr u32 kGpuMarkGBuffer = 2;
 constexpr u32 kGpuMarkLights = 3;
 constexpr u32 kGpuMarkSceneEnd = 4;
+constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
+
+// DeferredSpu: the GPU writes kLabelGBufferReady once the G-buffer copy landed; the light job that
+// finishes the frame writes kLabelLightsDone. Both get the frame's value (frameIndex + 1), so one
+// label each serves every frame in flight: the GPU passes frame N's wait before frame N + 1's jobs
+// can start.
+constexpr u32 kLabelGBufferReady = Renderer::kEngineLabelFirst;
+constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;
+constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
+constexpr u32 kLightJobMaxPolls = 1000000;	// about a second: the GPU should be there long before
+
+#ifdef NUCLEUS_DEBUG
+// A positive half float's bits (the light job's depth range) as a float; no infinities or NaNs.
+f32 halfToFloat(u32 bits)
+{
+	const u32 e = (bits >> 10) & 31, m = bits & 1023;
+	return e ? ldexpf(static_cast<f32>(m | 1024), static_cast<int>(e) - 25) : ldexpf(static_cast<f32>(m), -24);
+}
+#endif
+static_assert(Renderer::kFramesInFlight == 2, "Scene::Deferred holds two sets of light jobs");
 
 constexpr u32 kNodeAlignment = 16;	// vectormath types are 16-byte aligned
 
@@ -276,7 +299,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 	const Mesh *mesh = node->mesh_;
 	const Material *mat = node->material_;
 	if (mesh && mesh->valid() && mat && mat->shader && mat->shader->valid()) {
-		++stats_.candidates;
+		NUCLEUS_STAT(++stats_.candidates);
 		const bool skinned = mesh->skinned() && mat->shader->standardParams().skins();
 		const u32 rows = skinned ? mesh->jointCount() * 3 : 0;
 		Point3 centre;
@@ -289,9 +312,9 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			radius = mesh->boundsRadius() * maxScale(w);
 		}
 		if (!frustum.intersectsSphere(centre, radius)) {
-			++stats_.culled;
+			NUCLEUS_STAT(++stats_.culled);
 		} else if (drawCount_ >= maxDraws_ || rows > paletteRows_ - paletteUsed_) {
-			++stats_.dropped;
+			NUCLEUS_STAT(++stats_.dropped);
 		} else {
 			// Camera looks down -Z: view-space depth is -z.
 			const f32 depth = -static_cast<f32>((view * centre).getZ());
@@ -321,8 +344,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			if (skinned) {
 				writePalette(node, *mesh, palette_ + paletteUsed_);
 				paletteUsed_ += rows;
-				++stats_.skinned;
-				stats_.joints += d.jointCount;
+				NUCLEUS_STAT(++stats_.skinned; stats_.joints += d.jointCount);
 			}
 		}
 	}
@@ -381,18 +403,22 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	const u32 nodes = stats_.nodes;
 	stats_ = SceneStats();
 	stats_.nodes = nodes;
+#ifdef NUCLEUS_DEBUG
 	stats_.gpuGBufferMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkGBuffer);
 	stats_.gpuLightsMs = renderer.gpuMs(kGpuMarkGBuffer, kGpuMarkLights);
 	stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkLights, kGpuMarkSceneEnd);
 	if (stats_.gpuShadingMs < 0.0f)
 		stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
 	stats_.gpuTotalMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
+	stats_.gpuCopyMs = renderer.gpuMs(kGpuMarkCopy, kGpuMarkGBuffer);
+#endif
 	renderer.gpuMark(kGpuMarkScene);
 
 	const Matrix4 view = camera.view();
 	const Frustum frustum(camera.projection() * view);
 	prepareLights(camera, view);
-	deferredFrame_ = lightingMode_ == LightingMode::Deferred && deferred_.ready;
+	spuFrame_ = lightingMode_ == LightingMode::DeferredSpu && deferred_.spuReady && beginSpuFrame(renderer);
+	deferredFrame_ = (lightingMode_ == LightingMode::Deferred && deferred_.ready) || spuFrame_;
 
 	drawCount_ = 0;
 	paletteUsed_ = 0;
@@ -402,11 +428,27 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	std::sort(draws_, draws_ + drawCount_,
 			  [](const DrawItem &a, const DrawItem &b) { return a.layer != b.layer ? a.layer < b.layer : a.key < b.key; });
 
+	lastLightBuffer_ = nullptr;
+	lastSpuFrame_ = spuFrame_;
+	lastSpuLit_ = false;
 	if (deferredFrame_) {
 		drawGBuffer(renderer, camera);
 		renderer.gpuMark(kGpuMarkGBuffer);
-		if (stats_.gbufferDraws)
+		if (spuFrame_ && !spuLightsOnGpu_) {
+			// The SPUs light the copied G-buffer while the GPU waits for them.
+			const u32 value = static_cast<u32>(renderer.frameIndex()) + 1;
+			renderer.gpuWriteLabel(kLabelGBufferReady, value);
+			renderer.gpuWaitLabel(kLabelLightsDone, value);
+			if (submitLightJobs(renderer, camera, frustum, value))
+				lastSpuLit_ = true;
+			else
+				*renderer.labelAddress(kLabelLightsDone) = value;	// lets the GPU through
+			renderer.invalidateTextureCache();	// the SPUs wrote the light buffer
+			lastLightBuffer_ = &deferred_.lightHost;
+		} else if (stats_.gbufferDraws) {
 			drawDeferredLights(renderer, camera, frustum);
+			lastLightBuffer_ = &deferred_.lightBuffer;
+		}
 		renderer.gpuMark(kGpuMarkLights);
 		// The base pass redraws the G-buffer's surfaces with the same vertex programs: equal depth.
 		rsxSetDepthFunc(renderer.context(), GCM_LEQUAL);
@@ -414,12 +456,12 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	drawQueue(renderer, camera);
 	if (deferredFrame_)
 		rsxSetDepthFunc(renderer.context(), GCM_LESS);
-	stats_.drawn = drawCount_;
+	NUCLEUS_STAT(stats_.drawn = drawCount_);
 	drawLightPasses(renderer, camera, frustum);
 	renderer.gpuMark(kGpuMarkSceneEnd);
 }
 
-Result Scene::initDeferred(Renderer &renderer)
+Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 {
 	if (!nodes_ || !renderer.initialized())
 		return Result::ErrNotInitialized;
@@ -460,7 +502,111 @@ Result Scene::initDeferred(Renderer &renderer)
 		return r;
 	}
 	d.ready = true;
+
+	// DeferredSpu: optional.
+	const Result s = initDeferredSpu(renderer, jobs);
+	if (!ok(s))
+		printf("nucleus: deferred lighting on the SPUs unavailable: %s\n", resultString(s));
 	return Result::Ok;
+}
+
+Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
+{
+	Deferred &d = deferred_;
+	const u32 w = renderer.width(), h = renderer.height();
+	if (!jobs || !jobs->ready())
+		return Result::ErrNotInitialized;
+	if (w % NUCLEUS_LIGHT_TILE_W || (w * 4) % 128)
+		return Result::ErrInvalidArgument;
+	// 8 bytes a pixel: a pitch of its own, one the tile unit supports where there is one.
+	u32 pitch = gcmGetTiledPitchSize(w * 8);
+	if (pitch < w * 8)
+		pitch = (w * 8 + 63) & ~63u;
+	// Bank 3, as the light buffer: the two are never drawn at the same time.
+	Result s = d.packed.createRenderTarget(w, h, pitch, true, 3, TextureFormat::Half4);
+	if (ok(s) && !d.packed.tiled())
+		printf("nucleus: deferred lighting on the SPUs: packed G-buffer linear (no tile region)\n");
+	if (ok(s)) s = d.packedHost.createInHostMemory(renderer, w, h, TextureFormat::Half4);
+	if (ok(s)) s = d.lightHost.createInHostMemory(renderer, w, h);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[0], BuiltinShaders::Id::GBufferPacked);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[1], BuiltinShaders::Id::GBufferPackedAlpha);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[2], BuiltinShaders::Id::GBufferPackedSkinned);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[3], BuiltinShaders::Id::GBufferPackedAlphaSkinned);
+	if (ok(s)) s = BuiltinShaders::load(d.clearPackedShader, BuiltinShaders::Id::GBufferPackedClear);
+	if (ok(s)) s = BuiltinShaders::load(d.lightPackedShader, BuiltinShaders::Id::DeferredLightPacked);
+	if (ok(s)) {
+		d.packedUnit = d.lightPackedShader.textureUnit("packedBuffer");
+		if (d.packedUnit < 0)
+			s = Result::ErrInvalidData;
+	}
+	if (ok(s)) s = BuiltinJobs::load(d.lightProgram, BuiltinJobs::Id::Light);
+	if (ok(s)) s = d.fences[0].init();
+	if (ok(s)) s = d.fences[1].init();
+	if (ok(s)) {
+		d.tilesX = w / NUCLEUS_LIGHT_TILE_W;
+		d.tiles = d.tilesX * ((h + NUCLEUS_LIGHT_TILE_H - 1) / NUCLEUS_LIGHT_TILE_H);
+		d.jobsPerFrame = (d.tiles + kTilesPerJob - 1) / kTilesPerJob;
+		const u32 jobBytes = 2 * d.jobsPerFrame * sizeof(SpuJob);
+		const u32 listBytes = 2 * NUCLEUS_LIGHT_MAX * sizeof(NucleusLight);
+		d.spuMemory = memalign(128, jobBytes + listBytes + 2 * sizeof(NucleusLightCounters));
+		if (!d.spuMemory) {
+			s = Result::ErrOutOfMemory;
+		} else {
+			u8 *p = static_cast<u8 *>(d.spuMemory);
+			d.lightJobs = reinterpret_cast<SpuJob *>(p);
+			for (u32 i = 0; i < 2 * d.jobsPerFrame; ++i)
+				new (&d.lightJobs[i]) SpuJob();
+			d.lightLists = reinterpret_cast<NucleusLight *>(p + jobBytes);
+			d.counters = reinterpret_cast<NucleusLightCounters *>(p + jobBytes + listBytes);
+			memset(d.counters, 0, 2 * sizeof(NucleusLightCounters));
+		}
+	}
+	if (!ok(s)) {
+		releaseDeferredSpu();
+		return s;
+	}
+	// Bits, not colours: read texel for texel (render targets already are).
+	d.packedHost.sampler().filter = TextureFilter::Nearest;
+	d.lightHost.sampler().filter = TextureFilter::Nearest;
+	*renderer.labelAddress(kLabelGBufferReady) = 0;
+	*renderer.labelAddress(kLabelLightsDone) = 0;
+	d.jobs = jobs;
+	d.setUsed[0] = d.setUsed[1] = false;
+	d.spuReady = true;
+	printf("nucleus: deferred lighting on the SPUs: %u tiles of %u x %u, %u jobs per frame\n", d.tiles,
+		   NUCLEUS_LIGHT_TILE_W, NUCLEUS_LIGHT_TILE_H, d.jobsPerFrame);
+	return Result::Ok;
+}
+
+void Scene::releaseDeferredSpu()
+{
+	Deferred &d = deferred_;
+	// Jobs still running would write into what is freed here: then everything is left as it is.
+	for (SpuFence &f : d.fences) {
+		if (f.valid() && !ok(f.wait(1000000))) {
+			printf("nucleus: light jobs did not finish: their memory is not freed\n");
+			d.spuReady = false;
+			return;
+		}
+	}
+	for (SpuFence &f : d.fences)
+		f.release();
+	d.lightProgram.release();
+	free(d.spuMemory);
+	d.spuMemory = nullptr;
+	d.lightJobs = nullptr;
+	d.lightLists = nullptr;
+	d.counters = nullptr;
+	d.jobs = nullptr;
+	d.packed.release();
+	d.packedHost.release();
+	d.lightHost.release();
+	for (ShaderProgram &p : d.gbufferPacked)
+		p.release();
+	d.clearPackedShader.release();
+	d.lightPackedShader.release();
+	d.packedUnit = -1;
+	d.spuReady = false;
 }
 
 void Scene::releaseDeferred()
@@ -474,11 +620,12 @@ void Scene::releaseDeferred()
 	d.quad.release();
 	d.normalUnit = d.depthUnit = -1;
 	d.ready = false;
+	releaseDeferredSpu();
 }
 
 Result Scene::setLightingMode(LightingMode mode)
 {
-	if (mode == LightingMode::Deferred && !deferred_.ready)
+	if ((mode == LightingMode::Deferred && !deferred_.ready) || (mode == LightingMode::DeferredSpu && !deferred_.spuReady))
 		return Result::ErrNotInitialized;
 	lightingMode_ = mode;
 	return Result::Ok;
@@ -492,8 +639,26 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 	const Matrix4 view = camera.view();
 	const Matrix4 projection = camera.projection();
 	const u64 frame = renderer.frameIndex();
-	renderer.setRenderTarget(deferred_.normal);
-	renderer.clearTarget(0xff808080u);	// normal (0, 0, 0): no surface
+	if (spuFrame_) {
+		// Local and tiled: drawing into main memory directly is several times slower, and so is
+		// drawing into two targets at once. Every half 1: no surface, drawn (the RSX cannot clear
+		// a float target), with depth writes off. No dithering on a float target.
+		Deferred &d = deferred_;
+		renderer.setRenderTarget(d.packed);
+		rsxSetDitherEnable(ctx, GCM_FALSE);
+		rsxSetDepthFunc(ctx, GCM_ALWAYS);
+		rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+		rsxSetCullFaceEnable(ctx, GCM_FALSE);
+		d.clearPackedShader.setFrame(frame);
+		d.clearPackedShader.bind(ctx);
+		d.quad.draw(renderer);
+		rsxSetDepthWriteEnable(ctx, GCM_TRUE);
+		rsxSetDepthFunc(ctx, GCM_LESS);
+		renderer.setCullMode(renderer.cullMode());
+	} else {
+		renderer.setRenderTarget(deferred_.normal);
+		renderer.clearTarget(0xff808080u);	// normal (0, 0, 0): no surface
+	}
 
 	const ShaderProgram *boundShader = nullptr;
 	const Material *boundMaterial = nullptr;
@@ -505,8 +670,13 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 		if (!item.deferred)
 			continue;
 		const Material &mat = *item.node->material_;
-		ShaderProgram *shader = &deferred_.gbuffer[(item.layer == LayerAlphaTest ? 1 : 0) + (item.jointCount ? 2 : 0)];
-		applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+		const u32 variant = (item.layer == LayerAlphaTest ? 1 : 0) + (item.jointCount ? 2 : 0);
+		ShaderProgram *shader = spuFrame_ ? &deferred_.gbufferPacked[variant] : &deferred_.gbuffer[variant];
+		// The packed target's alpha holds shininess, which rules out the alpha test: its shader
+		// discards below alpha 0.5, the alpha scaled so that is below the material's cutoff.
+		const f32 cutoff = alphaTestCutoff(mat);
+		const f32 alphaScale = spuFrame_ && cutoff > 0.0f ? 0.5f / cutoff : 1.0f;
+		applyAlphaTest(ctx, spuFrame_ ? -1.0f : cutoff, state);
 		applyCulling(renderer, mat.doubleSided, state);
 		if (shader != boundShader) {
 			shader->setFrame(frame);
@@ -515,17 +685,220 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 			boundShader = shader;
 			boundMaterial = nullptr;
 		}
-		drawItem(ctx, *shader, item, view, projection, boundMaterial, renderer);
-		++stats_.gbufferDraws;
+		drawItem(ctx, *shader, item, view, projection, boundMaterial, renderer, alphaScale);
+		++stats_.gbufferDraws;	// always: decides whether the light pass runs
 	}
 	resetMaterialState(renderer, state);
 	renderer.setBackBufferTarget();
+	if (spuFrame_)
+		rsxSetDitherEnable(ctx, GCM_TRUE);
+
+	if (spuFrame_) {
+		// Into main memory, linear, for the SPUs: the RSX's ROP copies it once it is drawn (its
+		// back end runs in order). Copied as A8R8G8B8, two words a texel, in strips the transfer
+		// takes (at most kCopyWords wide): a straight copy, bit for bit.
+		Deferred &d = deferred_;
+		renderer.gpuMark(kGpuMarkCopy);
+		constexpr u32 kCopyWords = 1024;
+		const u32 words = d.packed.width() * 2;
+		for (u32 x = 0; x < words; x += kCopyWords)
+			rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, d.packedHost.offset() + x * 4, d.packedHost.pitch(), 0,
+								0, d.packed.offset() + x * 4, d.packed.pitch(), 0, 0, std::min(kCopyWords, words - x),
+								d.packed.height(), 4);
+	}
 }
 
 // Light pass: every point light in view adds its light to the G-buffer's pixels inside its
 // screen rectangle whose depth lies within the light sphere's depth range (the depth bounds
 // test rejects the rest, sky included, before the fragment program runs). Depth writes off:
 // the depth buffer is also read as a texture, and says where each pixel's surface is.
+bool Scene::beginSpuFrame(Renderer &renderer)
+{
+	Deferred &d = deferred_;
+	const u32 set = static_cast<u32>(renderer.frameIndex() % 2);
+	// Finished long ago, normally: the renderer has waited for frame N - 2 on the GPU, which
+	// waited for its light jobs.
+	if (!ok(d.fences[set].wait(1000000))) {
+		printf("nucleus: light jobs of frame %llu did not finish; deferred lighting on the SPUs given up\n",
+			   static_cast<unsigned long long>(renderer.frameIndex() - 2));
+		d.spuReady = false;
+		return false;
+	}
+#ifdef NUCLEUS_DEBUG
+	if (d.setUsed[set]) {
+		const NucleusLightCounters &c = d.counters[set];
+		constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
+		stats_.spuJobs = c.jobs;
+		stats_.spuTiles = d.tiles;
+		stats_.spuTilesLit = c.tiles_lit;
+		stats_.spuTileLights = c.tile_lights;
+		stats_.spuTimeouts = c.timeouts;
+		stats_.spuMs = static_cast<f32>(c.spu_ticks) / kTicksPerMs;
+		stats_.spuWaitMs = static_cast<f32>(c.wait_polls) * 0.001f;	// a poll is about a microsecond
+		// Diagnostics of the light job, for the first frames of the mode and then every 2 s.
+		static u32 logged = 0;
+		if (logged < 3 || renderer.frameIndex() % 120 == 0) {
+			++logged;
+			printf("nucleus: light jobs: %u jobs, tiles %u with surface, %u lit; depth / zFar %.4f..%.4f; lights "
+				   "culled by depth %u, by side %u, kept %u\n",
+				   c.jobs, c.tiles_surface, c.tiles_lit, halfToFloat(c.d_min ? c.d_min - 1 : 0), halfToFloat(c.d_max),
+				   c.culled_depth, c.culled_side, c.tile_lights);
+		}
+	}
+#endif
+	memset(&d.counters[set], 0, sizeof(NucleusLightCounters));
+	return true;
+}
+
+bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frustum &frustum, u32 value)
+{
+	Deferred &d = deferred_;
+	const u32 set = static_cast<u32>(renderer.frameIndex() % 2);
+	const Matrix4 view = camera.view();
+	const Matrix4 projection = camera.projection();
+
+	// The frame's lights in view space, as the light pass takes them.
+	NucleusLight *list = d.lightLists + set * NUCLEUS_LIGHT_MAX;
+	u32 count = 0;
+	for (u32 li = 0; li < kMaxPointLights && count < NUCLEUS_LIGHT_MAX; ++li) {
+		const PointLight &light = lighting_.points[li];
+		if (!light.enabled || light.range <= 0.0f)
+			continue;
+		Point3 world = light.position;
+		if (light.node)
+			world = Point3((light.node->worldMatrix() * light.position).getXYZ());
+		if (!frustum.intersectsSphere(world, light.range))
+			continue;
+		const Vector3 viewPos = (view * world).getXYZ();
+		NucleusLight &l = list[count++];
+		setVector(l.position, viewPos, 1.0f / (light.range * light.range));
+		setColor(l.color, light.color, light.intensity * 0.5f);
+		l.color[3] = (l.color[0] + l.color[1] + l.color[2]) * (1.0f / 3.0f);
+	}
+	NUCLEUS_STAT(stats_.deferredLights = count);
+
+	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
+	const SpuJob *batch[64];
+	u32 batched = 0;
+	for (u32 j = 0; j < d.jobsPerFrame; ++j) {
+		SpuJob &job = d.lightJobs[set * d.jobsPerFrame + j];
+		job.reset(d.lightProgram);
+		if (count)
+			job.addInput(list, count * sizeof(NucleusLight));
+		job.setScratchSize(NUCLEUS_LIGHT_SCRATCH);
+		NucleusLightParams *p = job.params<NucleusLightParams>();
+		if (!p || !job.valid())
+			return false;
+		p->packed_ea = reinterpret_cast<uintptr_t>(d.packedHost.data());
+		p->light_ea = reinterpret_cast<uintptr_t>(d.lightHost.data());
+		p->ready_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelGBufferReady));
+		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone));
+		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
+		p->value = value;
+		p->jobs = d.jobsPerFrame;
+		p->pitch = d.lightHost.pitch();
+		p->packed_pitch = d.packedHost.pitch();
+		p->max_polls = kLightJobMaxPolls;
+		p->width = static_cast<u16>(d.packedHost.width());
+		p->height = static_cast<u16>(d.packedHost.height());
+		p->tiles_x = static_cast<u16>(d.tilesX);
+		p->first_tile = static_cast<u16>(j * kTilesPerJob);
+		p->tile_count = static_cast<u16>(std::min(kTilesPerJob, d.tiles - j * kTilesPerJob));
+		p->light_count = static_cast<u16>(count);
+		p->p00 = projection.getCol0().getX();
+		p->p11 = projection.getCol1().getY();
+		p->z_far = p23 / (p22 + 1.0f);
+		batch[batched++] = &job;
+		if (batched == 64 || j + 1 == d.jobsPerFrame) {
+			const Result r = d.jobs->submitList(batch, batched, d.fences[set]);
+			if (!ok(r)) {
+				printf("nucleus: light jobs not queued: %s; deferred lighting on the SPUs given up\n",
+					   resultString(r));
+				d.spuReady = false;
+				return false;
+			}
+			batched = 0;
+		}
+	}
+	d.setUsed[set] = true;
+#ifdef NUCLEUS_DEBUG
+	d.lastSet = set;
+	d.lastLightCount = count;
+	d.lastP00 = projection.getCol0().getX();
+	d.lastP11 = projection.getCol1().getY();
+	d.lastZFar = p23 / (p22 + 1.0f);
+#endif
+	return true;
+}
+
+#ifdef NUCLEUS_DEBUG
+namespace {
+
+bool writeFile(const char *prefix, const char *name, const void *data, u32 bytes)
+{
+	char path[512];
+	snprintf(path, sizeof(path), "%s%s", prefix, name);
+	FILE *f = fopen(path, "wb");
+	if (!f) {
+		printf("nucleus: cannot write %s\n", path);
+		return false;
+	}
+	// In pieces: under ps3run single large writes to the host break off.
+	constexpr u32 kPiece = 64 * 1024;
+	u32 done = 0;
+	while (done < bytes) {
+		const u32 piece = std::min(kPiece, bytes - done);
+		if (fwrite(static_cast<const u8 *>(data) + done, 1, piece, f) != piece)
+			break;
+		done += piece;
+	}
+	const int error = done < bytes ? errno : 0;
+	const bool closed = fclose(f) == 0;
+	if (done < bytes || !closed)
+		printf("nucleus: writing %s stopped at %u of %u bytes (errno %d)\n", path, done, bytes, error);
+	return done == bytes && closed;
+}
+
+} // namespace
+#endif
+
+Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]] const char *prefix)
+{
+#ifndef NUCLEUS_DEBUG
+	return Result::ErrNotInBuild;
+#else
+	const Deferred &d = deferred_;
+	if (!lastLightBuffer_ || !prefix)
+		return Result::ErrInvalidArgument;
+	renderer.finish();
+	const u32 w = lastLightBuffer_->width(), h = lastLightBuffer_->height();
+	void *buffer = malloc(w * h * 8);
+	if (!buffer)
+		return Result::ErrOutOfMemory;
+	bool written = lastLightBuffer_->readTexels(buffer) && writeFile(prefix, "light.argb", buffer, w * h * 4);
+	if (written && lastSpuFrame_)
+		written = d.packedHost.readTexels(buffer) &&
+				  writeFile(prefix, "gbuffer.half4", buffer, d.packedHost.width() * d.packedHost.height() * 8);
+	free(buffer);
+	if (written && lastSpuFrame_ && lastSpuLit_) {
+		char path[512];
+		snprintf(path, sizeof(path), "%slights.txt", prefix);
+		FILE *f = fopen(path, "w");
+		written = f != nullptr;
+		if (f) {
+			fprintf(f, "%u %u %.9g %.9g %.9g\n", w, h, d.lastP00, d.lastP11, d.lastZFar);
+			const NucleusLight *list = d.lightLists + d.lastSet * NUCLEUS_LIGHT_MAX;
+			for (u32 i = 0; i < d.lastLightCount; ++i)
+				fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", list[i].position[0], list[i].position[1],
+						list[i].position[2], list[i].position[3], list[i].color[0], list[i].color[1], list[i].color[2],
+						list[i].color[3]);
+			written = fclose(f) == 0;
+		}
+	}
+	return written ? Result::Ok : Result::ErrFileWrite;
+#endif
+}
+
 void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const Frustum &frustum)
 {
 	gcmContextData *ctx = renderer.context();
@@ -545,12 +918,16 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	rsxSetBlendEnable(ctx, GCM_TRUE);
 	rsxSetCullFaceEnable(ctx, GCM_FALSE);
 
-	ShaderProgram &shader = d.lightShader;
+	ShaderProgram &shader = spuFrame_ ? d.lightPackedShader : d.lightShader;
 	shader.setFrame(renderer.frameIndex());
 	uploadLights(ctx, shader);
 	shader.bind(ctx);
-	d.normal.bind(renderer, static_cast<u32>(d.normalUnit));
-	renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
+	if (spuFrame_) {
+		d.packed.bind(renderer, static_cast<u32>(d.packedUnit));
+	} else {
+		d.normal.bind(renderer, static_cast<u32>(d.normalUnit));
+		renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
+	}
 	const ShaderProgram::StandardParams &p = shader.standardParams();
 
 	for (u32 li = 0; li < kMaxPointLights; ++li) {
@@ -582,7 +959,7 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 		rsxSetDepthBounds(ctx, fmaxf(dNear, 0.0f), dFar);
 		renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
 		d.quad.draw(renderer);
-		++stats_.deferredLights;
+		NUCLEUS_STAT(++stats_.deferredLights);
 	}
 
 	rsxSetBlendEnable(ctx, GCM_FALSE);
@@ -630,7 +1007,8 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 }
 
 void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
-					 const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer) const
+					 const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer,
+					 f32 alphaScale) const
 {
 	const SceneNode *node = item.node;
 	const Material *mat = node->material_;
@@ -638,7 +1016,7 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 	if (mat != boundMaterial) {
 		const Color &d = mat->diffuse;
 		const Color &s = mat->specular;
-		shader.setVertexConst(ctx, p.materialDiffuse, Vector4(d.r, d.g, d.b, d.a));
+		shader.setVertexConst(ctx, p.materialDiffuse, Vector4(d.r, d.g, d.b, d.a * alphaScale));
 		shader.setVertexConst(ctx, p.materialSpecular, Vector4(s.r, s.g, s.b, mat->shininess));
 		if (p.uvTransform)
 			shader.setVertexConst(ctx, p.uvTransform, mat->uvTransform);
@@ -647,7 +1025,8 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 			map->bind(renderer, static_cast<u32>(p.diffuseMap));
 		}
 		if (p.lightBuffer >= 0)
-			(item.deferred ? deferred_.lightBuffer : black_).bind(renderer, static_cast<u32>(p.lightBuffer));
+			(item.deferred ? (spuFrame_ && !spuLightsOnGpu_ ? deferred_.lightHost : deferred_.lightBuffer) : black_)
+				.bind(renderer, static_cast<u32>(p.lightBuffer));
 		boundMaterial = mat;
 	}
 	if (item.jointCount)
@@ -841,8 +1220,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 			++lightDraws;
 		}
 		if (lightDraws) {
-			++stats_.lightPasses;
-			stats_.lightDraws += lightDraws;
+			NUCLEUS_STAT(++stats_.lightPasses; stats_.lightDraws += lightDraws);
 		}
 	}
 

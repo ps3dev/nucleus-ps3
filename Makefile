@@ -4,7 +4,12 @@
 #   make            library + samples
 #   make lib        library only
 #   make samples    samples only (builds the library first)
+#   make install    lib/libnucleus.a into $(PSL1GHT)/ppu/lib, include/nucleus into
+#                   $(PSL1GHT)/ppu/include; the SPU job headers (nucleus/spu, nucleus_sync.h)
+#                   into $(PSL1GHT)/spu/include. INSTALL_DIR=<dir> installs elsewhere.
 #   make clean
+#   make DEBUG=1       development build: GPU and PPU timing, stats, diagnostics, dumps
+#                      (NUCLEUS_DEBUG, see include/nucleus/debug.hpp)
 #   make DEBUG_RSX=1   library with GPU fault diagnostics (see Renderer::stalled)
 #
 # Built-in shaders: shaders/*.vcg and *.fcg, compiled offline and linked into the library.
@@ -32,6 +37,12 @@ SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo samples/
 #---------------------------------------------------------------------------------
 CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
+
+# make DEBUG=1: the development build (NUCLEUS_DEBUG). The library, its SPU jobs and the samples
+# follow it; rebuild everything when switching (make clean).
+ifneq ($(strip $(DEBUG)),)
+CFLAGS		+=	-DNUCLEUS_DEBUG
+endif
 
 # make DEBUG_RSX=1: GPU fault diagnostics (a label after every draw, FIFO dump in the stall log).
 # Rebuild the library when switching (make clean).
@@ -63,7 +74,7 @@ export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(LIBPSL1GHT_INC) \
 					-I$(CURDIR)/$(BUILD)
 
-.PHONY: all lib samples spujobs $(BUILD) clean $(SAMPLES)
+.PHONY: all lib samples spujobs $(BUILD) install clean $(SAMPLES)
 
 all: samples
 
@@ -76,11 +87,24 @@ $(SAMPLES): lib
 
 # SPU jobs first: the library embeds them.
 spujobs:
-	@$(MAKE) --no-print-directory -C $(SPUJOBS) OUTDIR=$(CURDIR)/$(BUILD)/spu
+	@$(MAKE) --no-print-directory -C $(SPUJOBS) OUTDIR=$(CURDIR)/$(BUILD)/spu DEBUG=$(DEBUG)
 
 $(BUILD): spujobs
-	@[ -d $@ ] || mkdir -p $@ lib
+	@mkdir -p $@ lib
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+# The installed headers replace the previous ones as a whole, so none outlive a rename. A game
+# using the installed library builds with DEBUG=1 exactly when the library was (nucleus/debug.hpp).
+INSTALL_DIR	?=	$(PSL1GHT)
+
+install: lib
+	@echo install ... $(INSTALL_DIR)
+	@mkdir -p $(INSTALL_DIR)/ppu/lib $(INSTALL_DIR)/ppu/include $(INSTALL_DIR)/spu/include/nucleus
+	@cp -fv lib/$(TARGET).a $(INSTALL_DIR)/ppu/lib
+	@rm -fr $(INSTALL_DIR)/ppu/include/nucleus $(INSTALL_DIR)/spu/include/nucleus/spu
+	@cp -frv include/nucleus $(INSTALL_DIR)/ppu/include
+	@cp -frv include/nucleus/spu $(INSTALL_DIR)/spu/include/nucleus
+	@cp -fv $(SPUJOBS)/nucleus_sync.h $(INSTALL_DIR)/spu/include
 
 clean:
 	@echo clean ...
@@ -99,6 +123,11 @@ $(OUTPUT).a: $(OFILES)
 # first (order-only; the .d files track which source includes which).
 $(CPP_OFILES): | $(SHADER_OFILES)
 
+# Shared shader code (#include "<name>.cgh", found beside the shader): rsx-cgc writes which
+# shader includes what to <name>.vpo.d / .fpo.d, read with the sources' .d files (DEPENDS).
+# Set here, in the build pass: $@ must expand per shader.
+CGCFLAGS	=	-MD -MF $@.d -MP
+
 %.vpo.o: %.vpo
 	@echo $(notdir $<)
 	@$(bin2o)
@@ -106,6 +135,7 @@ $(CPP_OFILES): | $(SHADER_OFILES)
 %.fpo.o: %.fpo
 	@echo $(notdir $<)
 	@$(bin2o)
+
 
 %.job.o: %.job
 	@echo $(notdir $<)
