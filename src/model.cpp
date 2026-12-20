@@ -17,11 +17,13 @@ namespace {
 // tools/nmdlconv.py writes the format; it documents the layout. The PS3 is big-endian, like
 // the file, so fields are read as they are.
 constexpr char kMagic[4] = {'N', 'M', 'D', 'L'};
-constexpr u32 kVersion = 2;
+constexpr u32 kVersion = 3;
 constexpr u32 kHeaderSize = 32;
 constexpr u32 kMaterialSize = 64;
 constexpr u32 kTextureSize = 16;
 constexpr u32 kNodeSize = 96;
+constexpr u32 kAnimationSize = 48;
+constexpr u32 kChannelSize = 16;
 constexpr u32 kMeshSize = 16;
 constexpr u32 kMaxFileSize = 256u << 20;
 
@@ -32,7 +34,8 @@ struct FileHeader {
 	u32 materialCount;
 	u32 textureCount;
 	u32 nodeCount;
-	u32 reserved[2];
+	u32 animationCount;
+	u32 channelCount;
 };
 static_assert(sizeof(FileHeader) == kHeaderSize, "nmdl header");
 
@@ -70,6 +73,32 @@ struct FileNode {
 	char name[32];
 };
 static_assert(sizeof(FileNode) == kNodeSize, "nmdl node");
+
+struct FileAnimation {
+	char name[32];
+	f32 duration;
+	u32 firstChannel;
+	u32 channelCount;
+	u32 reserved;
+};
+static_assert(sizeof(FileAnimation) == kAnimationSize, "nmdl animation");
+
+struct FileChannel {
+	u32 node;
+	u8 path;
+	u8 interpolation;
+	u16 reserved;
+	u32 keyCount;
+	u32 offset;
+};
+static_assert(sizeof(FileChannel) == kChannelSize, "nmdl channel");
+
+constexpr u8 kPathTranslation = 0;
+constexpr u8 kPathRotation = 1;
+constexpr u8 kPathScale = 2;
+constexpr u8 kInterpolationStep = 1;
+
+u32 channelComponents(u8 path) { return path == kPathRotation ? 4 : 3; }
 
 struct FileMesh {
 	u32 material;
@@ -124,6 +153,13 @@ void Model::release()
 	delete[] materials_;
 	delete[] textures_;
 	delete[] nodes_;
+	delete[] animations_;
+	delete[] channels_;
+	delete[] keys_;
+	animations_ = nullptr;
+	channels_ = nullptr;
+	keys_ = nullptr;
+	animationCount_ = channelCount_ = 0;
 	meshes_ = nullptr;
 	meshMaterial_ = nullptr;
 	materials_ = nullptr;
@@ -153,18 +189,23 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 	}
 	if (header.meshCount == 0 || header.meshCount > kMaxMeshes || header.materialCount == 0 ||
 		header.materialCount > kMaxMaterials || header.textureCount > header.materialCount ||
-		header.nodeCount == 0 || header.nodeCount > kMaxNodes)
+		header.nodeCount == 0 || header.nodeCount > kMaxNodes || header.animationCount > kMaxAnimations ||
+		header.channelCount > kMaxChannels)
 		return bad("bad counts");
 
 	const u32 materialsAt = align16(kHeaderSize);
 	const u32 texturesAt = materialsAt + align16(header.materialCount * kMaterialSize);
 	const u32 nodesAt = texturesAt + align16(header.textureCount * kTextureSize);
-	const u32 meshesAt = nodesAt + align16(header.nodeCount * kNodeSize);
+	const u32 animationsAt = nodesAt + align16(header.nodeCount * kNodeSize);
+	const u32 channelsAt = animationsAt + align16(header.animationCount * kAnimationSize);
+	const u32 meshesAt = channelsAt + align16(header.channelCount * kChannelSize);
 	if (!inside(meshesAt, u64(header.meshCount) * kMeshSize, size))
 		return bad("truncated");
 	const FileMaterial *fileMaterials = reinterpret_cast<const FileMaterial *>(base + materialsAt);
 	const FileTexture *fileTextures = reinterpret_cast<const FileTexture *>(base + texturesAt);
 	const FileNode *fileNodes = reinterpret_cast<const FileNode *>(base + nodesAt);
+	const FileAnimation *fileAnimations = reinterpret_cast<const FileAnimation *>(base + animationsAt);
+	const FileChannel *fileChannels = reinterpret_cast<const FileChannel *>(base + channelsAt);
 	const FileMesh *fileMeshes = reinterpret_cast<const FileMesh *>(base + meshesAt);
 
 	// Validate everything before allocating.
@@ -186,6 +227,28 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 			n.meshCount > header.meshCount - n.firstMesh)
 			return bad("bad node");
 	}
+	for (u32 i = 0; i < header.animationCount; ++i) {
+		const FileAnimation &a = fileAnimations[i];
+		if (!(a.duration >= 0.0f && a.duration < 1.0e9f) || a.firstChannel > header.channelCount ||
+			a.channelCount > header.channelCount - a.firstChannel)
+			return bad("bad animation");
+	}
+	u64 keyFloats = 0;
+	for (u32 i = 0; i < header.channelCount; ++i) {
+		const FileChannel &c = fileChannels[i];
+		if (c.node >= header.nodeCount || c.path > kPathScale || c.interpolation > kInterpolationStep ||
+			c.keyCount == 0 || (c.offset & 3) != 0)
+			return bad("bad animation channel");
+		const u64 floats = u64(c.keyCount) * (1 + channelComponents(c.path));
+		if (!inside(c.offset, floats * sizeof(f32), size))
+			return bad("animation keys outside the file");
+		const f32 *times = reinterpret_cast<const f32 *>(base + c.offset);
+		for (u32 k = 0; k + 1 < c.keyCount; ++k) {
+			if (!(times[k] <= times[k + 1]))
+				return bad("animation key times not ascending");
+		}
+		keyFloats += floats;
+	}
 	for (u32 i = 0; i < header.meshCount; ++i) {
 		const FileMesh &m = fileMeshes[i];
 		if (m.material >= header.materialCount || m.vertexCount == 0 || m.vertexCount > 65536 ||
@@ -199,7 +262,11 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 	materials_ = new (std::nothrow) Material[header.materialCount];
 	textures_ = header.textureCount ? new (std::nothrow) Texture[header.textureCount] : nullptr;
 	nodes_ = new (std::nothrow) Node[header.nodeCount];
-	if (!meshes_ || !meshMaterial_ || !materials_ || (header.textureCount && !textures_) || !nodes_) {
+	animations_ = header.animationCount ? new (std::nothrow) Animation[header.animationCount] : nullptr;
+	channels_ = header.channelCount ? new (std::nothrow) Channel[header.channelCount] : nullptr;
+	keys_ = keyFloats ? new (std::nothrow) f32[keyFloats] : nullptr;
+	if (!meshes_ || !meshMaterial_ || !materials_ || (header.textureCount && !textures_) || !nodes_ ||
+		(header.animationCount && !animations_) || (header.channelCount && !channels_) || (keyFloats && !keys_)) {
 		release();
 		return Result::ErrOutOfMemory;
 	}
@@ -207,6 +274,8 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 	materialCount_ = header.materialCount;
 	textureCount_ = header.textureCount;
 	nodeCount_ = header.nodeCount;
+	animationCount_ = header.animationCount;
+	channelCount_ = header.channelCount;
 
 	Result r = Result::Ok;
 	for (u32 i = 0; i < textureCount_ && ok(r); ++i) {
@@ -253,6 +322,30 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 		memcpy(n.scale, f.scale, sizeof(n.scale));
 		memcpy(n.name, f.name, kMaxNameLength);
 		n.name[kMaxNameLength] = '\0';
+	}
+
+	for (u32 i = 0; i < animationCount_; ++i) {
+		const FileAnimation &f = fileAnimations[i];
+		Animation &a = animations_[i];
+		memcpy(a.name, f.name, kMaxNameLength);
+		a.name[kMaxNameLength] = '\0';
+		a.duration = f.duration;
+		a.firstChannel = f.firstChannel;
+		a.channelCount = f.channelCount;
+	}
+	f32 *key = keys_;
+	for (u32 i = 0; i < channelCount_; ++i) {
+		const FileChannel &f = fileChannels[i];
+		Channel &c = channels_[i];
+		const u32 floats = f.keyCount * (1 + channelComponents(f.path));
+		memcpy(key, base + f.offset, floats * sizeof(f32));
+		c.node = f.node;
+		c.path = f.path;
+		c.interpolation = f.interpolation;
+		c.keyCount = f.keyCount;
+		c.times = key;
+		c.values = key + f.keyCount;
+		key += floats;
 	}
 
 	for (u32 i = 0; i < meshCount_ && ok(r); ++i) {
@@ -324,6 +417,64 @@ s32 Model::findNode(const char *name) const
 			return static_cast<s32>(i);
 	}
 	return -1;
+}
+
+s32 Model::findAnimation(const char *name) const
+{
+	if (!name)
+		return -1;
+	for (u32 i = 0; i < animationCount_; ++i) {
+		if (strcmp(animations_[i].name, name) == 0)
+			return static_cast<s32>(i);
+	}
+	return -1;
+}
+
+void Model::applyAnimation(u32 animation, f32 time, SceneNode *const *nodes) const
+{
+	if (animation >= animationCount_ || !nodes)
+		return;
+	const Animation &a = animations_[animation];
+	for (u32 i = a.firstChannel; i < a.firstChannel + a.channelCount; ++i) {
+		const Channel &c = channels_[i];
+		SceneNode *node = nodes[c.node];
+		if (!node)
+			continue;
+		const u32 n = channelComponents(c.path);
+		// The keys around time: k0 = the last key at or before it, k1 the one after.
+		u32 k0 = 0, k1 = 0;
+		f32 f = 0.0f;
+		if (time >= c.times[c.keyCount - 1]) {
+			k0 = k1 = c.keyCount - 1;
+		} else if (time > c.times[0]) {
+			u32 lo = 0, hi = c.keyCount - 1;	// times[lo] <= time < times[hi]
+			while (hi - lo > 1) {
+				const u32 mid = (lo + hi) / 2;
+				if (c.times[mid] <= time)
+					lo = mid;
+				else
+					hi = mid;
+			}
+			k0 = lo;
+			k1 = c.interpolation == kInterpolationStep ? lo : hi;
+			const f32 span = c.times[hi] - c.times[lo];
+			f = span > 0.0f ? (time - c.times[lo]) / span : 0.0f;
+		}
+		const f32 *v0 = c.values + k0 * n;
+		const f32 *v1 = c.values + k1 * n;
+		if (c.path == kPathRotation) {
+			const Quat q0(v0[0], v0[1], v0[2], v0[3]);
+			const Quat q1(v1[0], v1[1], v1[2], v1[3]);
+			node->setRotation(k0 == k1 ? q0 : slerp(f, q0, q1));	// setRotation normalizes
+			continue;
+		}
+		const Vector3 p0(v0[0], v0[1], v0[2]);
+		const Vector3 value = k0 == k1 ? p0 : lerp(f, p0, Vector3(v1[0], v1[1], v1[2]));
+		if (c.path == kPathTranslation)
+			node->setPosition(value);
+		else
+			node->setScale(value);
+	}
 }
 
 SceneNode *Model::instantiate(Scene &scene, SceneNode *parent, SceneNode **nodes) const

@@ -91,11 +91,11 @@ $(SRCOFILES): $(BINOFILES)
 # Converted models stay in the build directory (they are intermediate files otherwise).
 .SECONDARY: $(NMDLFILES)
 
-# Any model file (a .bin or image too) changes: convert again.
-%.nmdl: %.gltf $(MODELFILES)
+# Any model file (a .bin or image too) or the converter changes: convert again.
+%.nmdl: %.gltf $(MODELFILES) $(NUCLEUS)/tools/nmdlconv.py
 	@python3 $(NUCLEUS)/tools/nmdlconv.py $(CONVFLAGS) $< $@
 
-%.nmdl: %.glb $(MODELFILES)
+%.nmdl: %.glb $(MODELFILES) $(NUCLEUS)/tools/nmdlconv.py
 	@python3 $(NUCLEUS)/tools/nmdlconv.py $(CONVFLAGS) $< $@
 
 # A low limit, so the knot is split into several meshes (tests the splitting).

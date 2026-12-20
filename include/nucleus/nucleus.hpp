@@ -16,6 +16,7 @@
 #include <nucleus/texture.hpp>
 #include <nucleus/primitives.hpp>
 #include <nucleus/model.hpp>
+#include <nucleus/animation.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/fly_camera.hpp>
 #include <nucleus/frustum.hpp>

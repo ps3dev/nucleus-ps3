@@ -12,6 +12,9 @@ What it converts:
   - the scene: glTF "scene" (else the first one); its nodes keep their hierarchy, names and
     translation / rotation / scale (a node matrix is split into these). Nodes outside the
     scene, and meshes and materials no scene node uses, are left out.
+  - animations: every channel that moves a scene node's translation, rotation or scale, with
+    its key times and values. LINEAR and STEP keys are kept as they are; CUBICSPLINE curves
+    are sampled into linear keys at 30 per second (and at every original key).
   - meshes: every triangle primitive (also strips and fans) becomes a mesh; one with more than
     --max-vertices (65536) vertices is split into several, so 16-bit indices always suffice.
     POSITION, NORMAL, TEXCOORD_0 and COLOR_0 are read (float, or normalized integers; sparse
@@ -22,16 +25,17 @@ What it converts:
     approximated with Blinn-Phong: roughness sets the shininess and the specular strength,
     metallic tints the specular with the base colour and darkens the diffuse (unlit
     materials keep the base colour). Primitives without a material get a white one.
-  - ignored, with a warning: skins, morph targets, animations, cameras, lights, normal /
+  - ignored, with a warning: skins, morph targets (and their weight animations), cameras,
+    lights, normal /
     occlusion / emissive / metallic-roughness textures, texture coordinates other than
     TEXCOORD_0, points and lines. Images other than PNG and JPEG are dropped.
 
 glTF and the engine agree on the conventions (right-handed, +Y up, counter-clockwise front
 faces, uv (0, 0) at the top left of the image), so nothing is flipped.
 
-The format (version 2), all values big-endian, every block 16-byte aligned:
+The format (version 3), all values big-endian, every block 16-byte aligned:
   header    char magic[4] "NMDL"; u32 version, meshCount, materialCount, textureCount,
-            nodeCount; u32 0[2]                                                   (32 bytes)
+            nodeCount, animationCount, channelCount                               (32 bytes)
   materials f32 diffuse[4], specular[3], shininess; s32 texture (-1: none); u32 blend
             (0 opaque, 1 alpha test, 2 alpha blend); f32 alphaCutoff; u32 flags (1: double
             sided, 2: unlit); f32 uvTransform[4] (uv * xy + zw)                (64 bytes each)
@@ -41,6 +45,11 @@ The format (version 2), all values big-endian, every block 16-byte aligned:
   nodes     s32 parent (-1: a root; always a lower index); u32 firstMesh, meshCount;
             f32 translation[3], rotation[4] (quaternion x, y, z, w), scale[3]; u32 0[3];
             char name[32] (zero-terminated, cut to 31 bytes)                   (96 bytes each)
+  animations char name[32]; f32 duration (seconds, the last key time); u32 firstChannel,
+            channelCount; u32 0                                                (48 bytes each)
+  channels  u32 node; u8 path (0 translation, 1 rotation, 2 scale), interpolation (0 linear,
+            1 step); u16 0; u32 keyCount, offset: keyCount f32 times (seconds, ascending),
+            then keyCount values (f32 x, y, z; rotations x, y, z, w)           (16 bytes each)
   meshes    u32 material, vertexCount, indexCount, offset: vertexCount vertices
             (f32 position[3], normal[3], uv[2]; u8 rgba[4]: 36 bytes), then the u16 indices
                                                                                (16 bytes each)
@@ -57,13 +66,16 @@ import sys
 import urllib.parse
 
 MAGIC = b"NMDL"
-VERSION = 2
+VERSION = 3
 BLEND_OPAQUE, BLEND_ALPHA_TEST, BLEND_ALPHA_BLEND = 0, 1, 2
 FLAG_DOUBLE_SIDED, FLAG_UNLIT = 1, 2
 FILTER_NEAREST, FILTER_BILINEAR, FILTER_TRILINEAR = 0, 1, 2
 WRAP_REPEAT, WRAP_MIRROR, WRAP_CLAMP = 0, 1, 2
 MAX_SIZE = 4096  # Texture::kMaxSize
 NAME_SIZE = 32
+PATHS = {"translation": (0, 3), "rotation": (1, 4), "scale": (2, 3)}  # path: (code, components)
+INTERP_LINEAR, INTERP_STEP = 0, 1
+CUBIC_RATE = 30.0  # keys per second a CUBICSPLINE curve is sampled at
 
 COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 COMPONENT_TYPES = {  # componentType: struct format, size, normalization divisor (signed: negative)
@@ -545,6 +557,92 @@ def matrix_to_trs(m, what):
     return translation, q, tuple(scale)
 
 
+def hermite(v0, b0, v1, a1, dt, s):
+    """glTF cubic spline between keys: value v0 with out-tangent b0 to v1 with in-tangent a1."""
+    s2, s3 = s * s, s * s * s
+    h00, h10, h01, h11 = 2 * s3 - 3 * s2 + 1, s3 - 2 * s2 + s, -2 * s3 + 3 * s2, s3 - s2
+    return tuple(h00 * v0[k] + h10 * dt * b0[k] + h01 * v1[k] + h11 * dt * a1[k] for k in range(len(v0)))
+
+
+def normalized4(q):
+    length = math.sqrt(sum(x * x for x in q))
+    return tuple(x / length for x in q) if length > 1e-20 else (0.0, 0.0, 0.0, 1.0)
+
+
+def convert_animations(gltf, node_map, scale):
+    """Returns (animations, channels): (name, duration, first channel, channel count) and
+    (node, path code, interpolation, times, values) tuples."""
+    animations, channels = [], []
+    for ai, a in enumerate(gltf.array("animations")):
+        what = f"animation {ai}" + (f" ({a['name']})" if "name" in a else "")
+        samplers = a.get("samplers", [])
+        first, duration = len(channels), 0.0
+        for ci, ch in enumerate(a.get("channels", [])):
+            cwhat = f"{what} channel {ci}"
+            target = ch.get("target", {})
+            path, node = target.get("path"), target.get("node")
+            if path == "weights":
+                warn(f"{what}: morph target weights are ignored")
+                continue
+            if path not in PATHS:
+                warn(f"{cwhat}: path {path!r} is not supported, skipped")
+                continue
+            if node not in node_map:
+                warn(f"{cwhat}: its node is not in the scene, skipped")
+                continue
+            sampler_index = ch.get("sampler")
+            if not isinstance(sampler_index, int) or not 0 <= sampler_index < len(samplers):
+                fail(f"{cwhat}: sampler {sampler_index} does not exist")
+            sampler = samplers[sampler_index]
+            code, comps = PATHS[path]
+            times = [float(t) for (t, *_) in gltf.accessor(sampler.get("input"), f"{cwhat} times")]
+            values = [tuple(float(x) for x in v) for v in gltf.accessor(sampler.get("output"), f"{cwhat} values")]
+            if not times:
+                warn(f"{cwhat}: no keys, skipped")
+                continue
+            if any(times[i + 1] < times[i] for i in range(len(times) - 1)) or times[0] < 0.0:
+                fail(f"{cwhat}: key times must be ascending and not negative")
+            if values and len(values[0]) != comps:
+                fail(f"{cwhat}: {path} values need {comps} components")
+            mode = sampler.get("interpolation", "LINEAR")
+            if mode == "CUBICSPLINE":
+                if len(values) != 3 * len(times):
+                    fail(f"{cwhat}: a cubic spline needs 3 values per key")
+                tangents_in, keys, tangents_out = values[0::3], values[1::3], values[2::3]
+                new_times, new_values = [], []
+                for k in range(len(times) - 1):
+                    t0, t1 = times[k], times[k + 1]
+                    steps = max(1, math.ceil((t1 - t0) * CUBIC_RATE))
+                    for j in range(steps):
+                        f = j / steps
+                        new_times.append(t0 + f * (t1 - t0))
+                        new_values.append(hermite(keys[k], tangents_out[k], keys[k + 1], tangents_in[k + 1],
+                                                  t1 - t0, f))
+                new_times.append(times[-1])
+                new_values.append(keys[-1])
+                times, values, interp = new_times, new_values, INTERP_LINEAR
+            elif mode in ("LINEAR", "STEP"):
+                if len(values) != len(times):
+                    fail(f"{cwhat}: {len(values)} values for {len(times)} keys")
+                interp = INTERP_STEP if mode == "STEP" else INTERP_LINEAR
+            else:
+                fail(f"{cwhat}: interpolation {mode} is not supported")
+            index, is_root = node_map[node]
+            if code == 1:
+                values = [normalized4(q) for q in values]
+            elif is_root and scale != 1.0:
+                # As for the node's own transform: the model's scale goes onto its roots.
+                values = [tuple(x * scale for x in v) for v in values]
+            channels.append((index, code, interp, times, values))
+            duration = max(duration, times[-1])
+        if len(channels) > first:
+            name = a.get("name", f"animation{ai}")
+            animations.append((name, duration, first, len(channels) - first))
+        else:
+            warn(f"{what}: nothing it moves is converted, left out")
+    return animations, channels
+
+
 def build(args):
     gltf = Gltf(args.input)
     conv = Converter(gltf, args.max_vertices)
@@ -552,7 +650,7 @@ def build(args):
     if not gltf.array("scenes"):
         fail(f"{args.input}: no scene")
     scene = gltf.item("scenes", gltf.json.get("scene", 0))
-    for key in ("animations", "skins", "cameras"):
+    for key in ("skins", "cameras"):
         if gltf.array(key):
             warn(f"{key} are ignored")
     if "KHR_lights_punctual" in gltf.json.get("extensions", {}):
@@ -560,6 +658,7 @@ def build(args):
 
     # Depth first, so a parent always comes before its children.
     nodes = []  # packed records
+    node_map = {}  # glTF node -> (index in nodes, is a root)
     seen = set()
     mirrored = False
 
@@ -585,6 +684,7 @@ def build(args):
         first, count = conv.mesh(n["mesh"]) if "mesh" in n else (0, 0)
         name = n.get("name", "").encode("utf-8")[:NAME_SIZE - 1]
         mine = len(nodes)
+        node_map[index] = (mine, parent < 0)
         nodes.append(struct.pack(">iII3f4f3f3I32s", parent, first, count, *translation, *rotation, *scale,
                                  0, 0, 0, name))
         for child in n.get("children", []):
@@ -596,12 +696,14 @@ def build(args):
         warn("mirrored nodes (negative scale) are drawn inside out unless their material is double-sided")
     if not conv.meshes:
         fail(f"{args.input}: the scene has no triangles")
+    animations, channels = convert_animations(gltf, node_map, args.scale)
 
     def align(n):
         return (n + 15) & ~15
 
     offset = align(32) + align(64 * len(conv.materials)) + align(16 * len(conv.textures)) + \
-        align(96 * len(nodes)) + align(16 * len(conv.meshes))
+        align(96 * len(nodes)) + align(48 * len(animations)) + align(16 * len(channels)) + \
+        align(16 * len(conv.meshes))
     image_offsets, blobs = [], []
     for data in conv.images:
         image_offsets.append(offset)
@@ -615,14 +717,23 @@ def build(args):
         mesh_records.append(struct.pack(">IIII", material, count, len(indices), offset))
         blobs.append(blob)
         offset = align(offset + len(blob))
+    channel_records = []
+    for node, code, interp, times, values in channels:
+        blob = struct.pack(f">{len(times)}f", *times) + b"".join(struct.pack(f">{len(v)}f", *v) for v in values)
+        channel_records.append(struct.pack(">IBBHII", node, code, interp, 0, len(times), offset))
+        blobs.append(blob)
+        offset = align(offset + len(blob))
+    animation_records = [struct.pack(">32sfIII", name.encode("utf-8")[:NAME_SIZE - 1], duration, first, count, 0)
+                         for name, duration, first, count in animations]
 
     def padded(chunks):
         data = b"".join(chunks)
         return data + b"\0" * (align(len(data)) - len(data))
 
     out = padded([struct.pack(">4sIIIIIII", MAGIC, VERSION, len(conv.meshes), len(conv.materials),
-                              len(conv.textures), len(nodes), 0, 0)])
-    out += padded(conv.materials) + padded(texture_records) + padded(nodes) + padded(mesh_records)
+                              len(conv.textures), len(nodes), len(animations), len(channels))])
+    out += padded(conv.materials) + padded(texture_records) + padded(nodes) + padded(animation_records) + \
+        padded(channel_records) + padded(mesh_records)
     for blob in blobs:
         out += padded([blob])
     with open(args.output, "wb") as f:
@@ -632,7 +743,7 @@ def build(args):
     triangles = sum(len(m[2]) for m in conv.meshes) // 3
     print(f"nmdlconv: {os.path.basename(args.output)}: {len(nodes)} nodes, {len(conv.meshes)} meshes, "
           f"{vertices} vertices, {triangles} triangles, {len(conv.materials)} materials, "
-          f"{len(conv.textures)} textures, {len(out)} bytes")
+          f"{len(conv.textures)} textures, {len(animations)} animations, {len(out)} bytes")
 
 
 def main():

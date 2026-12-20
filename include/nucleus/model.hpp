@@ -27,10 +27,11 @@ struct ModelOptions {
 	TextureOptions textureOptions;
 };
 
-// A static model from a .nmdl file (made by tools/nmdlconv.py from a glTF 2.0 model): the node
+// A model from a .nmdl file (made by tools/nmdlconv.py from a glTF 2.0 model): the node
 // hierarchy of the glTF scene, meshes in RSX memory, each drawn with one of the model's
-// materials, and the materials' textures. The model owns all of them; instantiate() adds it to
-// a scene, as often as needed (the instances share the meshes, materials and textures).
+// materials, the materials' textures, and the scene's node animations. The model owns all of
+// them; instantiate() adds it to a scene, as often as needed (the instances share the meshes,
+// materials and textures; AnimationPlayer animates one instance).
 // Release the model only after the nodes that draw it are gone and the GPU is done with it
 // (onShutdown, or after Renderer::finish).
 class Model {
@@ -38,6 +39,8 @@ public:
 	static constexpr u32 kMaxMeshes = 4096;
 	static constexpr u32 kMaxMaterials = 1024;
 	static constexpr u32 kMaxNodes = 4096;
+	static constexpr u32 kMaxAnimations = 1024;
+	static constexpr u32 kMaxChannels = 16384;
 	static constexpr u32 kMaxNameLength = 31;
 
 	Model() = default;
@@ -81,6 +84,19 @@ public:
 	// made so far are destroyed again). Scene::destroyNode(root) removes the instance.
 	SceneNode *instantiate(Scene &scene, SceneNode *parent = nullptr, SceneNode **nodes = nullptr) const;
 
+	// Animations: each moves some of the model's nodes (translation, rotation, scale) over
+	// time; nodes it does not move keep their transforms.
+	u32 animationCount() const { return animationCount_; }
+	const char *animationName(u32 i) const { return animations_[i].name; }
+	// Seconds, the time of its last key.
+	f32 animationDuration(u32 i) const { return animations_[i].duration; }
+	// The first animation with this name, -1 when there is none.
+	s32 findAnimation(const char *name) const;
+	// Sets the transforms animation moves to their values at time (seconds, clamped to
+	// 0..duration) on the instance whose scene nodes are nodes (nodeCount() entries, as
+	// instantiate() fills them). AnimationPlayer does this every frame.
+	void applyAnimation(u32 animation, f32 time, SceneNode *const *nodes) const;
+
 private:
 	struct Node {
 		s32 parent;
@@ -90,6 +106,20 @@ private:
 		f32 rotation[4];	// x, y, z, w
 		f32 scale[3];
 		char name[kMaxNameLength + 1];
+	};
+	struct Animation {
+		char name[kMaxNameLength + 1];
+		f32 duration;
+		u32 firstChannel;
+		u32 channelCount;
+	};
+	struct Channel {
+		u32 node;
+		u8 path;			// 0 translation, 1 rotation, 2 scale
+		u8 interpolation;	// 0 linear, 1 step
+		u32 keyCount;
+		const f32 *times;	// keyCount ascending times, then the values, in keys_
+		const f32 *values;	// keyCount x 3 (rotations: x 4)
 	};
 
 	Mesh *meshes_ = nullptr;
@@ -101,6 +131,11 @@ private:
 	u32 textureCount_ = 0;
 	Node *nodes_ = nullptr;
 	u32 nodeCount_ = 0;
+	Animation *animations_ = nullptr;
+	u32 animationCount_ = 0;
+	Channel *channels_ = nullptr;
+	u32 channelCount_ = 0;
+	f32 *keys_ = nullptr;
 };
 
 } // namespace nucleus

@@ -6,12 +6,14 @@
 //             double-sided leaf quads with a clamping sampler; seven instances of one model
 //   knot:     knot.gltf with its buffer as a data URI: a metallic gold torus knot, split into
 //             3 meshes by a low --max-vertices, turning on a pedestal
-//   windmill: windmill.glb: a node hierarchy; the sails turn by rotating the "Rotor" node, its
-//             four blades share one mesh; an unlit lamp (KHR_materials_unlit) on top
+//   windmill: windmill.glb: a node hierarchy with two glTF animations, played by two
+//             AnimationPlayers: "Spin" turns the "Rotor" node (rotation keys, linear), whose four
+//             blades share one mesh; "Lamp" bobs the unlit lamp on top (a cubic spline) and
+//             makes it blink (scale, step keys)
 //   All lit by a directional light and three point lights circling the scene.
 //
 //   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
-//   R3: reset camera   Cross: point lights   Square: pause   Start: quit
+//   R3: reset camera   Cross: point lights   Triangle: sail speed   Square: pause   Start: quit
 
 #include <math.h>
 #include <stdio.h>
@@ -116,8 +118,13 @@ protected:
 		Input &in = input();
 		if (in.pressed(BtnStart))
 			quit();
-		if (in.pressed(BtnSquare))
+		if (in.pressed(BtnSquare)) {
 			paused_ = !paused_;
+			spin_.setPaused(paused_);
+			lamp_.setPaused(paused_);
+		}
+		if (in.pressed(BtnTriangle))
+			spin_.setSpeed(spin_.speed() >= 2.0f ? 0.5f : spin_.speed() * 2.0f);
 		if (in.pressed(BtnCross)) {
 			lightsOn_ = !lightsOn_;
 			for (u32 i = 0; i < kLights; ++i) {
@@ -129,10 +136,10 @@ protected:
 		if (!paused_) {
 			time_ += dt;
 			knotNode_->setRotation(Quat::rotationY(time_ * 0.6f) * Quat::rotationX(0.35f));
-			if (rotor_)
-				rotor_->setRotation(Quat::rotationZ(time_ * 0.8f));
 			placeLights();
 		}
+		spin_.update(dt);
+		lamp_.update(dt);
 	}
 
 	void onRender(f32) override
@@ -151,8 +158,10 @@ protected:
 		y = modelLine(t, y, "tree x7", tree_);
 		y = modelLine(t, y, "knot", knot_);
 		y = modelLine(t, y, "windmill", windmill_);
+		y = animationLine(t, y, spin_);
+		y = animationLine(t, y, lamp_);
 		t.setColor(0.7f, 0.7f, 0.7f);
-		t.print(0, y, "X: point lights  SQ: pause  START: quit");
+		t.print(0, y, "X: point lights  TRI: sail speed  SQ: pause  START: quit");
 	}
 
 private:
@@ -162,6 +171,17 @@ private:
 			   m.nodeCount(), m.meshCount(), m.materialCount(), m.textureCount(), m.vertexCount(), m.triangleCount());
 		for (u32 i = 0; i < m.nodeCount(); ++i)
 			printf("  node %u '%s' parent %d\n", i, m.nodeName(i), m.nodeParent(i));
+		for (u32 i = 0; i < m.animationCount(); ++i)
+			printf("  animation %u '%s' %.2f s\n", i, m.animationName(i), m.animationDuration(i));
+	}
+
+	s32 animationLine(DebugText &t, s32 y, const AnimationPlayer &p) const
+	{
+		if (p.animation() < 0)
+			return t.print(0, y, "animation missing");
+		const u32 a = static_cast<u32>(p.animation());
+		return t.printf(0, y, "animation %-6s %4.2f / %4.2f s  speed %3.1f  %s", windmill_.animationName(a), p.time(),
+						windmill_.animationDuration(a), p.speed(), p.paused() ? "paused" : "playing");
 	}
 
 	static s32 modelLine(DebugText &t, s32 y, const char *name, const Model &m)
@@ -204,18 +224,23 @@ private:
 		knotNode_->setPosition(Vector3(3.5f, 2.0f, 0.5f));
 		knotNode_->setScale(1.2f);
 
-		// The scene node of every model node, to find the rotor.
-		SceneNode *windmillNodes[kMaxWindmillNodes];
+		// The scene node of every model node, for the animation players (they keep the array).
 		if (windmill_.nodeCount() > kMaxWindmillNodes)
 			return Result::ErrInvalidData;
-		SceneNode *windmill = windmill_.instantiate(scene_, nullptr, windmillNodes);
+		SceneNode *windmill = windmill_.instantiate(scene_, nullptr, windmillNodes_);
 		if (!windmill)
 			return Result::ErrOutOfMemory;
 		windmill->setPosition(Vector3(2.5f, 0.0f, -9.0f));
-		const s32 rotor = windmill_.findNode("Rotor");
-		rotor_ = rotor >= 0 ? windmillNodes[rotor] : nullptr;
-		if (!rotor_)
-			printf("windmill: no Rotor node\n");
+		spin_.bind(&windmill_, windmillNodes_);
+		lamp_.bind(&windmill_, windmillNodes_);
+		const s32 spin = windmill_.findAnimation("Spin");
+		const s32 lamp = windmill_.findAnimation("Lamp");
+		if (spin >= 0)
+			spin_.play(static_cast<u32>(spin));
+		if (lamp >= 0)
+			lamp_.play(static_cast<u32>(lamp));
+		if (spin < 0 || lamp < 0)
+			printf("windmill: animation Spin or Lamp missing\n");
 
 		Lighting &lighting = scene_.lighting();
 		lighting.ambient = Color(0.12f, 0.13f, 0.16f);
@@ -265,7 +290,9 @@ private:
 
 	Scene scene_;
 	SceneNode *knotNode_ = nullptr;
-	SceneNode *rotor_ = nullptr;
+	SceneNode *windmillNodes_[kMaxWindmillNodes] = {};
+	AnimationPlayer spin_;
+	AnimationPlayer lamp_;
 	SceneNode *markers_[kLights] = {};
 	Camera camera_;
 	FlyCameraController fly_;
