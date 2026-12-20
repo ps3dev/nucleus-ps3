@@ -10,6 +10,9 @@
 //             AnimationPlayers: "Spin" turns the "Rotor" node (rotation keys, linear), whose four
 //             blades share one mesh; "Lamp" bobs the unlit lamp on top (a cubic spline) and
 //             makes it blink (scale, step keys)
+//   tentacle: tentacle.glb: a skinned mesh (a tapering tube on a chain of 6 joints) drawn with
+//             the skinned shaders; "Sway" rotates the joints and the tube bends with them; two
+//             instances, each with its own AnimationPlayer
 //   All lit by a directional light and three point lights circling the scene.
 //
 //   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
@@ -24,6 +27,7 @@
 
 #include "house_nmdl.h"
 #include "knot_nmdl.h"
+#include "tentacle_nmdl.h"
 #include "tree_nmdl.h"
 #include "windmill_nmdl.h"
 
@@ -38,6 +42,12 @@ const Color kLightColors[kLights] = {
 	Color(1.0f, 0.45f, 0.25f), Color(0.3f, 1.0f, 0.5f), Color(0.4f, 0.55f, 1.0f),
 };
 constexpr u32 kMaxWindmillNodes = 16;
+constexpr u32 kMaxTentacleNodes = 16;
+constexpr u32 kTentacles = 2;
+const f32 kTentaclePlaces[kTentacles][5] = {	// x, z, scale, start time, speed
+	{-0.8f, 4.0f, 1.0f, 0.0f, 1.0f},
+	{1.0f, 5.2f, 0.7f, 1.2f, 1.4f},
+};
 constexpr u32 kTrees = 7;
 const f32 kTreePlaces[kTrees][3] = {	// x, z, scale
 	{-8.0f, -5.0f, 1.2f}, {-1.5f, -6.5f, 1.0f}, {7.5f, -4.5f, 1.3f}, {9.0f, 2.5f, 0.9f},
@@ -53,6 +63,9 @@ protected:
 		Result r = BuiltinShaders::load(lit_, BuiltinShaders::Id::Lit);
 		if (ok(r)) r = BuiltinShaders::load(litPoint_, BuiltinShaders::Id::LitPoint);
 		if (ok(r)) r = BuiltinShaders::load(unlit_, BuiltinShaders::Id::Unlit);
+		if (ok(r)) r = BuiltinShaders::load(litSkinned_, BuiltinShaders::Id::LitSkinned);
+		if (ok(r)) r = BuiltinShaders::load(litPointSkinned_, BuiltinShaders::Id::LitPointSkinned);
+		if (ok(r)) r = BuiltinShaders::load(unlitSkinned_, BuiltinShaders::Id::UnlitSkinned);
 		if (!ok(r))
 			return r;
 
@@ -60,10 +73,14 @@ protected:
 		options.shader = &lit_;
 		options.lightShader = &litPoint_;
 		options.unlitShader = &unlit_;
+		options.skinnedShader = &litSkinned_;
+		options.skinnedLightShader = &litPointSkinned_;
+		options.skinnedUnlitShader = &unlitSkinned_;
 		r = house_.load(house_nmdl, house_nmdl_size, options);
 		if (ok(r)) r = tree_.load(tree_nmdl, tree_nmdl_size, options);
 		if (ok(r)) r = knot_.load(knot_nmdl, knot_nmdl_size, options);
 		if (ok(r)) r = windmill_.load(windmill_nmdl, windmill_nmdl_size, options);
+		if (ok(r)) r = tentacle_.load(tentacle_nmdl, tentacle_nmdl_size, options);
 		if (ok(r)) r = Primitives::createPlane(floorMesh_, 60.0f, 60.0f);
 		if (ok(r)) r = Primitives::createCylinder(pedestalMesh_, 0.6f, 1.0f, 32);
 		if (ok(r)) r = Primitives::createSphere(markerMesh_, 0.12f, 12, 8);
@@ -77,6 +94,7 @@ protected:
 		printModel("tree", tree_);
 		printModel("knot", knot_);
 		printModel("windmill", windmill_);
+		printModel("tentacle", tentacle_);
 
 		floorMat_.shader = &lit_;
 		floorMat_.lightShader = &litPoint_;
@@ -100,6 +118,7 @@ protected:
 	void onShutdown() override
 	{
 		scene_.release();
+		tentacle_.release();
 		windmill_.release();
 		knot_.release();
 		tree_.release();
@@ -122,6 +141,8 @@ protected:
 			paused_ = !paused_;
 			spin_.setPaused(paused_);
 			lamp_.setPaused(paused_);
+			for (AnimationPlayer &p : sway_)
+				p.setPaused(paused_);
 		}
 		if (in.pressed(BtnTriangle))
 			spin_.setSpeed(spin_.speed() >= 2.0f ? 0.5f : spin_.speed() * 2.0f);
@@ -140,6 +161,8 @@ protected:
 		}
 		spin_.update(dt);
 		lamp_.update(dt);
+		for (AnimationPlayer &p : sway_)
+			p.update(dt);
 	}
 
 	void onRender(f32) override
@@ -152,14 +175,16 @@ protected:
 		y = t.print(0, y, "nucleus model_demo - glTF 2.0 models");
 		t.setColor(1.0f, 1.0f, 1.0f);
 		const SceneStats &st = scene_.stats();
-		y = t.printf(0, y, "nodes %u  drawn %u  culled %u  light passes %u  light draws %u", st.nodes, st.drawn,
-					 st.culled, st.lightPasses, st.lightDraws);
+		y = t.printf(0, y, "nodes %u  drawn %u  culled %u  light passes %u  light draws %u  skinned %u (%u joints)",
+					 st.nodes, st.drawn, st.culled, st.lightPasses, st.lightDraws, st.skinned, st.joints);
 		y = modelLine(t, y, "house", house_);
 		y = modelLine(t, y, "tree x7", tree_);
 		y = modelLine(t, y, "knot", knot_);
 		y = modelLine(t, y, "windmill", windmill_);
-		y = animationLine(t, y, spin_);
-		y = animationLine(t, y, lamp_);
+		y = modelLine(t, y, "tentacle", tentacle_);
+		y = animationLine(t, y, windmill_, spin_);
+		y = animationLine(t, y, windmill_, lamp_);
+		y = animationLine(t, y, tentacle_, sway_[0]);
 		t.setColor(0.7f, 0.7f, 0.7f);
 		t.print(0, y, "X: point lights  TRI: sail speed  SQ: pause  START: quit");
 	}
@@ -175,13 +200,13 @@ private:
 			printf("  animation %u '%s' %.2f s\n", i, m.animationName(i), m.animationDuration(i));
 	}
 
-	s32 animationLine(DebugText &t, s32 y, const AnimationPlayer &p) const
+	static s32 animationLine(DebugText &t, s32 y, const Model &m, const AnimationPlayer &p)
 	{
 		if (p.animation() < 0)
 			return t.print(0, y, "animation missing");
 		const u32 a = static_cast<u32>(p.animation());
-		return t.printf(0, y, "animation %-6s %4.2f / %4.2f s  speed %3.1f  %s", windmill_.animationName(a), p.time(),
-						windmill_.animationDuration(a), p.speed(), p.paused() ? "paused" : "playing");
+		return t.printf(0, y, "animation %-6s %4.2f / %4.2f s  speed %3.1f  %s", m.animationName(a), p.time(),
+						m.animationDuration(a), p.speed(), p.paused() ? "paused" : "playing");
 	}
 
 	static s32 modelLine(DebugText &t, s32 y, const char *name, const Model &m)
@@ -242,6 +267,26 @@ private:
 		if (spin < 0 || lamp < 0)
 			printf("windmill: animation Spin or Lamp missing\n");
 
+		// Skinned: each instance's nodes array is also what its mesh's joints follow.
+		if (tentacle_.nodeCount() > kMaxTentacleNodes)
+			return Result::ErrInvalidData;
+		const s32 sway = tentacle_.findAnimation("Sway");
+		for (u32 i = 0; i < kTentacles; ++i) {
+			SceneNode *tentacle = tentacle_.instantiate(scene_, nullptr, tentacleNodes_[i]);
+			if (!tentacle)
+				return Result::ErrOutOfMemory;
+			tentacle->setPosition(Vector3(kTentaclePlaces[i][0], 0.0f, kTentaclePlaces[i][1]));
+			tentacle->setScale(kTentaclePlaces[i][2]);
+			sway_[i].bind(&tentacle_, tentacleNodes_[i]);
+			if (sway >= 0) {
+				sway_[i].play(static_cast<u32>(sway));
+				sway_[i].setTime(kTentaclePlaces[i][3]);
+				sway_[i].setSpeed(kTentaclePlaces[i][4]);
+			}
+		}
+		if (sway < 0)
+			printf("tentacle: animation Sway missing\n");
+
 		Lighting &lighting = scene_.lighting();
 		lighting.ambient = Color(0.12f, 0.13f, 0.16f);
 		lighting.directional.direction = Vector3(0.4f, -1.0f, -0.5f);
@@ -276,10 +321,14 @@ private:
 	ShaderProgram lit_;
 	ShaderProgram litPoint_;
 	ShaderProgram unlit_;
+	ShaderProgram litSkinned_;
+	ShaderProgram litPointSkinned_;
+	ShaderProgram unlitSkinned_;
 	Model house_;
 	Model tree_;
 	Model knot_;
 	Model windmill_;
+	Model tentacle_;
 	Mesh floorMesh_;
 	Mesh pedestalMesh_;
 	Mesh markerMesh_;
@@ -293,6 +342,8 @@ private:
 	SceneNode *windmillNodes_[kMaxWindmillNodes] = {};
 	AnimationPlayer spin_;
 	AnimationPlayer lamp_;
+	SceneNode *tentacleNodes_[kTentacles][kMaxTentacleNodes] = {};
+	AnimationPlayer sway_[kTentacles];
 	SceneNode *markers_[kLights] = {};
 	Camera camera_;
 	FlyCameraController fly_;

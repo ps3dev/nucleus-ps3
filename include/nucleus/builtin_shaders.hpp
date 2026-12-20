@@ -32,6 +32,13 @@ enum class Id {
 	//   uses modelViewProj, modelView, normalMatrix, materialDiffuse, materialSpecular,
 	//   uvTransform, diffuseMap, lightPosition, lightColor
 	LitPoint,
+	// Skinned variants for meshes whose vertices follow joints (Mesh::skinned): the same
+	// colour, but each vertex first blends up to four joint matrices (the joints constant,
+	// filled by the scene renderer; up to ShaderProgram::kMaxJoints per mesh). LitPointSkinned
+	// is the point light pass for LitSkinned.
+	LitSkinned,
+	LitPointSkinned,
+	UnlitSkinned,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

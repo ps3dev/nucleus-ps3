@@ -22,6 +22,8 @@ namespace nucleus {
 class ShaderProgram {
 public:
 	static constexpr u32 kFragmentCopies = 2;	// frames in flight (Renderer::kFramesInFlight)
+	// Joints a skinned shader takes per draw (its joints array: 3 rows per joint).
+	static constexpr u32 kMaxJoints = 128;
 
 	// Constants the scene renderer fills when a program declares them (matched by name;
 	// nullptr when absent). Write shaders against these names.
@@ -34,6 +36,10 @@ public:
 		rsxProgramConst *materialDiffuse = nullptr;	// float4
 		rsxProgramConst *materialSpecular = nullptr;	// float4: rgb, shininess in w
 		rsxProgramConst *uvTransform = nullptr;		// float4: uv * xy + zw (Material::uvTransform)
+		// float4 joints[kMaxJoints * 3]: per joint of a skinned mesh, the 3 rows of its 3x4
+		// matrix (joint pose relative to the mesh's node). The first element; nullptr: the
+		// program doesn't skin.
+		rsxProgramConst *joints = nullptr;
 		// Fragment texture unit of sampler2D diffuseMap (Material::diffuseMap); -1 when absent.
 		s32 diffuseMap = -1;
 		// Vertex program, per point light pass (see Material::lightShader), view space.
@@ -50,6 +56,8 @@ public:
 		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor; }
 		// Can draw a point light pass: takes lightPosition and lightColor.
 		bool usesPointLight() const { return lightPosition && lightColor; }
+		// Skins: takes joints (and reads BLENDWEIGHT / BLENDINDICES).
+		bool skins() const { return joints != nullptr; }
 	};
 
 	ShaderProgram() = default;
@@ -94,6 +102,10 @@ public:
 	// place that converts vectormath (column-major) to the row-by-row constant layout.
 	void setVertexConst(gcmContextData *context, const rsxProgramConst *param, const Matrix4 &m) const;
 	void setVertexConst(gcmContextData *context, const rsxProgramConst *param, const Vector4 &v) const;
+	// Sets count elements of a float4 array, in one block from its first element (param, e.g.
+	// vertexConst("joints[0]")): the compiler keeps an indexed array in consecutive registers.
+	void setVertexConstArray(gcmContextData *context, const rsxProgramConst *param, const Vector4 *values,
+							 u32 count) const;
 	// Patches a fragment program constant into the current frame's ucode copy, in command order.
 	// Only that copy changes: set the value every frame, before bind(). Ignored when param is nullptr.
 	void setFragmentConst(gcmContextData *context, const rsxProgramConst *param, const f32 *value) const;

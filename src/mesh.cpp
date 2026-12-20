@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <new>
+
 #include <rsx/rsx.h>
 
 #include <nucleus/renderer.hpp>
@@ -13,6 +15,9 @@ namespace nucleus {
 namespace {
 
 constexpr u32 kBufferAlignment = 128;
+// Cg BLENDWEIGHT and BLENDINDICES.
+constexpr u8 kAttribWeights = GCM_VERTEX_ATTRIB_WEIGHT;
+constexpr u8 kAttribJoints = 7;
 
 } // namespace
 
@@ -68,6 +73,35 @@ Result Mesh::create(const Vertex *vertices, u32 vertexCount, const u16 *indices,
 	return Result::Ok;
 }
 
+Result Mesh::create(const Vertex *vertices, const SkinVertex *skin, u32 vertexCount, const u16 *indices,
+					u32 indexCount, const MeshJoint *joints, u32 jointCount)
+{
+	if (!skin || !joints || jointCount == 0 || jointCount > kMaxJoints)
+		return Result::ErrInvalidArgument;
+	for (u32 i = 0; i < vertexCount; ++i) {
+		for (u32 k = 0; k < 4; ++k) {
+			if (skin[i].joints[k] >= jointCount)
+				return Result::ErrInvalidArgument;
+		}
+	}
+	Result r = create(vertices, vertexCount, indices, indexCount);
+	if (!ok(r))
+		return r;
+
+	skin_ = static_cast<SkinVertex *>(rsxMemalign(kBufferAlignment, vertexCount * sizeof(SkinVertex)));
+	joints_ = new (std::nothrow) MeshJoint[jointCount];
+	if (!skin_ || !joints_) {
+		release();
+		return Result::ErrRsxAlloc;
+	}
+	memcpy(skin_, skin, vertexCount * sizeof(SkinVertex));
+	rsxAddressToOffset(skin_, &skinOffset_);
+	for (u32 i = 0; i < jointCount; ++i)
+		joints_[i] = joints[i];
+	jointCount_ = jointCount;
+	return Result::Ok;
+}
+
 void Mesh::release()
 {
 	if (vertices_) {
@@ -78,6 +112,13 @@ void Mesh::release()
 		rsxFree(indices_);
 		indices_ = nullptr;
 	}
+	if (skin_) {
+		rsxFree(skin_);
+		skin_ = nullptr;
+	}
+	delete[] joints_;
+	joints_ = nullptr;
+	jointCount_ = 0;
 	vertexCount_ = 0;
 	indexCount_ = 0;
 	boundsRadius_ = 0.0f;
@@ -100,6 +141,18 @@ void Mesh::draw(Renderer &renderer) const
 								 stride, 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
 		rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, vertexOffset_ + offsetof(Vertex, uv),
 								 stride, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+		// The skin stream; without one, the slots are switched off (size 0), so no array of an
+		// earlier skinned mesh is fetched past its end.
+		if (skin_) {
+			const u8 skinStride = sizeof(SkinVertex);
+			rsxBindVertexArrayAttrib(ctx, kAttribWeights, 0, skinOffset_ + offsetof(SkinVertex, weights), skinStride,
+									 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
+			rsxBindVertexArrayAttrib(ctx, kAttribJoints, 0, skinOffset_ + offsetof(SkinVertex, joints), skinStride,
+									 4, GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_RSX);
+		} else {
+			rsxBindVertexArrayAttrib(ctx, kAttribWeights, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+			rsxBindVertexArrayAttrib(ctx, kAttribJoints, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+		}
 		renderer.setVertexBindings(vertexOffset_);
 	}
 

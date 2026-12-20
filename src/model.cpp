@@ -17,14 +17,15 @@ namespace {
 // tools/nmdlconv.py writes the format; it documents the layout. The PS3 is big-endian, like
 // the file, so fields are read as they are.
 constexpr char kMagic[4] = {'N', 'M', 'D', 'L'};
-constexpr u32 kVersion = 3;
+constexpr u32 kVersion = 4;
 constexpr u32 kHeaderSize = 32;
 constexpr u32 kMaterialSize = 64;
 constexpr u32 kTextureSize = 16;
 constexpr u32 kNodeSize = 96;
 constexpr u32 kAnimationSize = 48;
 constexpr u32 kChannelSize = 16;
-constexpr u32 kMeshSize = 16;
+constexpr u32 kMeshSize = 32;
+constexpr u32 kJointSize = 64;
 constexpr u32 kMaxFileSize = 256u << 20;
 
 struct FileHeader {
@@ -105,13 +106,28 @@ struct FileMesh {
 	u32 vertexCount;
 	u32 indexCount;
 	u32 offset;
+	u32 jointCount;		// 0: not skinned
+	u32 jointsOffset;	// FileJoint[jointCount]
+	u32 skinOffset;		// SkinVertex[vertexCount]
+	u32 reserved;
 };
+static_assert(sizeof(FileMesh) == kMeshSize, "nmdl mesh");
+
+struct FileJoint {
+	u32 node;
+	f32 radius;
+	u32 reserved[2];
+	f32 inverseBind[12];	// rows 0-2 of the matrix
+};
+static_assert(sizeof(FileJoint) == kJointSize, "nmdl joint");
+static_assert(sizeof(SkinVertex) == 8, "nmdl skin vertex");
 
 constexpr u32 kFileBlendOpaque = 0;
 constexpr u32 kFileBlendAlphaTest = 1;
 constexpr u32 kFileBlendAlphaBlend = 2;
 constexpr u32 kFlagDoubleSided = 1;
 constexpr u32 kFlagUnlit = 2;
+constexpr u32 kFlagSkinned = 4;
 constexpr u8 kFileFilterTrilinear = 2;
 constexpr u8 kFileWrapClamp = 2;
 
@@ -255,6 +271,24 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 			m.indexCount == 0 || m.indexCount % 3 != 0 || (m.offset & 3) != 0 ||
 			!inside(m.offset, u64(m.vertexCount) * sizeof(Vertex) + u64(m.indexCount) * sizeof(u16), size))
 			return bad("bad mesh");
+		if (m.jointCount == 0)
+			continue;
+		if (m.jointCount > Mesh::kMaxJoints || (m.jointsOffset & 3) != 0 || (m.skinOffset & 3) != 0 ||
+			!inside(m.jointsOffset, u64(m.jointCount) * kJointSize, size) ||
+			!inside(m.skinOffset, u64(m.vertexCount) * sizeof(SkinVertex), size))
+			return bad("bad skinned mesh");
+		const FileJoint *joints = reinterpret_cast<const FileJoint *>(base + m.jointsOffset);
+		for (u32 k = 0; k < m.jointCount; ++k) {
+			if (joints[k].node >= header.nodeCount || !(joints[k].radius >= 0.0f && joints[k].radius < 1.0e9f))
+				return bad("bad joint");
+		}
+		const SkinVertex *skin = reinterpret_cast<const SkinVertex *>(base + m.skinOffset);
+		for (u32 v = 0; v < m.vertexCount; ++v) {
+			const SkinVertex &s = skin[v];
+			if (s.joints[0] >= m.jointCount || s.joints[1] >= m.jointCount || s.joints[2] >= m.jointCount ||
+				s.joints[3] >= m.jointCount)
+				return bad("bad skin vertex");
+		}
 	}
 
 	meshes_ = new (std::nothrow) Mesh[header.meshCount];
@@ -262,12 +296,15 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 	materials_ = new (std::nothrow) Material[header.materialCount];
 	textures_ = header.textureCount ? new (std::nothrow) Texture[header.textureCount] : nullptr;
 	nodes_ = new (std::nothrow) Node[header.nodeCount];
+	MeshJoint *joints = new (std::nothrow) MeshJoint[Mesh::kMaxJoints];	// while loading
 	animations_ = header.animationCount ? new (std::nothrow) Animation[header.animationCount] : nullptr;
 	channels_ = header.channelCount ? new (std::nothrow) Channel[header.channelCount] : nullptr;
 	keys_ = keyFloats ? new (std::nothrow) f32[keyFloats] : nullptr;
 	if (!meshes_ || !meshMaterial_ || !materials_ || (header.textureCount && !textures_) || !nodes_ ||
-		(header.animationCount && !animations_) || (header.channelCount && !channels_) || (keyFloats && !keys_)) {
+		(header.animationCount && !animations_) || (header.channelCount && !channels_) || (keyFloats && !keys_) ||
+		!joints) {
 		release();
+		delete[] joints;
 		return Result::ErrOutOfMemory;
 	}
 	meshCount_ = header.meshCount;
@@ -292,12 +329,14 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 	for (u32 i = 0; i < materialCount_; ++i) {
 		const FileMaterial &f = fileMaterials[i];
 		Material &m = materials_[i];
-		if ((f.flags & kFlagUnlit) && options.unlitShader) {
-			m.shader = options.unlitShader;
+		const bool skinned = (f.flags & kFlagSkinned) && options.skinnedShader;
+		ShaderProgram *unlit = skinned ? options.skinnedUnlitShader : options.unlitShader;
+		if ((f.flags & kFlagUnlit) && unlit) {
+			m.shader = unlit;
 			m.lightShader = nullptr;
 		} else {
-			m.shader = options.shader;
-			m.lightShader = options.lightShader;
+			m.shader = skinned ? options.skinnedShader : options.shader;
+			m.lightShader = skinned ? options.skinnedLightShader : options.lightShader;
 		}
 		m.diffuse = Color(f.diffuse[0], f.diffuse[1], f.diffuse[2], f.diffuse[3]);
 		m.specular = Color(f.specular[0], f.specular[1], f.specular[2]);
@@ -352,9 +391,23 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 		const FileMesh &f = fileMeshes[i];
 		const Vertex *vertices = reinterpret_cast<const Vertex *>(base + f.offset);
 		const u16 *indices = reinterpret_cast<const u16 *>(base + f.offset + f.vertexCount * sizeof(Vertex));
-		r = meshes_[i].create(vertices, f.vertexCount, indices, f.indexCount);
 		meshMaterial_[i] = f.material;
+		if (f.jointCount == 0) {
+			r = meshes_[i].create(vertices, f.vertexCount, indices, f.indexCount);
+			continue;
+		}
+		const FileJoint *fileJoints = reinterpret_cast<const FileJoint *>(base + f.jointsOffset);
+		for (u32 k = 0; k < f.jointCount; ++k) {
+			const f32 *m = fileJoints[k].inverseBind;
+			joints[k].inverseBind = transpose(Matrix4(Vector4(m[0], m[1], m[2], m[3]), Vector4(m[4], m[5], m[6], m[7]),
+													  Vector4(m[8], m[9], m[10], m[11]), Vector4(0.0f, 0.0f, 0.0f, 1.0f)));
+			joints[k].node = fileJoints[k].node;
+			joints[k].radius = fileJoints[k].radius;
+		}
+		const SkinVertex *skin = reinterpret_cast<const SkinVertex *>(base + f.skinOffset);
+		r = meshes_[i].create(vertices, skin, f.vertexCount, indices, f.indexCount, joints, f.jointCount);
 	}
+	delete[] joints;
 
 	if (!ok(r))
 		release();
@@ -500,6 +553,8 @@ SceneNode *Model::instantiate(Scene &scene, SceneNode *parent, SceneNode **nodes
 		s->setScale(Vector3(n.scale[0], n.scale[1], n.scale[2]));
 		if (n.meshCount == 1) {
 			s->setRenderable(&meshes_[n.firstMesh], &materials_[meshMaterial_[n.firstMesh]]);
+			if (meshes_[n.firstMesh].skinned())
+				s->setSkin(nodes);
 			continue;
 		}
 		for (u32 m = n.firstMesh; m < n.firstMesh + n.meshCount; ++m) {
@@ -509,6 +564,8 @@ SceneNode *Model::instantiate(Scene &scene, SceneNode *parent, SceneNode **nodes
 				break;
 			}
 			c->setRenderable(&meshes_[m], &materials_[meshMaterial_[m]]);
+			if (meshes_[m].skinned())
+				c->setSkin(nodes);
 		}
 	}
 	if (full && root) {

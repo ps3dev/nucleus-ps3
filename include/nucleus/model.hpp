@@ -22,6 +22,13 @@ struct ModelOptions {
 	// For materials marked unlit (glTF KHR_materials_unlit), without point lights. nullptr:
 	// they are drawn like the others.
 	ShaderProgram *unlitShader = nullptr;
+	// The same three for the materials of skinned meshes: skinning shaders (e.g. LitSkinned,
+	// LitPointSkinned, UnlitSkinned). The converter gives skinned meshes materials of their
+	// own. skinnedShader nullptr: skinned meshes use the shaders above and stay in their bind
+	// pose.
+	ShaderProgram *skinnedShader = nullptr;
+	ShaderProgram *skinnedLightShader = nullptr;
+	ShaderProgram *skinnedUnlitShader = nullptr;
 	// For the embedded textures: mipmaps, layout and maxAnisotropy. Filter and wrap modes come
 	// from the file (the glTF samplers).
 	TextureOptions textureOptions;
@@ -29,7 +36,8 @@ struct ModelOptions {
 
 // A model from a .nmdl file (made by tools/nmdlconv.py from a glTF 2.0 model): the node
 // hierarchy of the glTF scene, meshes in RSX memory, each drawn with one of the model's
-// materials, the materials' textures, and the scene's node animations. The model owns all of
+// materials, the materials' textures, and the scene's node animations. Skinned meshes follow
+// joints, which are nodes of the model: animating those nodes bends the mesh. The model owns all of
 // them; instantiate() adds it to a scene, as often as needed (the instances share the meshes,
 // materials and textures; AnimationPlayer animates one instance).
 // Release the model only after the nodes that draw it are gone and the GPU is done with it
@@ -82,6 +90,8 @@ public:
 	// given, holds nodeCount() entries and receives the scene node of every model node (e.g.
 	// nodes[findNode("Rotor")] to turn a part). nullptr when the scene's pool is full (the nodes
 	// made so far are destroyed again). Scene::destroyNode(root) removes the instance.
+	// Skinned meshes follow their joints through nodes (SceneNode::setSkin): it must stay
+	// valid while the instance is drawn. Without it they stay in their bind pose.
 	SceneNode *instantiate(Scene &scene, SceneNode *parent = nullptr, SceneNode **nodes = nullptr) const;
 
 	// Animations: each moves some of the model's nodes (translation, rotation, scale) over

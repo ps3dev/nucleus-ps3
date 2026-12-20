@@ -115,20 +115,24 @@ Scene::~Scene()
 	release();
 }
 
-Result Scene::init(u32 maxNodes, u32 maxDraws)
+Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 {
 	if (nodes_)
 		return Result::ErrAlreadyInitialized;
-	if (maxNodes == 0 || maxDraws == 0)
+	if (maxNodes == 0 || maxDraws == 0 || maxSkinJoints > (1u << 24))
 		return Result::ErrInvalidArgument;
 
 	nodes_ = static_cast<SceneNode *>(memalign(kNodeAlignment, maxNodes * sizeof(SceneNode)));
 	draws_ = static_cast<DrawItem *>(malloc(maxDraws * sizeof(DrawItem)));
-	if (!nodes_ || !draws_) {
+	palette_ = maxSkinJoints ? static_cast<Vector4 *>(memalign(kNodeAlignment, maxSkinJoints * 3 * sizeof(Vector4)))
+							 : nullptr;
+	if (!nodes_ || !draws_ || (maxSkinJoints && !palette_)) {
 		free(nodes_);
 		free(draws_);
+		free(palette_);
 		nodes_ = nullptr;
 		draws_ = nullptr;
+		palette_ = nullptr;
 		return Result::ErrOutOfMemory;
 	}
 
@@ -139,13 +143,16 @@ Result Scene::init(u32 maxNodes, u32 maxDraws)
 	if (!ok(r)) {
 		free(nodes_);
 		free(draws_);
+		free(palette_);
 		nodes_ = nullptr;
 		draws_ = nullptr;
+		palette_ = nullptr;
 		return r;
 	}
 
 	capacity_ = maxNodes;
 	maxDraws_ = maxDraws;
+	paletteRows_ = maxSkinJoints * 3;
 	freeList_ = nullptr;
 	for (u32 i = maxNodes; i-- > 0;) {
 		SceneNode *n = new (&nodes_[i]) SceneNode();
@@ -165,11 +172,14 @@ void Scene::release()
 		nodes_[i].~SceneNode();
 	free(nodes_);
 	free(draws_);
+	free(palette_);
 	white_.release();
 	nodes_ = nullptr;
 	draws_ = nullptr;
+	palette_ = nullptr;
 	capacity_ = 0;
 	maxDraws_ = 0;
+	paletteRows_ = 0;
 	freeList_ = nullptr;
 	firstRoot_ = nullptr;
 	stats_ = SceneStats();
@@ -251,12 +261,20 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 	const Material *mat = node->material_;
 	if (mesh && mesh->valid() && mat && mat->shader && mat->shader->valid()) {
 		++stats_.candidates;
-		const Matrix4 &w = node->world_;
-		const Point3 centre = Point3((w * mesh->boundsCenter()).getXYZ());
-		const f32 radius = mesh->boundsRadius() * maxScale(w);
+		const bool skinned = mesh->skinned() && mat->shader->standardParams().skins();
+		const u32 rows = skinned ? mesh->jointCount() * 3 : 0;
+		Point3 centre;
+		f32 radius;
+		if (skinned && node->skin_) {
+			skinBounds(node, *mesh, centre, radius);
+		} else {
+			const Matrix4 &w = node->world_;
+			centre = Point3((w * mesh->boundsCenter()).getXYZ());
+			radius = mesh->boundsRadius() * maxScale(w);
+		}
 		if (!frustum.intersectsSphere(centre, radius)) {
 			++stats_.culled;
-		} else if (drawCount_ >= maxDraws_) {
+		} else if (drawCount_ >= maxDraws_ || rows > paletteRows_ - paletteUsed_) {
 			++stats_.dropped;
 		} else {
 			// Camera looks down -Z: view-space depth is -z.
@@ -281,11 +299,59 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			d.centre[1] = centre.getY();
 			d.centre[2] = centre.getZ();
 			d.radius = radius;
+			d.palette = paletteUsed_;
+			d.jointCount = rows / 3;
+			if (skinned) {
+				writePalette(node, *mesh, palette_ + paletteUsed_);
+				paletteUsed_ += rows;
+				++stats_.skinned;
+				stats_.joints += d.jointCount;
+			}
 		}
 	}
 
 	for (const SceneNode *c = node->firstChild_; c; c = c->nextSibling_)
 		collect(c, frustum, view);
+}
+
+// A skinned vertex is a weighted blend of where its joints' poses put it, and joint k's pose puts it within
+// radius_k * scale of the joint's position: the sphere around those balls holds the mesh.
+void Scene::skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius)
+{
+	Vector3 lo(1e30f), hi(-1e30f);
+	for (u32 k = 0; k < mesh.jointCount(); ++k) {
+		const SceneNode *joint = node->skin_[mesh.joint(k).node];
+		const Matrix4 &w = joint ? joint->world_ : node->world_;
+		const Vector3 r(mesh.joint(k).radius * maxScale(w));
+		lo = minPerElem(lo, w.getTranslation() - r);
+		hi = maxPerElem(hi, w.getTranslation() + r);
+	}
+	const Vector3 c = (lo + hi) * 0.5f;
+	f32 extent = 0.0f;
+	for (u32 k = 0; k < mesh.jointCount(); ++k) {
+		const SceneNode *joint = node->skin_[mesh.joint(k).node];
+		const Matrix4 &w = joint ? joint->world_ : node->world_;
+		extent = std::max(extent, static_cast<f32>(length(w.getTranslation() - c)) + mesh.joint(k).radius * maxScale(w));
+	}
+	centre = Point3(c);
+	radius = extent;
+}
+
+// Joint k's matrix takes a vertex from the mesh's bind pose to where the joint's current pose
+// puts it, in the space of the mesh's node (whose transform the shader applies after it):
+// inverse(node world) * joint world * inverse bind. Three rows each, as the shader reads them.
+// Without the joint nodes: the identity, the bind pose.
+void Scene::writePalette(const SceneNode *node, const Mesh &mesh, Vector4 *rows)
+{
+	const Matrix4 toNode = node->skin_ ? affineInverse(node->world_) : Matrix4::identity();
+	for (u32 k = 0; k < mesh.jointCount(); ++k, rows += 3) {
+		const MeshJoint &j = mesh.joint(k);
+		const SceneNode *joint = node->skin_ ? node->skin_[j.node] : nullptr;
+		const Matrix4 m = transpose(joint ? toNode * joint->world_ * j.inverseBind : Matrix4::identity());
+		rows[0] = m.getCol0();
+		rows[1] = m.getCol1();
+		rows[2] = m.getCol2();
+	}
 }
 
 void Scene::render(Renderer &renderer, const Camera &camera)
@@ -304,6 +370,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	prepareLights(view);
 
 	drawCount_ = 0;
+	paletteUsed_ = 0;
 	for (const SceneNode *n = firstRoot_; n; n = n->nextSibling_)
 		collect(n, frustum, view);
 
@@ -360,6 +427,8 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 		}
 		boundMaterial = mat;
 	}
+	if (item.jointCount)
+		shader.setVertexConstArray(ctx, p.joints, palette_ + item.palette, item.jointCount * 3);
 
 	const Matrix4 &world = node->world_;
 	const Matrix4 modelView = view * world;

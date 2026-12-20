@@ -4,7 +4,7 @@ A small C++ 3D render engine library for the PlayStation 3, built on
 [PSL1GHT](https://github.com/ps3dev/PSL1GHT). It gives a game a fixed-step game loop, gamepad
 input, a scene graph with frustum culling and a sorted render queue, a quaternion camera, basic
 shapes, textures (procedural or loaded from PNG and JPEG), glTF 2.0 models with node animation
-(converted offline), Cg shaders (offline or compiled at run time) and per-pixel Blinn-Phong lighting with a
+and skinning (converted offline), Cg shaders (offline or compiled at run time) and per-pixel Blinn-Phong lighting with a
 directional light and point lights.
 
 It targets real hardware. The library is plain C++17 without exceptions or RTTI.
@@ -18,7 +18,8 @@ tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights,
                         a cut-out fence, glass panes and light halos
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
-samples/model_demo/     glTF models: a house, trees, a metallic knot and an animated windmill
+samples/model_demo/     glTF models: a house, trees, a metallic knot, an animated windmill and
+                        skinned tentacles
 ```
 
 ## Building
@@ -104,9 +105,10 @@ stores its glTF data in a different way:
 | tree | `tree.glb`, PNG inside | alpha-tested, double-sided leaves with a clamping sampler; seven instances of one model |
 | knot | `knot.gltf`, buffer as a data URI | a metallic material; split into 3 meshes by `--max-vertices 1500` |
 | windmill | `windmill.glb` | a node hierarchy with two animations: `Spin` turns the `Rotor` node (rotation keys), whose four blades share one mesh; `Lamp` bobs the unlit lamp along a cubic spline and blinks it (step keys) |
+| tentacle | `tentacle.glb` | a skinned mesh: a tapering tube on a chain of 6 joints, bent by the `Sway` animation; two instances at different sizes and speeds |
 
 The fly camera works as in camera_demo. Cross switches the point lights, Triangle cycles the
-sail speed (0.5x, 1x, 2x), Square pauses, Start quits.
+sail speed (0.5x, 1x, 2x), Square pauses (the tentacles too), Start quits.
 
 ## Writing a game
 
@@ -252,7 +254,9 @@ when the system ended it).
 ### Meshes and shapes
 
 `Mesh` is a static indexed triangle list in RSX memory, built from `Vertex` (position, normal,
-uv, RGBA colour) and 16-bit indices. It keeps a bounding sphere for culling.
+uv, RGBA colour) and 16-bit indices. It keeps a bounding sphere for culling. A skinned mesh
+(`create()` with a `SkinVertex` stream and `MeshJoint`s) also stores per vertex up to 4 joints
+with byte weights, and per joint its inverse bind matrix; it can have up to 128 joints.
 `Primitives::createCube`, `createPlane`, `createSphere`, `createCylinder`, `createCone` and
 `createTorus` fill a mesh with a shape centred on the origin.
 
@@ -262,7 +266,8 @@ uv, RGBA colour) and 16-bit indices. It keeps a bounding sphere for culling.
 
 - `BuiltinShaders::load(program, id)` uses the shaders in `shaders/`, compiled offline:
   `Unlit` (vertex colour x diffuse x diffuse map), `Normals` (debug view), `Lit` and
-  `LitPoint` (lighting, see below; both textured with the diffuse map).
+  `LitPoint` (lighting, see below; both textured with the diffuse map), and `LitSkinned`,
+  `LitPointSkinned` and `UnlitSkinned`, the same with skinning.
 - `load(name, vpo, fpo)` uses your own programs compiled offline with `rsx-cgc -bin`.
 - `compile()` / `compileFiles()` compile Cg source on the console, with `-D` defines.
 
@@ -277,14 +282,17 @@ The scene renderer fills these constants when a program declares them, matched b
 | `diffuseMap` (`sampler2D`) | fragment | per material: `Material::diffuseMap`, else a white texture |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; position w = 1 / range² |
 | `ambientColor`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
+| `joints[384]` (`float4`) | vertex | per skinned draw: 3 rows (a 3x4 matrix) per joint, up to 128 joints |
 
-Meshes bind `POSITION`, `NORMAL`, `COLOR0` and `TEXCOORD0`. Fragment program constants live
+Meshes bind `POSITION`, `NORMAL`, `COLOR0` and `TEXCOORD0`; skinned meshes also `BLENDWEIGHT`
+and `BLENDINDICES` (unsigned normalized bytes, weights summing to 1). Fragment program constants live
 inside the fragment ucode on RSX and are patched once per frame; keep per-object and per-light
 data in vertex constants.
 
 ### Scenes, materials and lights
 
-- `Scene::init(maxNodes, maxDraws)` reserves everything up front. `createNode(parent)` returns
+- `Scene::init(maxNodes, maxDraws, maxSkinJoints)` reserves everything up front, including
+  the joint matrices of all skinned draws of a frame (default 2048, 48 bytes each). `createNode(parent)` returns
   a `SceneNode` (position, rotation, scale, children; `nullptr` when the pool is full),
   `destroyNode()` removes it and its children.
 - `SceneNode::setRenderable(mesh, material)` makes it draw; `setVisible(false)` hides it and
@@ -297,6 +305,10 @@ data in vertex constants.
 - `Scene::lighting()`: `ambient`, one `directional` light, and up to `kMaxPointLights` (16)
   `points`. A point light has a world position, colour, intensity and range, and can follow a
   node (`PointLight::node`).
+- `SceneNode::setSkin(nodes)` gives a node with a skinned mesh the nodes its joints refer to
+  (kept by pointer). Each frame the scene computes the joint matrices of every visible skinned
+  draw and bounds it by its joints' current positions; drawn with a skinning shader, the mesh
+  follows the joints' pose. Without `setSkin` it stays in its bind pose.
 
 Lighting is multi-pass forward. The material's `shader` draws the base pass: ambient plus the
 directional light (built-in `Lit`). Then every enabled point light that is in view draws the
@@ -374,7 +386,10 @@ python3 tools/nmdlconv.py model.glb model.nmdl [--scale S] [--max-vertices N]
 - PNG and JPEG images are embedded and decoded on the console, up to 4096x4096.
 - Animations that move nodes (translation, rotation, scale) are kept. Linear and step keys stay
   as they are; cubic-spline curves are sampled into linear keys at 30 per second.
-- Skins, morph targets, cameras, lights and the normal, occlusion, emissive and
+- Skins (`JOINTS_0` / `WEIGHTS_0`, up to 4 joints per vertex) are kept. Each skinned mesh gets
+  its own list of the joints it uses and is split if it would need more than 128; materials
+  used by skinned meshes are duplicated and marked skinned.
+- Morph targets, cameras, lights and the normal, occlusion, emissive and
   metallic-roughness textures are ignored with a warning.
 
 glTF and the engine share their conventions (+Y up, counter-clockwise front faces, uv (0, 0) at
@@ -384,7 +399,9 @@ the top left), so nothing is flipped.
 options)` takes it in memory (e.g. linked in with `bin2o`), `loadFile(path, options)` reads it
 first; both check every size and offset and return `ErrInvalidData` for a broken file.
 `ModelOptions` gives the shaders for every material (`shader`, `lightShader`, and
-`unlitShader` for unlit ones) and the texture options; filter and wrap modes come from the
+`unlitShader` for unlit ones; `skinnedShader`, `skinnedLightShader` and `skinnedUnlitShader`
+for the materials of skinned meshes, without which those stay in their bind pose) and the
+texture options; filter and wrap modes come from the
 file. `instantiate(scene)` adds the model's node tree to a scene and returns its root node, as
 often as needed: the instances share the model's data.
 
@@ -425,6 +442,24 @@ along the shortest path; nodes the animation doesn't move keep their transforms.
 can run on one instance when their animations move different nodes.
 `Model::applyAnimation(i, time, nodes)` poses an instance directly, without a player.
 
+A skinned mesh follows its joints, which are nodes of the model: animating them bends the mesh.
+`instantiate()` connects them (`SceneNode::setSkin`) only when it is given the `nodes` array,
+which must then stay valid while the instance is drawn:
+
+```cpp
+options.skinnedShader = &litSkinned;
+options.skinnedLightShader = &litPointSkinned;
+options.skinnedUnlitShader = &unlitSkinned;
+Result r = tentacle.load(tentacle_nmdl, tentacle_nmdl_size, options);
+
+SceneNode *nodes[16];	// at least tentacle.nodeCount()
+tentacle.instantiate(scene, nullptr, nodes);
+sway.bind(&tentacle, nodes);
+sway.play(tentacle.findAnimation("Sway"));
+```
+
+Each point light pass draws a skinned mesh again, so its skinning runs once per pass.
+
 ### Camera
 
 `Camera` holds a position and a `Quat` orientation. `yaw()`, `pitch()` and `roll()` turn it
@@ -444,5 +479,5 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   the compiler.
 - Alpha-tested textures get mip levels with averaged alpha, so fine cut-out detail can thin
   out in the distance.
-- Not done yet: compressed (DXT) textures, normal maps, skinned models, shadows, audio, SPU
+- Not done yet: compressed (DXT) textures, normal maps, morph targets, shadows, audio, SPU
   jobs.

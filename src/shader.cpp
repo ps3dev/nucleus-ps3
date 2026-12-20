@@ -149,6 +149,9 @@ Result ShaderProgram::finishSetup()
 	standard_.materialDiffuse = vertexConst("materialDiffuse");
 	standard_.materialSpecular = vertexConst("materialSpecular");
 	standard_.uvTransform = vertexConst("uvTransform");
+	standard_.joints = vertexConst("joints[0]");
+	if (standard_.joints && standard_.joints->res != RSX_SHADER_RES_CONST)
+		standard_.joints = nullptr;
 	standard_.diffuseMap = textureUnit("diffuseMap");
 	standard_.lightPosition = vertexConst("lightPosition");
 	standard_.lightColor = vertexConst("lightColor");
@@ -246,6 +249,13 @@ void ShaderProgram::setVertexConst(gcmContextData *context, const rsxProgramCons
 {
 	if (vp_ && param)
 		rsxSetVertexProgramParameter(context, vp_, param, reinterpret_cast<const f32 *>(&v));
+}
+
+void ShaderProgram::setVertexConstArray(gcmContextData *context, const rsxProgramConst *param,
+									   const Vector4 *values, u32 count) const
+{
+	if (vp_ && param && values && count)
+		rsxLoadVertexProgramParameterBlock(context, param->index, count, reinterpret_cast<const f32 *>(values));
 }
 
 void ShaderProgram::setFragmentConst(gcmContextData *context, const rsxProgramConst *param, const f32 *value) const

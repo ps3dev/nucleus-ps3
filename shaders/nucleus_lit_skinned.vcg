@@ -1,0 +1,56 @@
+// Lit with skinning: nucleus_lit.vcg, but each vertex first follows up to four joints.
+// Shared by the skinned base pass (nucleus_lit.fcg) and point light pass (nucleus_lit_point.fcg),
+// so both produce identical depth values.
+//
+// joints holds 3 rows (a 3x4 affine matrix) per joint of the mesh, as the scene renderer
+// computes them each frame: the joint's pose relative to the mesh's own node. jointIndex
+// arrives as bytes / 255 (unsigned normalized): * 765 + 0.5 gives the joint's first row, and
+// the address register (ARL) drops the fraction. jointWeight sums to 1 (bytes summing to 255).
+// The normal is skinned with the same blended matrix (joints without non-uniform scale).
+#define MAX_JOINTS 128
+
+void main(float3 position : POSITION,
+		  float3 normal : NORMAL,
+		  float4 color : COLOR0,
+		  float2 uv : TEXCOORD0,
+		  float4 jointWeight : BLENDWEIGHT,
+		  float4 jointIndex : BLENDINDICES,
+		  uniform float4 joints[MAX_JOINTS * 3],
+		  uniform float4x4 modelViewProj,
+		  uniform float4x4 modelView,
+		  uniform float4x4 normalMatrix,
+		  uniform float4 materialDiffuse,
+		  uniform float4 materialSpecular,
+		  uniform float4 lightPosition,
+		  uniform float4 lightColor,
+		  uniform float4 uvTransform,
+		  out float4 oPosition : POSITION,
+		  out float3 oViewPos : TEXCOORD0,
+		  out float3 oNormal : TEXCOORD1,
+		  out float4 oSpecular : TEXCOORD2,
+		  out float4 oLightPosition : TEXCOORD3,
+		  out float4 oLightColor : TEXCOORD4,
+		  out float2 oUv : TEXCOORD5,
+		  out float4 oDiffuse : COLOR0)
+{
+	float4 r0 = 0.0f, r1 = 0.0f, r2 = 0.0f;
+	for (int i = 0; i < 4; ++i) {
+		float j = jointIndex[i] * 765.0f + 0.5f;
+		r0 += jointWeight[i] * joints[j];
+		r1 += jointWeight[i] * joints[j + 1];
+		r2 += jointWeight[i] * joints[j + 2];
+	}
+	float4 p0 = float4(position, 1.0f);
+	float4 n0 = float4(normal, 0.0f);
+	float4 p = float4(dot(r0, p0), dot(r1, p0), dot(r2, p0), 1.0f);
+	float3 n = float3(dot(r0, n0), dot(r1, n0), dot(r2, n0));
+
+	oPosition = mul(modelViewProj, p);
+	oViewPos = mul(modelView, p).xyz;
+	oNormal = mul((float3x3)normalMatrix, n);
+	oDiffuse = color * materialDiffuse;
+	oSpecular = materialSpecular;
+	oLightPosition = lightPosition;
+	oLightColor = lightColor;
+	oUv = uv * uvTransform.xy + uvTransform.zw;
+}

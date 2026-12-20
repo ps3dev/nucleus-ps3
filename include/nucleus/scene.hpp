@@ -36,6 +36,14 @@ public:
 	const Mesh *mesh() const { return mesh_; }
 	const Material *material() const { return material_; }
 
+	// Skinning: the nodes the joints of the node's mesh refer to (MeshJoint::node indexes this
+	// array; for a Model instance, the nodes array instantiate() filled, which it sets).
+	// Kept by pointer: the array must stay valid while the node is drawn. A skinned mesh drawn
+	// with a skinning shader follows the current pose of those nodes; without the array it
+	// stays in its bind pose.
+	void setSkin(SceneNode *const *joints) { skin_ = joints; }
+	SceneNode *const *skin() const { return skin_; }
+
 	// Hidden nodes skip drawing, together with their children.
 	void setVisible(bool visible) { visible_ = visible; }
 	bool visible() const { return visible_; }
@@ -62,6 +70,7 @@ private:
 
 	const Mesh *mesh_ = nullptr;
 	const Material *material_ = nullptr;
+	SceneNode *const *skin_ = nullptr;
 
 	bool dirty_ = true;
 	bool visible_ = true;
@@ -73,7 +82,9 @@ struct SceneStats {
 	u32 candidates = 0;	// renderable, visible nodes tested against the frustum
 	u32 culled = 0;		// rejected by the frustum test
 	u32 drawn = 0;		// queued and drawn
-	u32 dropped = 0;	// visible but beyond the render queue capacity
+	u32 dropped = 0;	// visible but beyond the render queue (or joint palette) capacity
+	u32 skinned = 0;	// drawn draws that were skinned
+	u32 joints = 0;		// joint matrices computed for them
 	u32 lightPasses = 0;	// point lights that drew a pass (reached the view and an object)
 	u32 lightDraws = 0;		// draws in those passes
 };
@@ -81,7 +92,8 @@ struct SceneStats {
 // Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
 //
 // render(): update world matrices -> move the lights into view space -> frustum-cull bounding
-// spheres -> sort draws into layers: opaque, then alpha-tested (both by shader, material,
+// spheres (a skinned mesh's from its joints' current positions) and compute the joint
+// matrices of skinned draws -> sort draws into layers: opaque, then alpha-tested (both by shader, material,
 // front-to-back depth), then blended (back to front only) -> base pass: draw, binding each
 // shader and material once per run; a shader that declares the ambient / directional light
 // constants gets them each frame right before it is bound -> point light passes (opaque and
@@ -101,9 +113,10 @@ public:
 	Scene(const Scene &) = delete;
 	Scene &operator=(const Scene &) = delete;
 
-	// Reserves the node pool and render queue, and creates the 1 x 1 white texture bound for
-	// materials without a diffuse map.
-	Result init(u32 maxNodes = 1024, u32 maxDraws = 1024);
+	// Reserves the node pool, the render queue and the joint palette (the joint matrices of
+	// all skinned draws of a frame, 48 bytes each), and creates the 1 x 1 white texture bound
+	// for materials without a diffuse map.
+	Result init(u32 maxNodes = 1024, u32 maxDraws = 1024, u32 maxSkinJoints = 2048);
 	void release();
 
 	// nullptr when the pool is exhausted. parent nullptr: a root node.
@@ -134,12 +147,16 @@ private:
 		const SceneNode *node;
 		f32 centre[3];	// world bounding sphere, for the light passes
 		f32 radius;
+		u32 palette;	// skinned: first row in palette_
+		u32 jointCount;	// 0: not skinned
 	};
 
 	void link(SceneNode *node, SceneNode *parent);
 	void unlink(SceneNode *node);
 	void updateNode(SceneNode *node, const Matrix4 &parentWorld, bool parentChanged);
 	void collect(const SceneNode *node, const class Frustum &frustum, const Matrix4 &view);
+	static void skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius);
+	static void writePalette(const SceneNode *node, const Mesh &mesh, Vector4 *rows);
 	void drawQueue(Renderer &renderer, const Camera &camera);
 	void drawLightPasses(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
 	void drawItem(gcmContextData *context, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
@@ -178,6 +195,10 @@ private:
 	DrawItem *draws_ = nullptr;
 	u32 maxDraws_ = 0;
 	u32 drawCount_ = 0;
+
+	Vector4 *palette_ = nullptr;	// 3 rows per joint
+	u32 paletteRows_ = 0;
+	u32 paletteUsed_ = 0;
 
 	Lighting lighting_;
 	FrameLights frameLights_ = {};

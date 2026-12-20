@@ -1,0 +1,31 @@
+// Unlit with skinning: nucleus_unlit.vcg, but each vertex first follows up to four joints
+// (see nucleus_lit_skinned.vcg for the joints, jointIndex and jointWeight layout).
+#define MAX_JOINTS 128
+
+void main(float3 position : POSITION,
+		  float4 color : COLOR0,
+		  float2 uv : TEXCOORD0,
+		  float4 jointWeight : BLENDWEIGHT,
+		  float4 jointIndex : BLENDINDICES,
+		  uniform float4 joints[MAX_JOINTS * 3],
+		  uniform float4x4 modelViewProj,
+		  uniform float4 materialDiffuse,
+		  uniform float4 uvTransform,
+		  out float4 oPosition : POSITION,
+		  out float4 oColor : COLOR0,
+		  out float2 oUv : TEXCOORD0)
+{
+	float4 r0 = 0.0f, r1 = 0.0f, r2 = 0.0f;
+	for (int i = 0; i < 4; ++i) {
+		float j = jointIndex[i] * 765.0f + 0.5f;
+		r0 += jointWeight[i] * joints[j];
+		r1 += jointWeight[i] * joints[j + 1];
+		r2 += jointWeight[i] * joints[j + 2];
+	}
+	float4 p0 = float4(position, 1.0f);
+	float4 p = float4(dot(r0, p0), dot(r1, p0), dot(r2, p0), 1.0f);
+
+	oPosition = mul(modelViewProj, p);
+	oColor = color * materialDiffuse;
+	oUv = uv * uvTransform.xy + uvTransform.zw;
+}
