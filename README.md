@@ -524,8 +524,8 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   the GPU (graphics exception `0x105`) on the first draw:
   - The fragment program must declare a register for every target: the RSX writes target 0
     from R0 and targets 1-3 from R2-R4, so 2 targets need at least 3 registers, 4 need 5. A
-    program that writes `COLOR1`-`COLOR3` gets them from the compiler; one that writes only
-    `COLOR0` does not.
+    program that writes `COLOR1`-`COLOR3` gets them from the compiler; for one that writes
+    fewer, compile it with `rsx-cgc -regcount n` (n = targets + 1).
   - No alpha test: alpha-tested surfaces drop their pixels with `discard` instead.
 
   Deferred lighting needs only one target (normal and shininess) and reads depth from the
