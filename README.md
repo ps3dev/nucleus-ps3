@@ -3,8 +3,8 @@
 A small C++ 3D render engine library for the PlayStation 3, built on
 [PSL1GHT](https://github.com/ps3dev/PSL1GHT). It gives a game a fixed-step game loop, gamepad
 input, a scene graph with frustum culling and a sorted render queue, a quaternion camera, basic
-shapes, textures (procedural or loaded from PNG and JPEG), static glTF 2.0 models (converted
-offline), Cg shaders (offline or compiled at run time) and per-pixel Blinn-Phong lighting with a
+shapes, textures (procedural or loaded from PNG and JPEG), glTF 2.0 models with node animation
+(converted offline), Cg shaders (offline or compiled at run time) and per-pixel Blinn-Phong lighting with a
 directional light and point lights.
 
 It targets real hardware. The library is plain C++17 without exceptions or RTTI.
@@ -18,8 +18,7 @@ tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights,
                         a cut-out fence, glass panes and light halos
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
-samples/model_demo/     glTF models: a house, trees, a metallic knot and a windmill with turning
-                        sails
+samples/model_demo/     glTF models: a house, trees, a metallic knot and an animated windmill
 ```
 
 ## Building
@@ -104,10 +103,10 @@ stores its glTF data in a different way:
 | house | `house.gltf` with `house.bin` and `tiles.jpg` | textured walls, a flat-shaded roof (no normals in the file), a door placed by a node matrix, alpha-blended windows |
 | tree | `tree.glb`, PNG inside | alpha-tested, double-sided leaves with a clamping sampler; seven instances of one model |
 | knot | `knot.gltf`, buffer as a data URI | a metallic material; split into 3 meshes by `--max-vertices 1500` |
-| windmill | `windmill.glb` | a node hierarchy: the sails turn by rotating the `Rotor` node, whose four blades share one mesh; an unlit lamp |
+| windmill | `windmill.glb` | a node hierarchy with two animations: `Spin` turns the `Rotor` node (rotation keys), whose four blades share one mesh; `Lamp` bobs the unlit lamp along a cubic spline and blinks it (step keys) |
 
-The fly camera works as in camera_demo. Cross switches the point lights, Square pauses, Start
-quits.
+The fly camera works as in camera_demo. Cross switches the point lights, Triangle cycles the
+sail speed (0.5x, 1x, 2x), Square pauses, Start quits.
 
 ## Writing a game
 
@@ -210,7 +209,9 @@ directories up. `samples/texture_demo/Makefile` also links in files from `data/`
    `alpha` is how far the frame is between the last two fixed steps, for interpolation.
 
 `quit()` leaves the loop after the current frame; `onShutdown()` runs before the engine shuts
-down.
+down. At shutdown the screen goes black. The console log shows `nucleus: application started`
+and, at the end, `nucleus: application ended (quit) after N frames, T s` (`exit from the XMB`
+when the system ended it).
 
 ## Engine API
 
@@ -371,7 +372,9 @@ python3 tools/nmdlconv.py model.glb model.nmdl [--scale S] [--max-vertices N]
   `KHR_materials_unlit`. Metallic and roughness are approximated with Blinn-Phong, so shiny
   metal looks darker than in a PBR viewer.
 - PNG and JPEG images are embedded and decoded on the console, up to 4096x4096.
-- Skins, morph targets, animations, cameras, lights and the normal, occlusion, emissive and
+- Animations that move nodes (translation, rotation, scale) are kept. Linear and step keys stay
+  as they are; cubic-spline curves are sampled into linear keys at 30 per second.
+- Skins, morph targets, cameras, lights and the normal, occlusion, emissive and
   metallic-roughness textures are ignored with a warning.
 
 glTF and the engine share their conventions (+Y up, counter-clockwise front faces, uv (0, 0) at
@@ -401,7 +404,26 @@ SceneNode *rotor = nodes[windmill.findNode("Rotor")];	// turn it in onUpdate
 ```
 
 `material(i)` can be changed after loading, and every instance uses the change. Release the
-model only after its nodes are gone and the GPU is done with it, as for textures.
+model only after its nodes are gone and the GPU is done with it, as for textures. A `.nmdl`
+file from an older converter is refused with `ErrInvalidData`: convert the model again
+(sample Makefiles do that when the converter changes).
+
+`animationCount()`, `animationName()`, `animationDuration()` and `findAnimation(name)` list a
+model's animations. An `AnimationPlayer` plays one of them on one instance; it needs the
+`nodes` array `instantiate()` filled, and keeps a pointer to it:
+
+```cpp
+AnimationPlayer spin;
+spin.bind(&windmill, nodes);	// nodes must stay valid while spin is used
+spin.play(windmill.findAnimation("Spin"));	// loops; play(i, false) stops on the last pose
+...
+spin.update(dt);	// in onUpdate: advances and poses the nodes
+```
+
+`setSpeed()`, `setPaused()`, `setTime()` and `stop()` control it. Rotations are interpolated
+along the shortest path; nodes the animation doesn't move keep their transforms. Several players
+can run on one instance when their animations move different nodes.
+`Model::applyAnimation(i, time, nodes)` poses an instance directly, without a player.
 
 ### Camera
 
@@ -422,5 +444,5 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   the compiler.
 - Alpha-tested textures get mip levels with averaged alpha, so fine cut-out detail can thin
   out in the distance.
-- Not done yet: compressed (DXT) textures, normal maps, skinned and animated models,
-  shadows, audio, SPU jobs.
+- Not done yet: compressed (DXT) textures, normal maps, skinned models, shadows, audio, SPU
+  jobs.
