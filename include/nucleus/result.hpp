@@ -21,6 +21,7 @@ enum class Result {
 	ErrOutOfMemory,		// main memory (malloc) or a fixed pool exhausted
 	ErrDecode,			// image data could not be decoded (details printed to TTY)
 	ErrInvalidData,		// file data is malformed or of an unsupported version (details printed to TTY)
+	ErrSpu,				// SPU setup or an SPU job failed (MARS error printed to TTY)
 };
 
 const char *resultString(Result r);

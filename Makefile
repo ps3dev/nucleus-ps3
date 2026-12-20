@@ -8,6 +8,7 @@
 #   make DEBUG_RSX=1   library with GPU fault diagnostics (see Renderer::stalled)
 #
 # Built-in shaders: shaders/*.vcg and *.fcg, compiled offline and linked into the library.
+# Built-in SPU jobs: spu/*.c, built by spu/Makefile (spu-gcc) and linked in the same way.
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 
@@ -21,9 +22,10 @@ TARGET		:=	libnucleus
 BUILD		:=	build
 SOURCES		:=	src
 SHADERS		:=	shaders
+SPUJOBS		:=	spu
 INCLUDES	:=	include
 
-SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo
+SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo samples/spu_demo
 
 #---------------------------------------------------------------------------------
 # code generation: C++17, no exceptions, no RTTI
@@ -42,17 +44,18 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/lib/$(TARGET)
-export VPATH	:=	$(foreach dir,$(SOURCES) $(SHADERS),$(CURDIR)/$(dir))
+export VPATH	:=	$(foreach dir,$(SOURCES) $(SHADERS),$(CURDIR)/$(dir)) $(CURDIR)/$(BUILD)/spu
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 export BUILDDIR	:=	$(CURDIR)/$(BUILD)
 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 VCGFILES	:=	$(foreach dir,$(SHADERS),$(notdir $(wildcard $(dir)/*.vcg)))
 FCGFILES	:=	$(foreach dir,$(SHADERS),$(notdir $(wildcard $(dir)/*.fcg)))
+JOBFILES	:=	$(foreach dir,$(SPUJOBS),$(notdir $(wildcard $(dir)/*.c)))
 
 # Built-in shaders are compiled offline (rsx-cgc) and linked in as data: <name>.vpo.o / .fpo.o
 # define the symbols <name>_vpo / <name>_fpo, declared in the generated <name>_vpo.h / _fpo.h.
-export SHADER_OFILES	:=	$(VCGFILES:.vcg=.vpo.o) $(FCGFILES:.fcg=.fpo.o)
+export SHADER_OFILES	:=	$(VCGFILES:.vcg=.vpo.o) $(FCGFILES:.fcg=.fpo.o) $(JOBFILES:.c=.job.o)
 export CPP_OFILES		:=	$(CPPFILES:.cpp=.o)
 export OFILES			:=	$(SHADER_OFILES) $(CPP_OFILES)
 
@@ -60,7 +63,7 @@ export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(LIBPSL1GHT_INC) \
 					-I$(CURDIR)/$(BUILD)
 
-.PHONY: all lib samples $(BUILD) clean $(SAMPLES)
+.PHONY: all lib samples spujobs $(BUILD) clean $(SAMPLES)
 
 all: samples
 
@@ -71,7 +74,11 @@ samples: $(SAMPLES)
 $(SAMPLES): lib
 	@$(MAKE) --no-print-directory -C $@
 
-$(BUILD):
+# SPU jobs first: the library embeds them.
+spujobs:
+	@$(MAKE) --no-print-directory -C $(SPUJOBS) OUTDIR=$(CURDIR)/$(BUILD)/spu
+
+$(BUILD): spujobs
 	@[ -d $@ ] || mkdir -p $@ lib
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
@@ -97,6 +104,10 @@ $(CPP_OFILES): | $(SHADER_OFILES)
 	@$(bin2o)
 
 %.fpo.o: %.fpo
+	@echo $(notdir $<)
+	@$(bin2o)
+
+%.job.o: %.job
 	@echo $(notdir $<)
 	@$(bin2o)
 

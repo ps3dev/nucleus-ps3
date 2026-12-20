@@ -14,12 +14,15 @@ libnucleus.a            the engine (namespace nucleus)
 include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
 shaders/                built-in Cg shaders, compiled offline and linked into the library
+spu/                    built-in SPU jobs (one MARS job per .c), built with spu-gcc and linked in
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 samples/camera_demo/    fly-camera demo: textured shapes, a parent/child orrery, 12 point lights
                         (forward or deferred), a cut-out fence, glass panes and light halos
 samples/texture_demo/   texture tests: layouts, mip levels, filtering, PNG and JPEG loading
 samples/model_demo/     glTF models: a house, trees, a metallic knot, an animated windmill and
                         skinned tentacles
+samples/spu_demo/       SPU job queue test on the console: transforms vectors on the PPU and the
+                        SPUs, compares and times them
 ```
 
 ## Building
@@ -502,6 +505,39 @@ sway.play(tentacle.findAnimation("Sway"));
 
 Each point light pass draws a skinned mesh again, so its skinning runs once per pass.
 
+### SPU jobs
+
+`SpuJobs` (`spu_jobs.hpp`) runs short SPU programs on a libspumars job queue: `init()` makes a
+MARS context and one queue on `SpuJobsConfig::spuCount` SPUs (5 by default). A job's module DMAs
+the job's inputs into local storage, runs it, and the job DMAs its output back; while it runs,
+the module loads the next job. Link `-lspumarsjq -lspumars` (see `samples/spu_demo/Makefile`).
+
+```cpp
+SpuJobs jobs;       jobs.init();
+SpuProgram program; BuiltinJobs::load(program, BuiltinJobs::Id::Transform);
+SpuFence fence;     fence.init();
+
+SpuJob job;                                    // stays unchanged until its job finished
+job.reset(program);
+job.addInput(in, bytes);                       // 16-byte aligned, up to 16 KB each
+job.setOutputSize(bytes);
+auto *p = job.params<NucleusTransformParams>();  // the job's own data, last
+p->out_ea = reinterpret_cast<uintptr_t>(out);
+...
+jobs.submit(job, fence);                       // or submitList() for many at once
+fence.wait();                                  // every job of the fence finished
+```
+
+- `addReadOnly()` adds data the modules cache by address for later jobs, for data that does not
+  change while jobs use it. `barrier(groupMask)` orders the jobs of groups (0-15).
+- A job that calls `marsJobFail()` makes `fence.wait()` return `Result::ErrSpu`.
+- Built-in jobs: `spu/<name>.c` with `marsJobMain` as entry, its parameters in
+  `include/nucleus/spu/<name>_job.h` (C, shared with the PPU). The library Makefile builds them
+  with `spu_rules`' job flags and links them in as `<name>_job`. `Transform`: `out[i] = matrix *
+  in[i]` over float4 vectors.
+- On hardware (`spu_demo`), 65536 vectors in 64 jobs of 16 KB: PPU 4.7 ms, 1 SPU 1.66 ms, 5 SPUs
+  0.43 ms.
+
 ### Camera
 
 `Camera` holds a position and a `Quat` orientation. `yaw()`, `pitch()` and `roll()` turn it
@@ -532,4 +568,4 @@ demo table above); its `Settings` set speeds, smoothing and invert Y.
   Deferred lighting needs only one target (normal and shininess) and reads depth from the
   depth buffer.
 - Not done yet: compressed (DXT) textures, normal maps, morph targets, shadows, audio, SPU
-  jobs.
+  lighting.

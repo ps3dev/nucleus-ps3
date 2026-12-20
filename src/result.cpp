@@ -21,6 +21,7 @@ const char *resultString(Result r)
 	case Result::ErrDecode:				return "image could not be decoded";
 	case Result::ErrInvalidData:		return "invalid or unsupported file data";
 	case Result::ErrOutOfMemory:		return "out of memory";
+	case Result::ErrSpu:				return "SPU job queue error";
 	}
 	return "unknown error";
 }

@@ -24,6 +24,8 @@
 #include <nucleus/material.hpp>
 #include <nucleus/scene.hpp>
 #include <nucleus/debug_text.hpp>
+#include <nucleus/spu_jobs.hpp>
+#include <nucleus/builtin_jobs.hpp>
 #include <nucleus/application.hpp>
 
 #endif
