@@ -103,7 +103,9 @@ struct SceneStats {
 	f32 gpuShadingMs = -1.0f;	// base pass and forward light passes
 	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
 	// DeferredSpu, of the frame two frames back (whose jobs have finished): gpuLightsMs is the
-	// GPU's wait for the SPUs.
+	// GPU's wait for the SPUs. Lit by the SPUs, a frame is split (Renderer::splitFrame): its
+	// G-buffer is drawn before, the rest after the next frame's G-buffer; the gpu* times leave
+	// out that frame.
 	u32 spuJobs = 0;			// light jobs
 	u32 spuTiles = 0;			// screen tiles
 	u32 spuTilesLit = 0;		// tiles with a surface and a light reaching it
@@ -118,7 +120,9 @@ enum class LightingMode : u8 {
 	Deferred,	// point lights: summed per pixel from a G-buffer (light pre-pass)
 	// Deferred lighting on the SPUs: view distance, normal and shininess packed into one target
 	// (nucleus_gbuffer_packed.cgh), copied into main memory by the RSX; the light job
-	// (src/light_params.h) writes the light buffer there, tile by tile, while the GPU waits.
+	// (src/light_params.h) writes the light buffer there, tile by tile. The frame is split
+	// (Renderer::splitFrame): the GPU draws the next frame's G-buffer meanwhile, and the frame
+	// reaches the screen a frame later.
 	DeferredSpu,
 };
 
@@ -307,10 +311,11 @@ private:
 		s32 normalUnit = -1;
 		s32 depthUnit = -1;
 		bool ready = false;
-		// DeferredSpu: the packed G-buffer (nucleus_gbuffer_packed.cgh), its copy in host
-		// memory (linear) and their shaders.
+		// DeferredSpu: the packed G-buffer (nucleus_gbuffer_packed.cgh), its copies in host
+		// memory (linear, one per frame in flight: the GPU draws frame N + 1's while the SPUs
+		// light frame N) and their shaders.
 		Texture packed;
-		Texture packedHost;
+		Texture packedHost[2];
 		ShaderProgram gbufferPacked[4];	// + 1: alpha-tested, + 2: skinned
 		ShaderProgram clearPackedShader;	// clears it (no clear command for float targets)
 		ShaderProgram lightPackedShader;	// the GPU's light pass from it (for comparing)
@@ -318,7 +323,7 @@ private:
 		bool spuReady = false;
 		// The light job, on the application's queue. Its descriptors, light lists and counters
 		// live in spuMemory (heap: SPU DMA does not reach PPU stacks), one set per frame in flight.
-		Texture lightHost;	// the light buffer the SPUs write
+		Texture lightHost[2];	// the light buffers the SPUs write, one per frame in flight
 		SpuJobs *jobs = nullptr;
 		SpuProgram lightProgram;
 		SpuFence fences[2];

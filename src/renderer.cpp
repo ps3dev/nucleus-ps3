@@ -33,6 +33,10 @@ constexpr u8 kColorTile = 0;
 constexpr u8 kDepthTile = 1;
 constexpr u32 kTileCount = 15;
 
+// Commands that did not fit into a side buffer (Renderer::splitFrame), dropped.
+volatile u32 g_sideDropped = 0;
+constexpr u32 kSideReserveWords = 64;	// kept free for endFrame's return
+
 // Graphics exceptions the RSX reported (gcmSetGraphicsHandler: called on another thread).
 volatile u32 g_gfxExceptions = 0;
 volatile u32 g_gfxExceptionValue = 0;
@@ -288,6 +292,7 @@ void Renderer::recordDefaultState()
 	rsxSetZPixelCountEnable(&rec, GCM_FALSE);
 	rsxSetZCullStatsEnable(&rec, GCM_FALSE);
 	rsxSetRenderEnable(&rec, GCM_TRUE, 0);
+	stateWords_ = static_cast<u32>(rec.current - stateBuffer_);
 	rsxSetReturnCommand(&rec);
 }
 
@@ -364,6 +369,8 @@ void Renderer::shutdown()
 	if (!context_)
 		return;
 
+	if (!inFrame_)
+		callPendingSide();
 	waitIdle();
 	if (gFlip.active && !stalled_) {
 		// Show a black frame before the surfaces go: the display keeps scanning the buffer on
@@ -385,6 +392,11 @@ void Renderer::shutdown()
 		gcmSetFlipHandler(nullptr);
 	}
 	releaseSurfaces();
+	for (u32 i = 0; i < 2; ++i) {
+		freeHostMemory(sideBuffer_[i]);
+		sideBuffer_[i] = nullptr;
+	}
+	pendingSide_ = -1;
 	hostHeapReady_ = false;
 	stateBuffer_ = nullptr;
 	context_ = nullptr;
@@ -625,35 +637,133 @@ void Renderer::beginFrame()
 							  GCM_CLEAR_S | GCM_CLEAR_Z);
 }
 
+bool Renderer::splitFrame()
+{
+	if (!context_ || !inFrame_ || split_ || stalled_)
+		return false;
+	if (!sideBuffer_[0]) {
+		for (u32 i = 0; i < 2; ++i) {
+			sideBuffer_[i] = static_cast<u32 *>(allocHostMemory(kSideBufferSize, 128));
+			if (!sideBuffer_[i] || rsxAddressToOffset(sideBuffer_[i], &sideOffset_[i]) != 0) {
+				freeHostMemory(sideBuffer_[0]);
+				freeHostMemory(sideBuffer_[1]);
+				sideBuffer_[0] = sideBuffer_[1] = nullptr;
+				return false;
+			}
+		}
+	}
+
+	gpuMark(kGpuMarkSplit);
+	// The side buffer was called in frame N - 1 at the latest, and frame N - 2 has finished.
+	u32 *side = sideBuffer_[frameIndex_ % 2];
+	mainBegin_ = context_->begin;
+	mainEnd_ = context_->end;
+	mainCurrent_ = context_->current;
+	mainCallback_ = context_->callback;
+	context_->begin = side;
+	context_->current = side;
+	context_->end = side + kSideBufferSize / sizeof(u32) - kSideReserveWords;	// room for the return
+	context_->callback = reinterpret_cast<gcmContextCallback>(static_cast<uintptr_t>(__get_opd32(sideBufferFull)));
+	split_ = true;
+
+	// The default state inline (the side buffer is called, and calls do not nest), the back
+	// buffer, and nothing assumed about what the GPU ran before.
+	for (u32 i = 0; i < stateWords_; ++i)
+		side[i] = stateBuffer_[i];
+	context_->current = side + stateWords_;
+	setRenderTarget(backBuffer_);
+	mrtCount_ = 1;
+	applyCullMode();
+	invalidateVertexBindings();
+	invalidateTextureBindings();
+	rsxInvalidateVertexCache(context_);
+	rsxInvalidateTextureCache(context_, GCM_INVALIDATE_TEXTURE);
+	rsxSetClearDepthStencil(context_, 0xffffff00);
+	rsxClearSurface(context_, GCM_CLEAR_S | GCM_CLEAR_Z);
+	gpuMark(kGpuMarkResume);
+	return true;
+}
+
+// A side buffer is full: the command is dropped (counted, logged by endFrame).
+s32 Renderer::sideBufferFull(gcmContextData *, u32)
+{
+	g_sideDropped = g_sideDropped + 1;
+	return -1;
+}
+
+void Renderer::resumeMainBuffer()
+{
+	context_->begin = mainBegin_;
+	context_->end = mainEnd_;
+	context_->current = mainCurrent_;
+	context_->callback = mainCallback_;
+}
+
+// The main command buffer calls the side buffer recorded last, if it has not yet, and queues
+// that frame's flip.
+void Renderer::callPendingSide()
+{
+	if (pendingSide_ < 0)
+		return;
+	rsxSetCallCommand(context_, sideOffset_[pendingSide_]);
+	pendingSide_ = -1;
+	queueFlip(pendingBuffer_, pendingSeq_);
+}
+
 void Renderer::endFrame()
 {
 	if (!context_)
 		return;
 
 	gpuMark(kGpuMarkFrameEnd);
+	const u32 seq = static_cast<u32>(frameIndex_ + 1);
+	if (split_) {
+		// The second part ends. The main buffer runs the previous frame's, then (after the next
+		// frame's first part) this one's; each followed by its flip, issued from the main buffer.
+		context_->end += kSideReserveWords;
+		rsxSetReturnCommand(context_);
+		resumeMainBuffer();
+		split_ = false;
+		callPendingSide();
+		pendingSide_ = static_cast<s32>(frameIndex_ % 2);
+		pendingBuffer_ = backBuffer_;
+		pendingSeq_ = seq;
+		if (g_sideDropped) {
+			printf("nucleus: frame %llu: %u commands past the side buffer (%u KiB) dropped\n",
+				   static_cast<unsigned long long>(frameIndex_), g_sideDropped, kSideBufferSize / 1024);
+			g_sideDropped = 0;
+		}
+	} else {
+		// The previous frame's second part first: frames reach the screen in order.
+		callPendingSide();
+		queueFlip(backBuffer_, seq);
+	}
+	rsxFlushBuffer(context_);
 
-	// Queue the flip; the queue is full only while several frames wait for vblanks.
+	backBuffer_ = (backBuffer_ + 1) % kFrameBufferCount;
+	++frameIndex_;
+	inFrame_ = false;
+	lastStats_ = frameStats_;
+}
+
+// Queues the flip of buffer, frame seq (frameIndex + 1): shown once everything before is rendered.
+void Renderer::queueFlip(u32 buffer, u32 seq)
+{
+	// The queue is full only while several frames wait for vblanks.
 	s32 qid;
 	const u64 start = sysGetSystemTime();
-	while ((qid = static_cast<s32>(gcmSetPrepareFlip(context_, static_cast<u8>(backBuffer_)))) < 0) {
+	while ((qid = static_cast<s32>(gcmSetPrepareFlip(context_, static_cast<u8>(buffer)))) < 0) {
 		if (waitTimedOut(start, kLabelPrepared, 0))
 			return;
 		usleep(100);
 	}
 
 	// Written by the GPU once everything before it is rendered: the vblank handler then flips.
-	const u32 seq = static_cast<u32>(frameIndex_ + 1);
-	const u32 prepared = (seq & 0xffff) << 16 | backBuffer_ << 8 | (static_cast<u32>(qid) & 0xff);
+	const u32 prepared = (seq & 0xffff) << 16 | buffer << 8 | (static_cast<u32>(qid) & 0xff);
 	rsxSetWriteBackendLabel(context_, kLabelReady + seq % kFrameBufferCount, prepared);
 	rsxSetWriteBackendLabel(context_, kLabelPrepared, prepared);
-	rsxSetWriteBackendLabel(context_, kLabelFrameDone, static_cast<u32>(frameIndex_ + 1));
-	rsxFlushBuffer(context_);
-
-	lastPreparedBuffer_ = backBuffer_;
-	backBuffer_ = (backBuffer_ + 1) % kFrameBufferCount;
-	++frameIndex_;
-	inFrame_ = false;
-	lastStats_ = frameStats_;
+	rsxSetWriteBackendLabel(context_, kLabelFrameDone, seq);
+	lastPreparedBuffer_ = buffer;
 }
 
 void Renderer::setPresentMode(PresentMode mode)
@@ -691,7 +801,7 @@ void Renderer::gpuMark(u32 mark)
 		return;
 	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
 	rsxSetTimeStamp(context_, kReportGpuMarks + slot * kGpuMarks + mark);
-	gpuMarksSet_[slot] |= static_cast<u8>(1u << mark);
+	gpuMarksSet_[slot] |= static_cast<u16>(1u << mark);
 #else
 	(void)mark;
 #endif
@@ -702,6 +812,15 @@ f32 Renderer::gpuMs(u32 from, u32 to) const
 	if (from >= kGpuMarks || to >= kGpuMarks || !(gpuTimesSet_ & (1u << from)) || !(gpuTimesSet_ & (1u << to)))
 		return -1.0f;
 	return static_cast<f32>(static_cast<s64>(gpuTimes_[to] - gpuTimes_[from])) * 1e-6f;
+}
+
+f32 Renderer::gpuFrameMs() const
+{
+	const f32 first = gpuMs(kGpuMarkFrameStart, kGpuMarkSplit);
+	const f32 second = gpuMs(kGpuMarkResume, kGpuMarkFrameEnd);
+	if (first >= 0.0f && second >= 0.0f)
+		return first + second;
+	return gpuMs(kGpuMarkFrameStart, kGpuMarkFrameEnd);
 }
 
 // Until the label reaches value (wrap-safe), polled.
@@ -773,8 +892,11 @@ void Renderer::reportStall(u32 index, u32 value)
 
 void Renderer::finish()
 {
-	if (context_)
-		waitIdle();
+	if (!context_)
+		return;
+	if (!inFrame_)
+		callPendingSide();
+	waitIdle();
 }
 
 void Renderer::waitIdle()

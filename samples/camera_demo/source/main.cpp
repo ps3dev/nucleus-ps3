@@ -696,6 +696,6 @@ int main(int argc, const char **argv)
 			demo.setDumpDir(argv[i]);
 	}
 	AppConfig config;
-	config.renderer.hostBufferSize = 32 * 1024 * 1024;	// room for DeferredSpu's main-memory buffers
+	config.renderer.hostBufferSize = 48 * 1024 * 1024;	// room for DeferredSpu's main-memory buffers (2 sets)
 	return demo.run(config);
 }

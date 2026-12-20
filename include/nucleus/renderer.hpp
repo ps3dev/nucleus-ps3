@@ -83,8 +83,21 @@ public:
 	void beginFrame();
 	// Queues the flip of the frame; shown at the first vblank after the GPU has rendered it.
 	void endFrame();
-	// Waits until the GPU has executed every command sent so far, e.g. before freeing meshes or
-	// textures it may still read. Application calls it before onShutdown.
+	// Splits the frame being built, for overlapping the GPU with work it waits for (Scene's
+	// deferred lighting on the SPUs): what was recorded so far runs at once, the rest of the
+	// frame (up to its flip) runs after the next frame's first part. The GPU then works on frame
+	// N + 1 while the SPUs work for frame N; frame N reaches the screen a frame later. The
+	// second part records into a side command buffer (host memory, kSideBufferSize, allocated at
+	// the first split; it holds one frame's rest: commands past it are dropped and logged). It
+	// starts with the default state and the back buffer as target, with depth cleared: the next
+	// frame's first part draws into the depth buffer before it runs. False, and nothing changes,
+	// outside a frame, when already split or without host memory for the side buffers.
+	bool splitFrame();
+	bool frameSplit() const { return split_; }
+	static constexpr u32 kSideBufferSize = 1024 * 1024;
+	// Waits until the GPU has executed every command sent so far (a split frame's second part
+	// included), e.g. before freeing meshes or textures it may still read. Application calls it
+	// before onShutdown.
 	void finish();
 	// GPU faults: on a graphics exception, or when a wait for the GPU runs past kGpuTimeoutUs,
 	// the renderer logs it, takes the GPU for stalled and stops waiting for it; the application
@@ -165,14 +178,19 @@ public:
 	// (a report timestamp, ns). gpuMs(from, to) is the time between two marks in the newest frame
 	// the GPU has finished (kFramesInFlight frames old), negative when either mark was not set in
 	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
-	// work (after waiting for the back buffer, before the flip); the others are free to use.
+	// work (after waiting for the back buffer, before the flip); a split frame (splitFrame) also
+	// gets kGpuMarkSplit at the end of its first part and kGpuMarkResume at the start of its
+	// second. Marks 1-6 are free to use. Between marks of the two parts of a split frame lies the
+	// next frame's first part. gpuFrameMs() is the frame's own work, split or not.
 	// NUCLEUS_DEBUG builds only: otherwise gpuMark does nothing and gpuMs returns -1.
-	static constexpr u32 kGpuMarks = 8;
+	static constexpr u32 kGpuMarks = 10;
 	static constexpr u32 kGpuMarkFrameStart = 0;
-	static constexpr u32 kGpuMarkFrameEnd = kGpuMarks - 1;
+	static constexpr u32 kGpuMarkSplit = 7;
+	static constexpr u32 kGpuMarkResume = 8;
+	static constexpr u32 kGpuMarkFrameEnd = 9;
 	void gpuMark(u32 mark);
 	f32 gpuMs(u32 from, u32 to) const;
-	f32 gpuFrameMs() const { return gpuMs(kGpuMarkFrameStart, kGpuMarkFrameEnd); }
+	f32 gpuFrameMs() const;
 
 	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
 	void addDraw([[maybe_unused]] u32 triangles) { NUCLEUS_STAT(++frameStats_.drawCalls; frameStats_.triangles += triangles); }
@@ -233,11 +251,28 @@ private:
 	void reportStall(u32 index, u32 value);
 	static void vblankHandler(u32 head);
 	static void flipHandler(u32 head);
+	static s32 sideBufferFull(gcmContextData *context, u32 count);
+	void resumeMainBuffer();
+	void callPendingSide();
+	void queueFlip(u32 buffer, u32 seq);
 
 	gcmContextData *context_ = nullptr;
 	void *hostBuffer_ = nullptr;
 	u32 *stateBuffer_ = nullptr;		// default state, called by every beginFrame()
 	u32 stateBufferOffset_ = 0;
+	u32 stateWords_ = 0;				// its commands, without the return
+	// splitFrame(): the side buffers (by frameIndex % 2), the one recorded but not yet called
+	// (-1: none), and the main command buffer's context while recording into one.
+	u32 *sideBuffer_[2] = {};
+	u32 sideOffset_[2] = {};
+	s32 pendingSide_ = -1;
+	u32 pendingBuffer_ = 0;				// its frame's back buffer and seq (frameIndex + 1)
+	u32 pendingSeq_ = 0;
+	bool split_ = false;
+	u32 *mainBegin_ = nullptr;
+	u32 *mainEnd_ = nullptr;
+	u32 *mainCurrent_ = nullptr;
+	gcmContextCallback mainCallback_ = nullptr;
 	heap_cntrl hostHeap_ = {};
 	bool hostHeapReady_ = false;
 
@@ -258,8 +293,8 @@ private:
 
 	u32 backBuffer_ = 0;
 	u32 lastPreparedBuffer_ = 0;
-	u8 gpuMarksSet_[kFramesInFlight] = {};	// per frame slot: bit m = gpuMark(m) was called
-	u8 gpuTimesSet_ = 0;					// gpuTimes_: marks of the newest finished frame
+	u16 gpuMarksSet_[kFramesInFlight] = {};	// per frame slot: bit m = gpuMark(m) was called
+	u16 gpuTimesSet_ = 0;					// gpuTimes_: marks of the newest finished frame
 	u64 gpuTimes_[kGpuMarks] = {};
 	u64 frameIndex_ = 0;
 	u32 clearColor_ = 0xff000000;	// A8R8G8B8

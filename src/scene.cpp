@@ -32,12 +32,13 @@ constexpr u32 kGpuMarkLights = 3;
 constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
 
-// DeferredSpu: the GPU writes kLabelGBufferReady once the G-buffer copy landed; the light job that
-// finishes the frame writes kLabelLightsDone. Both get the frame's value (frameIndex + 1), so one
-// label each serves every frame in flight: the GPU passes frame N's wait before frame N + 1's jobs
-// can start.
+// DeferredSpu: the GPU writes kLabelGBufferReady once the G-buffer copy landed (the jobs wait
+// until it reaches their frame's value, frameIndex + 1); the light job that finishes the frame
+// writes kLabelLightsDone + frameIndex % 2, which the GPU waits for exactly. Frame N + 1's jobs
+// can finish before the GPU reaches frame N's wait (it draws frame N + 1's G-buffer first), so
+// each set has its own.
 constexpr u32 kLabelGBufferReady = Renderer::kEngineLabelFirst;
-constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;
+constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;	// + set
 constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
 constexpr u32 kLightJobMaxPolls = 1000000;	// about a second: the GPU should be there long before
 
@@ -410,6 +411,12 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	if (stats_.gpuShadingMs < 0.0f)
 		stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
 	stats_.gpuTotalMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
+	const f32 splitWait = renderer.gpuMs(Renderer::kGpuMarkResume, kGpuMarkLights);
+	if (splitWait >= 0.0f) {
+		// A split frame: the G-buffer, then (after the next frame's) the wait and the rest.
+		stats_.gpuLightsMs = splitWait;
+		stats_.gpuTotalMs = stats_.gpuGBufferMs + renderer.gpuMs(Renderer::kGpuMarkResume, kGpuMarkSceneEnd);
+	}
 	stats_.gpuCopyMs = renderer.gpuMs(kGpuMarkCopy, kGpuMarkGBuffer);
 #endif
 	renderer.gpuMark(kGpuMarkScene);
@@ -429,32 +436,39 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 			  [](const DrawItem &a, const DrawItem &b) { return a.layer != b.layer ? a.layer < b.layer : a.key < b.key; });
 
 	lastLightBuffer_ = nullptr;
+	bool split = false;
 	lastSpuFrame_ = spuFrame_;
 	lastSpuLit_ = false;
 	if (deferredFrame_) {
 		drawGBuffer(renderer, camera);
 		renderer.gpuMark(kGpuMarkGBuffer);
 		if (spuFrame_ && !spuLightsOnGpu_) {
-			// The SPUs light the copied G-buffer while the GPU waits for them.
+			// The SPUs light the copied G-buffer. The rest of the frame runs after the next
+			// frame's G-buffer, so the GPU draws that while the SPUs work (without a side buffer,
+			// it waits for them here).
 			const u32 value = static_cast<u32>(renderer.frameIndex()) + 1;
+			const u32 set = static_cast<u32>(renderer.frameIndex() % 2);
 			renderer.gpuWriteLabel(kLabelGBufferReady, value);
-			renderer.gpuWaitLabel(kLabelLightsDone, value);
 			if (submitLightJobs(renderer, camera, frustum, value))
 				lastSpuLit_ = true;
 			else
-				*renderer.labelAddress(kLabelLightsDone) = value;	// lets the GPU through
+				*renderer.labelAddress(kLabelLightsDone + set) = value;	// lets the GPU through
+			split = renderer.splitFrame();
+			renderer.gpuWaitLabel(kLabelLightsDone + set, value);
 			renderer.invalidateTextureCache();	// the SPUs wrote the light buffer
-			lastLightBuffer_ = &deferred_.lightHost;
+			lastLightBuffer_ = &deferred_.lightHost[set];
 		} else if (stats_.gbufferDraws) {
 			drawDeferredLights(renderer, camera, frustum);
 			lastLightBuffer_ = &deferred_.lightBuffer;
 		}
 		renderer.gpuMark(kGpuMarkLights);
-		// The base pass redraws the G-buffer's surfaces with the same vertex programs: equal depth.
-		rsxSetDepthFunc(renderer.context(), GCM_LEQUAL);
+		// The base pass redraws the G-buffer's surfaces with the same vertex programs: equal
+		// depth. A split frame's second part starts with depth cleared.
+		if (!split)
+			rsxSetDepthFunc(renderer.context(), GCM_LEQUAL);
 	}
 	drawQueue(renderer, camera);
-	if (deferredFrame_)
+	if (deferredFrame_ && !split)
 		rsxSetDepthFunc(renderer.context(), GCM_LESS);
 	NUCLEUS_STAT(stats_.drawn = drawCount_);
 	drawLightPasses(renderer, camera, frustum);
@@ -526,8 +540,10 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	Result s = d.packed.createRenderTarget(w, h, pitch, true, 3, TextureFormat::Half4);
 	if (ok(s) && !d.packed.tiled())
 		printf("nucleus: deferred lighting on the SPUs: packed G-buffer linear (no tile region)\n");
-	if (ok(s)) s = d.packedHost.createInHostMemory(renderer, w, h, TextureFormat::Half4);
-	if (ok(s)) s = d.lightHost.createInHostMemory(renderer, w, h);
+	for (u32 i = 0; i < 2 && ok(s); ++i) {
+		s = d.packedHost[i].createInHostMemory(renderer, w, h, TextureFormat::Half4);
+		if (ok(s)) s = d.lightHost[i].createInHostMemory(renderer, w, h);
+	}
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[0], BuiltinShaders::Id::GBufferPacked);
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[1], BuiltinShaders::Id::GBufferPackedAlpha);
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[2], BuiltinShaders::Id::GBufferPackedSkinned);
@@ -566,10 +582,12 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 		return s;
 	}
 	// Bits, not colours: read texel for texel (render targets already are).
-	d.packedHost.sampler().filter = TextureFilter::Nearest;
-	d.lightHost.sampler().filter = TextureFilter::Nearest;
+	for (u32 i = 0; i < 2; ++i) {
+		d.packedHost[i].sampler().filter = TextureFilter::Nearest;
+		d.lightHost[i].sampler().filter = TextureFilter::Nearest;
+		*renderer.labelAddress(kLabelLightsDone + i) = 0;
+	}
 	*renderer.labelAddress(kLabelGBufferReady) = 0;
-	*renderer.labelAddress(kLabelLightsDone) = 0;
 	d.jobs = jobs;
 	d.setUsed[0] = d.setUsed[1] = false;
 	d.spuReady = true;
@@ -599,8 +617,10 @@ void Scene::releaseDeferredSpu()
 	d.counters = nullptr;
 	d.jobs = nullptr;
 	d.packed.release();
-	d.packedHost.release();
-	d.lightHost.release();
+	for (u32 i = 0; i < 2; ++i) {
+		d.packedHost[i].release();
+		d.lightHost[i].release();
+	}
 	for (ShaderProgram &p : d.gbufferPacked)
 		p.release();
 	d.clearPackedShader.release();
@@ -700,9 +720,10 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 		Deferred &d = deferred_;
 		renderer.gpuMark(kGpuMarkCopy);
 		constexpr u32 kCopyWords = 1024;
+		const Texture &host = d.packedHost[frame % 2];
 		const u32 words = d.packed.width() * 2;
 		for (u32 x = 0; x < words; x += kCopyWords)
-			rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, d.packedHost.offset() + x * 4, d.packedHost.pitch(), 0,
+			rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, host.offset() + x * 4, host.pitch(), 0,
 								0, d.packed.offset() + x * 4, d.packed.pitch(), 0, 0, std::min(kCopyWords, words - x),
 								d.packed.height(), 4);
 	}
@@ -793,18 +814,18 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		NucleusLightParams *p = job.params<NucleusLightParams>();
 		if (!p || !job.valid())
 			return false;
-		p->packed_ea = reinterpret_cast<uintptr_t>(d.packedHost.data());
-		p->light_ea = reinterpret_cast<uintptr_t>(d.lightHost.data());
+		p->packed_ea = reinterpret_cast<uintptr_t>(d.packedHost[set].data());
+		p->light_ea = reinterpret_cast<uintptr_t>(d.lightHost[set].data());
 		p->ready_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelGBufferReady));
-		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone));
+		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + set));
 		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
 		p->value = value;
 		p->jobs = d.jobsPerFrame;
-		p->pitch = d.lightHost.pitch();
-		p->packed_pitch = d.packedHost.pitch();
+		p->pitch = d.lightHost[set].pitch();
+		p->packed_pitch = d.packedHost[set].pitch();
 		p->max_polls = kLightJobMaxPolls;
-		p->width = static_cast<u16>(d.packedHost.width());
-		p->height = static_cast<u16>(d.packedHost.height());
+		p->width = static_cast<u16>(d.packedHost[set].width());
+		p->height = static_cast<u16>(d.packedHost[set].height());
 		p->tiles_x = static_cast<u16>(d.tilesX);
 		p->first_tile = static_cast<u16>(j * kTilesPerJob);
 		p->tile_count = static_cast<u16>(std::min(kTilesPerJob, d.tiles - j * kTilesPerJob));
@@ -881,8 +902,8 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 		return Result::ErrOutOfMemory;
 	bool written = lastLightBuffer_->readTexels(buffer) && writeFile(prefix, "light.argb", buffer, w * h * 4);
 	if (written && lastSpuFrame_)
-		written = d.packedHost.readTexels(buffer) &&
-				  writeFile(prefix, "gbuffer.half4", buffer, d.packedHost.width() * d.packedHost.height() * 8);
+		written = d.packedHost[d.lastSet].readTexels(buffer) &&
+				  writeFile(prefix, "gbuffer.half4", buffer, w * h * 8);
 	free(buffer);
 	if (written && lastSpuFrame_ && lastSpuLit_) {
 		char path[512];
@@ -1029,7 +1050,9 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 			map->bind(renderer, static_cast<u32>(p.diffuseMap));
 		}
 		if (p.lightBuffer >= 0)
-			(item.deferred ? (spuFrame_ && !spuLightsOnGpu_ ? deferred_.lightHost : deferred_.lightBuffer) : black_)
+			(item.deferred ? (spuFrame_ && !spuLightsOnGpu_ ? deferred_.lightHost[renderer.frameIndex() % 2]
+															: deferred_.lightBuffer)
+						   : black_)
 				.bind(renderer, static_cast<u32>(p.lightBuffer));
 		boundMaterial = mat;
 	}
