@@ -410,22 +410,22 @@ void Renderer::setClearColor(f32 r, f32 g, f32 b, f32 a)
 
 void Renderer::setRenderTarget(u32 index)
 {
-	setSurface(colorOffset_[index], colorPitch_, GCM_SURFACE_X8R8G8B8);
+	setSurface(&colorOffset_[index], &colorPitch_, 1, GCM_SURFACE_X8R8G8B8);
 }
 
-void Renderer::setSurface(u32 colorOffset, u32 colorPitch, u8 colorFormat)
+void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, u32 count, u8 colorFormat)
 {
+	static const u8 kTargets[kMaxRenderTargets] = {
+		GCM_SURFACE_TARGET_0, GCM_SURFACE_TARGET_MRT1, GCM_SURFACE_TARGET_MRT2, GCM_SURFACE_TARGET_MRT3,
+	};
 	gcmSurface sf = {};
 
 	sf.colorFormat = colorFormat;
-	sf.colorTarget = GCM_SURFACE_TARGET_0;
-	sf.colorLocation[0] = GCM_LOCATION_RSX;
-	sf.colorOffset[0] = colorOffset;
-	sf.colorPitch[0] = colorPitch;
-	for (u32 i = 1; i < GCM_MAX_MRT_COUNT; ++i) {
+	sf.colorTarget = kTargets[count - 1];
+	for (u32 i = 0; i < GCM_MAX_MRT_COUNT; ++i) {
 		sf.colorLocation[i] = GCM_LOCATION_RSX;
-		sf.colorOffset[i] = 0;
-		sf.colorPitch[i] = 64;
+		sf.colorOffset[i] = i < count ? colorOffsets[i] : 0;
+		sf.colorPitch[i] = i < count ? colorPitches[i] : 64;
 	}
 
 	sf.depthFormat = GCM_SURFACE_ZETA_Z24S8;
@@ -442,12 +442,29 @@ void Renderer::setSurface(u32 colorOffset, u32 colorPitch, u8 colorFormat)
 	sf.y = 0;
 
 	rsxSetSurface(context_, &sf);
+	// Targets 1-3 are written only where their colour mask allows.
+	static const u32 kMrtMask[kMaxRenderTargets] = { 0, 0x000000f0, 0x00000ff0, 0x0000fff0 };
+	if (count != mrtCount_)
+		rsxSetColorMaskMrt(context_, kMrtMask[count - 1]);
+	mrtCount_ = count;
 }
 
 void Renderer::setRenderTarget(const Texture &target)
 {
-	if (context_ && inFrame_)
-		setSurface(target.offset(), target.pitch(), GCM_SURFACE_A8R8G8B8);	// keeps alpha, unlike the frame
+	const Texture *targets[1] = { &target };
+	setRenderTargets(targets, 1);
+}
+
+void Renderer::setRenderTargets(const Texture *const *targets, u32 count)
+{
+	if (!context_ || !inFrame_ || !targets || count == 0 || count > kMaxRenderTargets)
+		return;
+	u32 offsets[kMaxRenderTargets], pitches[kMaxRenderTargets];
+	for (u32 i = 0; i < count; ++i) {
+		offsets[i] = targets[i]->offset();
+		pitches[i] = targets[i]->pitch();
+	}
+	setSurface(offsets, pitches, count, GCM_SURFACE_A8R8G8B8);	// keeps alpha, unlike the frame
 }
 
 void Renderer::setBackBufferTarget()
@@ -562,6 +579,7 @@ void Renderer::beginFrame()
 
 	setRenderTarget(backBuffer_);
 	rsxSetCallCommand(context_, stateBufferOffset_);
+	mrtCount_ = 1;	// the default state masks targets 1-3
 	applyCullMode();
 
 	// Mesh and texture data is written by the PPU between frames; drop stale cache lines once

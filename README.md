@@ -244,8 +244,9 @@ when the system ended it).
   bank)` makes a texture to draw into with `setRenderTarget()`, `setBackBufferTarget()`
   returns to the frame; call `invalidateTextureCache()` before sampling it. Give it a tile
   region (`tiled = true`): the RSX draws into and reads linear memory several times slower.
-  `bindDepthTexture(unit)` binds the depth buffer for reading as a texture. The renderer draws
-  into one target at a time; see the notes on drawing into several (MRT).
+  `bindDepthTexture(unit)` binds the depth buffer for reading as a texture.
+  `setRenderTargets(targets, count)` draws into up to 4 at once, fragment output `COLORi` into
+  `targets[i]`; see the notes for the two rules that keep the RSX from faulting.
 - GPU faults: on a graphics exception, or when a wait for the GPU runs past 3 seconds, the
   renderer logs `nucleus: GPU stalled ...` and the application quits (`Renderer::stalled()`)
   instead of hanging. Build with `make DEBUG_RSX=1` (after `make clean`) and the GPU also writes

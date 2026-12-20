@@ -118,11 +118,16 @@ public:
 	// Render targets, inside a frame. setRenderTarget draws into a texture made with
 	// Texture::createRenderTarget (of the frame's size), keeping the frame's depth buffer;
 	// setBackBufferTarget() returns to the frame. Before sampling a target drawn this frame,
-	// call invalidateTextureCache(). One target at a time (see the README on drawing into
-	// several at once).
+	// call invalidateTextureCache().
 	void setRenderTarget(const class Texture &target);
+	// Several targets at once (MRT, count 1 to kMaxRenderTargets): fragment program output
+	// COLORi goes to targets[i]. The RSX faults on the first draw unless the fragment program
+	// declares registers up to R(count) (it exports targets 1-3 from R2-R4; a program writing
+	// fewer outputs than count: rsx-cgc -regcount count + 1), and unless the alpha test is off.
+	static constexpr u32 kMaxRenderTargets = 4;
+	void setRenderTargets(const class Texture *const *targets, u32 count);
 	void setBackBufferTarget();
-	// Clears the colour of the current target to argb (0xAARRGGBB).
+	// Clears the colour of the current targets (all of them) to argb (0xAARRGGBB).
 	void clearTarget(u32 argb);
 	void invalidateTextureCache();
 	// Binds the frame's depth buffer (Z24S8) to a fragment texture unit as an A8R8G8B8 texture,
@@ -188,7 +193,7 @@ private:
 	void recordDefaultState();
 	void initFlip();
 	void setRenderTarget(u32 index);
-	void setSurface(u32 colorOffset, u32 colorPitch, u8 colorFormat);
+	void setSurface(const u32 *colorOffsets, const u32 *colorPitches, u32 count, u8 colorFormat);
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();
@@ -230,6 +235,7 @@ private:
 	PresentMode presentMode_ = PresentMode::Fifo;
 	bool inFrame_ = false;
 	bool stalled_ = false;
+	u32 mrtCount_ = 1;	// targets of the current surface (their colour mask is set)
 	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;
 	RenderStats lastStats_;
