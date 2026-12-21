@@ -33,10 +33,9 @@ constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
 constexpr u32 kGpuMarkShadows = 6;	// the shadow map drawn
 
-// Shadow map depth bias, against surfaces shadowing themselves: for the receivers, in texels of
-// their cascade (converted to its depth), and slope-scaled polygon offset while drawing the
-// casters.
-constexpr f32 kShadowBiasTexels = 1.5f;
+// Against surfaces shadowing themselves: the receivers look up their position moved along the
+// normal by this many texels of their cascade, the casters draw with slope-scaled polygon offset.
+constexpr f32 kShadowNormalOffset = 1.5f;
 constexpr f32 kShadowSlope = 1.5f;
 constexpr f32 kShadowUnits = 4.0f;
 
@@ -1212,26 +1211,31 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 			Matrix4::orthographic(cx[i] - cr[i], cx[i] + cr[i], cy[i] - cr[i], cy[i] + cr[i], nearest, farthest);
 	shadows_.bounds = Matrix4::orthographic(minX, maxX, minY, maxY, nearest, farthest) * lightView;
 
-	// View space -> light space: x, -y (rows top down), depth (-z - nearest) / range in [0, 1].
+	// View space -> light space: x / count, -y (rows top down), depth (-z - nearest) / range.
 	const Matrix4 m = lightView * invView;
+	const f32 inv = 1.0f / static_cast<f32>(count);
 	for (u32 c = 0; c < 4; ++c) {
 		const Vector4 col = m.getCol(c);
-		f.shadowX[c] = col.getX();
+		f.shadowX[c] = col.getX() * inv;
 		f.shadowY[c] = -col.getY();
 		f.shadowZ[c] = (-col.getZ() - (c == 3 ? nearest : 0.0f)) / range;
 	}
-	// Cascade i: u = (x - (cx - r)) / 2r, v = (-y + (cy + r)) / 2r, its bias in depth.
+	// Cascade i, its map at x = i / count in the atlas: u = (i + (x - (cx - r)) / 2r) / count,
+	// v = (-y + (cy + r)) / 2r; the normal offset in view units. Constants 1-3 hold the change
+	// from the cascade before, so the shader adds those it has passed.
+	f32 prev[4] = {};
 	for (u32 i = 0; i < kMaxShadowCascades; ++i) {
 		const u32 k = std::min(i, count - 1);
 		const f32 scale = 0.5f / cr[k];
-		f.shadowCascade[i][0] = scale;
-		f.shadowCascade[i][1] = (cr[k] - cx[k]) * scale;
-		f.shadowCascade[i][2] = (cy[k] + cr[k]) * scale;
-		f.shadowCascade[i][3] = kShadowBiasTexels * 2.0f * cr[k] / static_cast<f32>(shadows_.size) / range;
+		const f32 cur[4] = { scale, (static_cast<f32>(k) + (cr[k] - cx[k]) * scale) * inv, (cy[k] + cr[k]) * scale,
+							 kShadowNormalOffset * 2.0f * cr[k] / static_cast<f32>(shadows_.size) };
+		for (u32 j = 0; j < 4; ++j) {
+			f.shadowCascade[i][j] = cur[j] - prev[j];
+			prev[j] = cur[j];
+		}
 	}
 	for (u32 i = 0; i < 3; ++i)
 		f.shadowSplits[i] = i + 1 < count ? split[i + 1] : 1e30f;
-	f.shadowSplits[3] = 1.0f / static_cast<f32>(count);
 	// 1 up to 90 % of the distance, 0 at it.
 	f.shadowFade[0] = -10.0f / dist;
 	f.shadowFade[1] = 10.0f;

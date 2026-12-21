@@ -225,6 +225,8 @@ after the frame, and `onShutdown()` runs before the engine shuts down.
     size (a shadow map), `clearDepth()` clears it. Sampled with `tex2Dproj`, a Depth24 texture
     compares in hardware: 1 where the reference depth is at most the stored one, 0 behind it;
     with a bilinear filter the 4 nearest results are blended.
+  - `setViewport(x, y, w, h)` draws only into a rectangle of the current target (one tile of a
+    shadow atlas) until the next target change.
 - **Debug readback** (`make DEBUG=1`): `readFrame(rgb)` copies the last frame shown.
 - **Split frames.** `splitFrame()` lets the GPU overlap work it would otherwise wait for (see
   DeferredSpu):
@@ -332,31 +334,36 @@ Its falloff `(1 - (d / range)²)²` reaches zero at the range.
   48 MB host buffer. `setSpuLightsOnGpu(true)` lights the packed G-buffer on the GPU, for
   comparing.
 
-**Shadows** of the directional light (`initShadows(renderer, size = 1024)` first, then
-`directional.castShadows`): each frame draws a shadow map from the light, in every lighting
-mode.
+**Shadows** of the directional light (`initShadows(renderer, size = 1024, cascades = 3)` first,
+then `directional.castShadows`): each frame draws cascaded shadow maps from the light, in every
+lighting mode.
 
-- The map covers the camera's view up to `directional.shadowDistance` (40 by default); beyond
-  that everything is lit. A shorter distance gives sharper shadows.
-- It moves in whole texels, so shadow edges keep still while the camera moves.
+- The maps cover the camera's view up to `directional.shadowDistance` (40 by default) and fade
+  out over its last tenth; beyond it everything is lit.
+- The distance is split into the cascades (up to 4), near ones cover less and are sharper.
+  `directional.shadowSplit` sets the split: 0 even, 1 logarithmic, 0.75 by default.
+- Each cascade moves in whole texels, so shadow edges keep still while the camera moves.
+- Receivers look up the map at a point moved 1.5 texels along their normal (normal offset),
+  so lit surfaces have no acne and shadows still touch their casters.
 - Casters: opaque and alpha-tested objects whose material has `castShadows` (alpha-tested ones
   with their holes). Turn it off for objects that cannot shadow anything, such as a flat floor:
   they would only fill the map.
 - Receivers: shaders that declare `shadowMap` (built-in `Lit`, `LitSkinned`). The shadow
   darkens the directional light's diffuse and specular, not ambient or point lights.
-- A size x size depth texture in RSX memory: 4 MB at 1024.
+- One depth texture with the cascades side by side, (size x cascades) x size in RSX memory:
+  12 MB for 3 at 1024.
 
-camera_demo `--bench`: 960x1080, 39 of the 112 lights in view, shadows on (1024 map, 81
-casters), GPU time per frame.
+camera_demo `--bench`: 960x1080, 39 of the 112 lights in view, shadows on (3 cascades of 1024,
+99 caster draws), GPU time per frame.
 
 | Mode | GPU | Of which |
 |---|---|---|
-| Forward | 9.5 ms | shadow map 0.25 |
-| Deferred | 6.1 ms | G-buffer 0.5, lights 3.9, base 1.7 (shadow map 0.25) |
-| DeferredSpu | 4.3 ms | G-buffer and copy 2.6, base 1.7 (shadow map 0.25) |
+| Forward | 10.1 ms | shadow maps 0.76 |
+| Deferred | 6.8 ms | G-buffer 0.5, lights 3.9, base 2.3 (shadow maps 0.76) |
+| DeferredSpu | 5.0 ms | G-buffer and copy 2.6, base 2.3 (shadow maps 0.76) |
 
-Shadows add about 0.75 ms in each mode: 0.25 ms for the map, the rest for the lookup in the
-base pass.
+Shadows add about 1.4 ms in each mode: 0.76 ms for the maps, the rest for the lookup in the
+base pass. A single 1024 map (`cascades = 1`) costs about 0.25 ms.
 
 The SPUs spend about 16 ms in all on the light jobs, spread over 5 SPUs. Their light buffer is
 at most 1/255 from an exact reference.
