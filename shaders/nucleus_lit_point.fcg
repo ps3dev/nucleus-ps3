@@ -2,6 +2,10 @@
 // (ONE, ONE) over the lit base pass. Runs with nucleus_lit.vcg, which passes the light in:
 //   lightPosition: view space xyz, w = 1 / range^2
 //   lightColor:    rgb, premultiplied by intensity
+//   lightSpot:     NUCLEUS_SPOT (nucleus_lit_spot.fcg) only: a spot light's cone, xyz = its
+//                  direction (view space, the way the light travels) * a, w = b; the cone
+//                  factor saturate(cos * a + b)^2 fades from 1 inside the inner angle to 0 at
+//                  the outer one. Point lights go without it: 3 fewer instructions.
 // Falloff (1 - (d / range)^2)^2 reaches exactly zero at range, so the pass adds nothing
 // outside the light's sphere. The only uniform is the diffuse map (a texture unit, nothing
 // to patch per light); it multiplies the material's diffuse colour as in the base pass.
@@ -12,11 +16,14 @@
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
-		  float4 materialSpecular : TEXCOORD2,
 		  float4 lightPosition : TEXCOORD3,
 		  float4 lightColor : TEXCOORD4,
-		  float2 uv : TEXCOORD5,
+		  float3 uvs : TEXCOORD5,	// uv, shininess
 		  float4 materialDiffuse : COLOR0,
+		  float4 materialSpecular : COLOR1,
+#ifdef NUCLEUS_SPOT
+		  float4 lightSpot : TEXCOORD2,
+#endif
 #ifdef NUCLEUS_NORMAL_MAP
 		  float3 tangent : TEXCOORD6,
 		  float3 bitangent : TEXCOORD7,
@@ -25,6 +32,8 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform sampler2D diffuseMap,
 		  out float4 oColor : COLOR0)
 {
+	float2 uv = uvs.xy;
+	float shininess = uvs.z;
 #ifdef NUCLEUS_NORMAL_MAP
 	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
 #else
@@ -34,9 +43,12 @@ void main(float3 viewPos : TEXCOORD0,
 	float3 d = lightPosition.xyz - viewPos;
 	float3 l = normalize(d);
 	float3 h = normalize(l + v);
-	float4 k = lit(dot(n, l), dot(n, h), materialSpecular.w);
+	float4 k = lit(dot(n, l), dot(n, h), shininess);
 
 	float window = saturate(1.0f - dot(d, d) * lightPosition.w);
+#ifdef NUCLEUS_SPOT
+	window *= saturate(lightSpot.w - dot(l, lightSpot.xyz));
+#endif
 	float3 c = lightColor.rgb * (window * window);
 	// Alpha is the surface's, as in the base pass: an alpha-tested material drops the same
 	// pixels here. The blend keeps the frame's alpha (ZERO, ONE), so it is not added.

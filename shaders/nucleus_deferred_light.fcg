@@ -4,12 +4,16 @@
 // Halved so an A8R8G8B8 buffer holds up to twice full light; the material pass doubles it.
 // Light and falloff as in nucleus_lit_point.fcg:
 //   lightPosition: view space xyz, w = 1 / range^2      lightColor: rgb * intensity
+//   lightSpot: NUCLEUS_SPOT (nucleus_deferred_spot.fcg) only, the cone (nucleus_lit_point.fcg)
 // depthBuffer: the Z24S8 depth buffer read as A8R8G8B8 (Renderer::bindDepthTexture).
 // deferredParams: P00, P11, (P22 - 1) / 2, P23 / 2: view distance = w / (depth + z).
 
 void main(float2 ndc : TEXCOORD0,
 		  float4 lightPosition : TEXCOORD3,
 		  float4 lightColor : TEXCOORD4,
+#ifdef NUCLEUS_SPOT
+		  float4 lightSpot : TEXCOORD2,
+#endif
 		  uniform sampler2D normalBuffer,
 		  uniform sampler2D depthBuffer,
 		  uniform float4 deferredParams,
@@ -35,6 +39,9 @@ void main(float2 ndc : TEXCOORD0,
 	float4 k = lit(dot(n, l), dot(n, h), shininess);
 
 	float window = saturate(1.0f - dot(dl, dl) * lightPosition.w);
+#ifdef NUCLEUS_SPOT
+	window *= saturate(lightSpot.w - dot(l, lightSpot.xyz));
+#endif
 	float3 c = lightColor.rgb * (window * window * 0.5f);
 	oColor = float4(c * k.y, dot(c, float3(1.0f / 3.0f)) * k.z);
 }

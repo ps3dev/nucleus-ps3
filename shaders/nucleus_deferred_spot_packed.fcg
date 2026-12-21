@@ -1,0 +1,3 @@
+// nucleus_deferred_light_packed.fcg for spot lights: times the cone factor.
+#define NUCLEUS_SPOT
+#include "nucleus_deferred_light_packed.fcg"

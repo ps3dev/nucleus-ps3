@@ -5,13 +5,16 @@
 void main(float3 position : POSITION,
 		  uniform float4 lightPosition,
 		  uniform float4 lightColor,
+		  uniform float4 lightSpot,
 		  out float4 oPosition : POSITION,
 		  out float2 oNdc : TEXCOORD0,
 		  out float4 oLightPosition : TEXCOORD3,
-		  out float4 oLightColor : TEXCOORD4)
+		  out float4 oLightColor : TEXCOORD4,
+		  out float4 oLightSpot : TEXCOORD2)
 {
 	oPosition = float4(position.xy, 0.0f, 1.0f);
 	oNdc = position.xy;
 	oLightPosition = lightPosition;
 	oLightColor = lightColor;
+	oLightSpot = lightSpot;
 }

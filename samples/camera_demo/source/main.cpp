@@ -1,15 +1,16 @@
 // camera_demo — gamepad fly camera in a lit scene.
 //   A row of the six primitives, a parent/child "orrery" (sun -> planet -> moon) and a wide
-//   field of cubes, lit by a directional light and twelve point lights (one additive pass
-//   each, multi-pass forward): three coloured lights circle the row (small unlit spheres show
-//   where they are), one sits in the sun and eight hover over the field of cubes.
+//   field of cubes, lit by a directional light, twelve point lights and four spot lights (one
+//   additive pass each, multi-pass forward): three coloured lights circle the row (small unlit
+//   spheres show where they are), one sits in the sun, eight hover over the field of cubes, and
+//   the spot lights hang over the row, sweeping the floor and the fence.
 //   The floor has a checker and the six primitives a grid texture (D-pad right: off/on), lit
 //   in the base pass and every point light pass.
 //   Transparency: an alpha-tested, double-sided fence behind the row (lit, point lights
 //   included), three overlapping tinted glass panes in front of it (alpha blended, sorted back
 //   to front) and an additive halo around each orbiting light.
-//   Cross cycles the point lights: the twelve, the twelve and a swarm of 100 small moving lights
-//   over the field of cubes (a load for the deferred modes), none.
+//   Cross cycles the point lights: the twelve and the spots, those and a swarm of 100 small
+//   moving lights over the field of cubes (a load for the deferred modes), none.
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //   D-pad left switches the point lights between forward (a pass per light) and deferred
 //   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
@@ -20,10 +21,14 @@
 //   light buffer goes to <dir>nucleus-<n>-<mode>-light.argb (Scene::dumpLighting; the SPU
 //   frame adds its G-buffer and lights). <dir>: the program's first argument, by default
 //   /host_root/tmp/ (the host's /tmp under ps3run).
-//   --bench (any argument): a fixed benchmark for comparing builds (make DEBUG=1 for the
-//   numbers): the camera over the field with the swarm on, the animation frozen, each lighting
-//   mode in turn for kBenchLines perf lines, then the SPU part of the L3 dump, then quit.
+//   --bench: a fixed benchmark tour for comparing builds (debug builds only, make DEBUG=1;
+//   ignored otherwise): every light on, the animation frozen, the camera visits kBenchStops views; at
+//   each it runs every lighting mode for kBenchLines perf lines, prints "bench: <view> <mode>
+//   gpu <ms>" and writes the frame to <dir>nucleus-bench-<view>-<mode>.ppm. After the first
+//   view (over the field, where the swarm lights most tiles) comes the SPU part of the L3
+//   dump. Then it quits.
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
+//   --no-spots: without the spot lights (for comparing with builds before them).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -84,7 +89,10 @@ const Color kFieldLightColors[kFieldLights] = {
 // The swarm: small lights circling over the field of cubes, on a 10 x 10 grid.
 constexpr u32 kSwarmLights = 100;
 constexpr u32 kFirstSwarmLight = kFirstFieldLight + kFieldLights;
-static_assert(kFirstSwarmLight + kSwarmLights <= kMaxPointLights, "the scene holds every light");
+// Spot lights: four lamps over the row of shapes, sweeping the floor and the fence.
+constexpr u32 kSpotLights = 4;
+constexpr u32 kFirstSpotLight = kFirstSwarmLight + kSwarmLights;
+static_assert(kFirstSpotLight + kSpotLights <= kMaxPointLights, "the scene holds every light");
 
 // A saturated colour around the hue circle, h in [0, 1).
 Color hueColor(f32 h)
@@ -97,8 +105,17 @@ Color hueColor(f32 h)
 class CameraDemo : public Application {
 public:
 	void setDumpDir(const char *dir) { snprintf(dumpDir_, sizeof(dumpDir_), "%s", dir); }
-	void setBench() { bench_ = true; }
+	// --bench measures: a debug build only (the stats it reads stay unset otherwise).
+	void setBench()
+	{
+#ifdef NUCLEUS_DEBUG
+		bench_ = true;
+#else
+		printf("bench: needs a debug build (make DEBUG=1); ignored\n");
+#endif
+	}
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
+	void setNoSpots() { noSpots_ = true; }
 	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
 
 protected:
@@ -116,6 +133,10 @@ protected:
 			r = BuiltinShaders::load(litNormalMap_, BuiltinShaders::Id::LitNormalMap);
 		if (ok(r))
 			r = BuiltinShaders::load(litPointNormalMap_, BuiltinShaders::Id::LitPointNormalMap);
+		if (ok(r))
+			r = BuiltinShaders::load(litSpot_, BuiltinShaders::Id::LitSpot);
+		if (ok(r))
+			r = BuiltinShaders::load(litSpotNormalMap_, BuiltinShaders::Id::LitSpotNormalMap);
 		if (ok(r))
 			r = createMeshes();
 		if (ok(r))
@@ -162,11 +183,12 @@ protected:
 		warmMat_.diffuse = Color(1.0f, 0.75f, 0.45f);
 		coolMat_.shader = &lit_;
 		coolMat_.diffuse = Color(0.55f, 0.75f, 1.0f);
-		// Point lights: each lit material draws one additive pass per light that reaches it.
-		for (Material *m : { &floorMat_, &shapeMat_, &warmMat_, &coolMat_ })
+		// Point and spot lights: each lit material draws one additive pass per light that reaches it.
+		for (Material *m : { &floorMat_, &shapeMat_, &warmMat_, &coolMat_, &fenceMat_ }) {
 			m->lightShader = &litPoint_;
+			m->spotShader = &litSpot_;
+		}
 		fenceMat_.shader = &lit_;
-		fenceMat_.lightShader = &litPoint_;
 		fenceMat_.diffuseMap = &fenceTex_;
 		fenceMat_.uvTransform = Vector4(8.0f, 1.25f, 0.0f, 0.0f);	// 32 x 5 cells
 		fenceMat_.blend = BlendMode::AlphaTest;
@@ -201,11 +223,9 @@ protected:
 		camera_.lookAt(Point3(6.0f, 6.5f, 13.0f), Point3(0.0f, 0.0f, 0.0f));
 		fly_.setHome(camera_.position(), camera_.orientation());
 		if (bench_) {
-			// Over the field, where the swarm lights most tiles.
-			camera_.lookAt(Point3(13.5f, 7.8f, 11.7f), Point3(13.5f - 6.4f, 7.8f - 1.1f, 11.7f - 7.6f));
 			setPointLights(true, true);
 			paused_ = true;
-			setBenchMode(0);
+			setBenchStop(0);
 		}
 		return Result::Ok;
 	}
@@ -217,15 +237,38 @@ protected:
 		swarmOn_ = swarm;
 		for (u32 i = 0; i < kFirstSwarmLight; ++i)
 			scene_.lighting().points[i].enabled = on;
+		for (u32 i = 0; i < kSpotLights; ++i)
+			scene_.lighting().points[kFirstSpotLight + i].enabled = on && !noSpots_;
 		for (u32 i = 0; i < kSwarmLights; ++i)
 			scene_.lighting().points[kFirstSwarmLight + i].enabled = swarm;
 		for (SceneNode *m : markers_)
 			m->setVisible(on);
 	}
 
-	// --bench: forward, deferred, deferred-spu lit by the GPU, deferred-spu.
+	// --bench: the views, each in forward, deferred, deferred-spu lit by the GPU, deferred-spu.
+	struct BenchStop {
+		const char *name;
+		Point3 eye, target;
+	};
+	static constexpr u32 kBenchStops = 4;
 	static constexpr u32 kBenchModes = 4;
 	static constexpr u32 kBenchLines = 2;	// perf lines per mode (120 frames each), the last counts
+	static const BenchStop &benchStop(u32 i)
+	{
+		static const BenchStop kStops[kBenchStops] = {
+			{"field", Point3(13.5f, 7.8f, 11.7f), Point3(7.1f, 6.7f, 4.1f)},		// the swarm over the cubes
+			{"row", Point3(6.0f, 6.5f, 13.0f), Point3(0.0f, 0.0f, 0.0f)},		// the start view
+			{"fence", Point3(-3.0f, 1.2f, 4.5f), Point3(1.0f, 0.6f, -3.6f)},	// low, at the fence
+			{"overview", Point3(0.0f, 32.0f, 30.0f), Point3(0.0f, 0.0f, 8.0f)},	// from high above
+		};
+		return kStops[i];
+	}
+	void setBenchStop(u32 stop)
+	{
+		benchStop_ = stop;
+		camera_.lookAt(benchStop(stop).eye, benchStop(stop).target);
+		setBenchMode(0);
+	}
 	void setBenchMode(u32 step)
 	{
 		scene_.setSpuLightsOnGpu(step == 2);
@@ -235,18 +278,36 @@ protected:
 		benchStep_ = step;
 		benchLines_ = 0;
 	}
-	void benchLine()
+	void benchLine(f32 gpuMs)
 	{
 		if (!bench_ || benchStep_ >= kBenchModes || ++benchLines_ < kBenchLines)
 			return;
+		printf("bench: %s %s gpu %.2f\n", benchStop(benchStop_).name, modeName(), gpuMs);
+		benchShot_ = true;	// onUpdate takes the screenshot (not inside a frame), then benchNext()
+	}
+	void benchNext()
+	{
+		char name[64];
+		snprintf(name, sizeof(name), "bench-%s-%s", benchStop(benchStop_).name,
+				 benchStep_ == 0 ? "forward" : benchStep_ == 1 ? "deferred" : benchStep_ == 2 ? "gpu-lights" : "spu");
+		screenshot(name);
+		benchShot_ = false;
 		if (benchStep_ + 1 < kBenchModes) {
 			setBenchMode(benchStep_ + 1);
+		} else if (benchStop_ == 0 && scene_.deferredSpuReady()) {
+			benchStep_ = kBenchModes;	// the SPU frame's dump (a reference can be computed from it), then nextBenchStop()
+			startDump(kDumpSteps - 1);
 		} else {
-			benchStep_ = kBenchModes;	// then the SPU frame's dump (a reference can be computed from it); it quits
-			if (scene_.deferredSpuReady())
-				startDump(kDumpSteps - 1);
-			else
-				quit();
+			nextBenchStop();
+		}
+	}
+	void nextBenchStop()
+	{
+		if (benchStop_ + 1 < kBenchStops) {
+			setBenchStop(benchStop_ + 1);
+		} else {
+			printf("bench: done\n");
+			quit();
 		}
 	}
 
@@ -262,6 +323,8 @@ protected:
 		for (Mesh &m : meshes_)
 			m.release();
 		litPointNormalMap_.release();
+		litSpotNormalMap_.release();
+		litSpot_.release();
 		litNormalMap_.release();
 		litPoint_.release();
 		lit_.release();
@@ -283,11 +346,13 @@ protected:
 				screenshot();
 			}
 		}
+		if (benchShot_)
+			benchNext();
 		if (dumpStep_ >= 0)
 			continueDump();
 		if (in.pressed(BtnLeft) && dumpStep_ < 0) {
-			// forward -> deferred -> deferred-spu lit by the GPU (the packed G-buffer, for comparing)
-			// -> deferred-spu (when available)
+			// forward -> deferred -> deferred-spu lit by the GPU (the packed G-buffer, for comparing;
+			// debug builds) -> deferred-spu (when available)
 			const LightingMode m = scene_.lightingMode();
 			if (m == LightingMode::Forward) {
 				scene_.setLightingMode(LightingMode::Deferred);
@@ -340,8 +405,9 @@ protected:
 			animate(dt);
 	}
 
-	// L3 (click): the frame on screen to <dir>nucleus-shot-<n>.ppm.
-	void screenshot()
+	// L3 (click): the frame on screen to <dir>nucleus-shot-<n>.ppm; named: to <dir>nucleus-<name>.ppm,
+	// without the shadow map.
+	void screenshot(const char *name = nullptr)
 	{
 		Renderer &r = renderer();
 		const u32 w = r.width(), h = r.height();
@@ -352,7 +418,10 @@ protected:
 			return;
 		}
 		char path[320];
-		snprintf(path, sizeof(path), "%snucleus-shot-%u.ppm", dumpDir_, ++shotCount_);
+		if (name)
+			snprintf(path, sizeof(path), "%snucleus-%s.ppm", dumpDir_, name);
+		else
+			snprintf(path, sizeof(path), "%snucleus-shot-%u.ppm", dumpDir_, ++shotCount_);
 		FILE *f = fopen(path, "wb");
 		bool written = f != nullptr;
 		if (f) {
@@ -368,6 +437,8 @@ protected:
 		}
 		free(pixels);
 		printf("screenshot: %s %s (%s)\n", path, written ? "written" : "failed", modeName());
+		if (name)
+			return;
 		snprintf(path, sizeof(path), "%snucleus-shot-%u-", dumpDir_, shotCount_);
 		const Result s = scene_.dumpShadows(r, path);
 		if (s != Result::ErrInvalidArgument)
@@ -418,10 +489,8 @@ protected:
 		scene_.setLightingMode(dumpSavedMode_);
 		paused_ = dumpSavedPaused_;
 		dumpStep_ = -1;
-		if (bench_) {
-			printf("bench: done\n");
-			quit();
-		}
+		if (bench_)
+			nextBenchStop();
 	}
 
 	// The lighting mode's name, for the overlay's short label and the console log.
@@ -443,6 +512,9 @@ protected:
 	// first kFramesSettle frames are skipped: their stats are of frames drawn in the old mode.
 	void logPerf()
 	{
+#ifndef NUCLEUS_DEBUG
+		return;	// nothing measured
+#endif
 		static constexpr u32 kPerfFrames = 120;
 		static constexpr u32 kFramesSettle = 4;
 		const char *mode = modeName();
@@ -483,8 +555,9 @@ protected:
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
 			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
+		const f32 gpuMs = perf_.total / n;
 		perf_ = Perf{};
-		benchLine();
+		benchLine(gpuMs);
 	}
 
 	void onRender(f32) override
@@ -498,13 +571,18 @@ protected:
 		t.setColor(0.6f, 0.9f, 1.0f);
 		y = t.print(0, y, "nucleus camera_demo - fly camera, forward / deferred lights");
 		t.setColor(1.0f, 1.0f, 1.0f);
+#ifdef NUCLEUS_DEBUG
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
 					 st.nodes, st.candidates, st.culled, st.drawn, st.dropped);
+#endif
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
 					 scene_.lighting().directional.enabled ? "on" : "off",
-					 swarmOn_ ? "112" : pointLightsOn_ ? "12" : "off",
+					 !pointLightsOn_ ? "off"
+					 : swarmOn_		 ? (noSpots_ ? "112" : "112 + 4 spots")
+									 : (noSpots_ ? "12" : "12 + 4 spots"),
 					 shininess_, textures_ == 0 ? "on, normal maps" : textures_ == 1 ? "on" : "off");
+#ifdef NUCLEUS_DEBUG
 		const bool deferred = scene_.lightingMode() != LightingMode::Forward;
 		if (deferred) {
 			y = t.printf(0, y, "%s  g-buffer draws %u  lights %u  forward light passes %u",
@@ -527,6 +605,12 @@ protected:
 			y = t.printf(0, y, "FORWARD  light passes %u  light draws %u", st.lightPasses, st.lightDraws);
 			y = t.printf(0, y, "gpu scene %5.2f ms", st.gpuTotalMs);
 		}
+#else
+		// The stats and times are measured in debug builds only: just the mode.
+		y = t.print(0, y, scene_.lightingMode() == LightingMode::Forward	 ? "FORWARD"
+						  : scene_.lightingMode() == LightingMode::Deferred ? "DEFERRED"
+																			 : "DEFERRED SPU");
+#endif
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
 		const Vector3 up = camera_.up();
@@ -552,6 +636,7 @@ private:
 		for (Material *m : { &floorMat_, &shapeMat_ }) {
 			m->shader = normalMaps ? &litNormalMap_ : &lit_;
 			m->lightShader = normalMaps ? &litPointNormalMap_ : &litPoint_;
+			m->spotShader = normalMaps ? &litSpotNormalMap_ : &litSpot_;
 		}
 		floorMat_.normalMap = &floorNormalTex_;
 		shapeMat_.normalMap = &gridNormalTex_;
@@ -694,6 +779,15 @@ private:
 			p.range = 6.0f;
 			p.enabled = false;	// Cross
 		}
+		for (u32 i = 0; i < kSpotLights; ++i) {
+			PointLight &p = lighting.points[kFirstSpotLight + i];
+			p.color = i % 2 ? Color(0.8f, 0.9f, 1.0f) : Color(1.0f, 0.85f, 0.6f);
+			p.intensity = 2.0f;
+			p.range = 12.0f;
+			p.spotAngle = degToRad(22.0f);
+			p.spotSoftness = 0.3f;
+			p.enabled = !noSpots_;
+		}
 		placeLights();
 
 		// Wide field of cubes: most are outside the view at any time.
@@ -738,6 +832,13 @@ private:
 			scene_.lighting().points[kFirstSwarmLight + i].position =
 				Point3(cx + 3.0f * cosf(a), 1.2f + 0.6f * sinf(a * 1.7f), cz + 3.0f * sinf(a));
 		}
+		// The spot lights hang over the row and sweep sideways, down onto the floor and the fence.
+		for (u32 i = 0; i < kSpotLights; ++i) {
+			PointLight &p = scene_.lighting().points[kFirstSpotLight + i];
+			const f32 a = time_ * 0.7f + static_cast<f32>(i) * 1.9f;
+			p.position = Point3((static_cast<f32>(i) - 1.5f) * 3.0f, 5.5f, 1.0f);
+			p.direction = Vector3(0.45f * sinf(a), -1.0f, -0.4f);
+		}
 	}
 
 	ShaderProgram unlit_;
@@ -745,6 +846,8 @@ private:
 	ShaderProgram litPoint_;
 	ShaderProgram litNormalMap_;
 	ShaderProgram litPointNormalMap_;
+	ShaderProgram litSpot_;
+	ShaderProgram litSpotNormalMap_;
 	Mesh meshes_[MeshCount];
 	Texture floorTex_;
 	Texture gridTex_;
@@ -786,6 +889,9 @@ private:
 	TextureOptions colorOptions_;
 	u32 benchStep_ = 0;
 	u32 benchLines_ = 0;
+	u32 benchStop_ = 0;
+	bool benchShot_ = false;
+	bool noSpots_ = false;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
@@ -808,6 +914,8 @@ int main(int argc, const char **argv)
 			demo.setBench();
 		else if (strcmp(argv[i], "--dxt") == 0)
 			demo.setCompressed();
+		else if (strcmp(argv[i], "--no-spots") == 0)
+			demo.setNoSpots();
 		else
 			demo.setDumpDir(argv[i]);
 	}

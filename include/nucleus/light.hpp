@@ -10,7 +10,7 @@ namespace nucleus {
 
 class SceneNode;
 
-// Point lights a scene holds. What one that reaches the view costs depends on the lighting
+// Point and spot lights a scene holds (a spot light is a PointLight with a cone). What one that reaches the view costs depends on the lighting
 // mode (see Scene): Forward, an additive pass over the objects inside its range; Deferred, a
 // screen rectangle drawn into the light buffer; DeferredSpu, a place in the light lists of the
 // SPU tiles it reaches. Many lights suit the deferred modes.
@@ -34,12 +34,22 @@ struct DirectionalLight {
 
 // Light radiating from a point, fading to exactly zero at range.
 // Falloff: (1 - (d / range)^2)^2, a smooth window that needs no cut-off test in the shader.
+// A spot light (spotAngle > 0) shines only into a cone around direction: full inside
+// spotAngle * (1 - spotSoftness) from its axis, fading to nothing at spotAngle (the factor
+// saturate((cos - cos outer) / (cos inner - cos outer))^2). It is drawn with spot shaders
+// (Material::spotShader) and culled and scissored by a sphere around its cone: a narrow cone
+// covers fewer pixels than a point light of the same range.
 struct PointLight {
 	Point3 position = Point3(0.0f);	// world space, or the node's local space when node is set
 	Color color = Colors::White;
 	f32 intensity = 1.0f;
 	f32 range = 10.0f;				// > 0
 	bool enabled = false;
+	// The cone's axis, the way the light travels (world space, or the node's local space when
+	// node is set); its length does not matter.
+	Vector3 direction = Vector3(0.0f, -1.0f, 0.0f);
+	f32 spotAngle = 0.0f;			// the cone's half angle in radians, below pi; 0: a point light
+	f32 spotSoftness = 0.25f;		// the part of spotAngle over which the light fades (0..1)
 	// Optional: the light follows this node (not owned; clear it before destroying the node).
 	const SceneNode *node = nullptr;
 };

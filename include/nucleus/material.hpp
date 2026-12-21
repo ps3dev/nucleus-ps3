@@ -33,6 +33,9 @@ enum class BlendMode : u8 {
 // Point lights: when lightShader is set, every point light whose range reaches the object
 // draws it once more with lightShader, blended additively over the shader's result (same
 // constants as above, plus lightPosition and lightColor). nullptr: no point lighting.
+// Spot lights (PointLight::spotAngle > 0) draw with spotShader instead (also lightSpot, the
+// cone: BuiltinShaders LitSpot and its twins); nullptr: with lightShader, which lights them
+// as point lights unless it applies lightSpot itself.
 // AlphaBlend and Additive materials get no point light passes.
 // blend: see BlendMode. Blended materials are drawn back to front by bounding sphere centre,
 // after every opaque and alpha-tested one; overlapping blended objects can still sort wrong.
@@ -45,6 +48,7 @@ public:
 
 	ShaderProgram *shader = nullptr;
 	ShaderProgram *lightShader = nullptr;
+	ShaderProgram *spotShader = nullptr;
 	const Texture *diffuseMap = nullptr;	// not owned
 	const Texture *normalMap = nullptr;		// not owned
 	Color diffuse = Colors::White;

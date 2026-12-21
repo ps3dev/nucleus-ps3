@@ -49,6 +49,10 @@ public:
 		// Vertex program, per point light pass (see Material::lightShader), view space.
 		rsxProgramConst *lightPosition = nullptr;		// float4: xyz, w = 1 / range^2
 		rsxProgramConst *lightColor = nullptr;			// float4: rgb
+		// float4: a spot light's cone, xyz = direction * a, w = b: the factor
+		// saturate(w - dot(l, xyz))^2 with l the unit vector to the light; (0, 0, 0, 1) for a
+		// point light. Optional: a program without it lights spot lights as point lights.
+		rsxProgramConst *lightSpot = nullptr;
 
 		// Fragment program, per frame, view space (see Lighting). Colours are premultiplied
 		// by intensity; a disabled light has colour 0.

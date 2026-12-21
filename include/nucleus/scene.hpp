@@ -142,8 +142,9 @@ enum class LightingMode : u8 {
 // Point lights (multi-pass forward): for each enabled point light whose sphere is in view, the
 // objects its sphere reaches are drawn again with their material's lightShader, blended
 // additively (ONE, ONE) with depth test LEQUAL and depth writes off, so only the surfaces the
-// base pass left visible receive light. A scissor rectangle around the light's sphere limits
-// the pass to the pixels it can reach. The light goes in as vertex constants, so no fragment
+// base pass left visible receive light. A scissor rectangle around the light's sphere (a spot
+// light: a sphere around its cone) limits the pass to the pixels it can reach. Spot lights draw
+// with the material's spotShader. The light goes in as vertex constants, so no fragment
 // ucode is patched per light.
 //
 // Deferred lighting (LightingMode::Deferred, after initDeferred): a light pre-pass. The opaque
@@ -200,8 +201,15 @@ public:
 	Result setLightingMode(LightingMode mode);
 	LightingMode lightingMode() const { return lightingMode_; }
 	// DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
+	// NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does nothing, and the scene
+	// does not load the shaders it needs.
+#ifdef NUCLEUS_DEBUG
 	void setSpuLightsOnGpu(bool on) { spuLightsOnGpu_ = on; }
 	bool spuLightsOnGpu() const { return spuLightsOnGpu_; }
+#else
+	void setSpuLightsOnGpu(bool) {}
+	bool spuLightsOnGpu() const { return false; }
+#endif
 	// Debugging: writes the last rendered frame's deferred lighting to files named prefix + ...
 	// (prefix a directory and name start, such as "/host_root/tmp/lights-"):
 	//   light.argb     the light buffer: width x height u32 0xAARRGGBB (big-endian), rows top
@@ -211,7 +219,7 @@ public:
 	//                  (shaders/nucleus_gbuffer_packed.cgh)
 	//   lights.txt     DeferredSpu lit by the SPUs: "width height p00 p11 zFar", then a line
 	//                  per light as the job got it: view x y z, 1 / range^2, r g b (colour *
-	//                  intensity / 2), their mean
+	//                  intensity / 2), their mean, the cone (NucleusLight::spot: x y z w)
 	// Waits for the GPU (Renderer::finish()); outside a frame. ErrInvalidArgument when the last
 	// frame was not deferred. NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does
 	// nothing and returns ErrNotInBuild.
@@ -355,6 +363,7 @@ private:
 		Texture lightBuffer;	// point light sum
 		ShaderProgram gbuffer[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
 		ShaderProgram lightShader;
+		ShaderProgram spotShader;	// lightShader for spot lights (same texture units)
 		Mesh quad;			// full screen, in clip space
 		s32 normalUnit = -1;
 		s32 depthUnit = -1;
@@ -366,7 +375,8 @@ private:
 		Texture packedHost[2];
 		ShaderProgram gbufferPacked[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
 		ShaderProgram clearPackedShader;	// clears it (no clear command for float targets)
-		ShaderProgram lightPackedShader;	// the GPU's light pass from it (for comparing)
+		ShaderProgram lightPackedShader;	// the GPU's light pass from it (setSpuLightsOnGpu, debug)
+		ShaderProgram spotPackedShader;		// ... for spot lights
 		s32 packedUnit = -1;
 		bool spuReady = false;
 		// The light job, on the application's queue. Its descriptors, light lists and counters

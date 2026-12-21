@@ -6,8 +6,7 @@
 #include "nucleus_normal_map.cgh"
 
 void main(float3 normal : TEXCOORD1,
-		  float4 materialSpecular : TEXCOORD2,
-		  float2 uv : TEXCOORD5,
+		  float3 uvs : TEXCOORD5,	// uv, shininess
 		  float4 materialDiffuse : COLOR0,
 #ifdef NUCLEUS_NORMAL_MAP
 		  float3 tangent : TEXCOORD6,
@@ -17,7 +16,9 @@ void main(float3 normal : TEXCOORD1,
 		  uniform sampler2D diffuseMap,
 		  out float4 oColor : COLOR0)
 {
-	float t = saturate(log2(max(materialSpecular.w, 1.0f)) * 0.1f);
+	float2 uv = uvs.xy;
+	float shininess = uvs.z;
+	float t = saturate(log2(max(shininess, 1.0f)) * 0.1f);
 	float alpha = materialDiffuse.a * tex2D(diffuseMap, uv).a;
 #ifdef NUCLEUS_NORMAL_MAP
 	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);

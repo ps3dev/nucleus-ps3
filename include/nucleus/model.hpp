@@ -37,6 +37,13 @@ struct ModelOptions {
 	ShaderProgram *normalMapLightShader = nullptr;
 	ShaderProgram *skinnedNormalMapShader = nullptr;
 	ShaderProgram *skinnedNormalMapLightShader = nullptr;
+	// The spot light passes (Material::spotShader) beside each light shader above (e.g. LitSpot,
+	// LitSpotSkinned, LitSpotNormalMap, LitSpotNormalMapSkinned). nullptr: spot lights through
+	// the light shader.
+	ShaderProgram *spotShader = nullptr;
+	ShaderProgram *skinnedSpotShader = nullptr;
+	ShaderProgram *normalMapSpotShader = nullptr;
+	ShaderProgram *skinnedNormalMapSpotShader = nullptr;
 	// For the embedded textures: mipmaps, layout and maxAnisotropy. Filter and wrap modes come
 	// from the file (the glTF samplers).
 	TextureOptions textureOptions;

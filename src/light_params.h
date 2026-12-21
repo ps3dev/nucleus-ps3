@@ -2,8 +2,8 @@
 #define NUCLEUS_LIGHT_PARAMS_H
 
 /*
- * The light job (BuiltinJobs::Id::Light), shared by the PPU and the SPU: point lights of deferred
- * lighting on the SPUs (LightingMode::DeferredSpu), for a run of screen tiles.
+ * The light job (BuiltinJobs::Id::Light), shared by the PPU and the SPU: point and spot lights
+ * of deferred lighting on the SPUs (LightingMode::DeferredSpu), for a run of screen tiles.
  *
  * The frame's packed G-buffer (shaders/nucleus_gbuffer_packed.cgh) lies in main memory, where the
  * RSX copies it; the job writes the light buffer next to it, in the format of the GPU's light pass
@@ -37,10 +37,12 @@ extern "C" {
 
 #define NUCLEUS_LIGHT_TIMEOUT	0x4c54	/* marsJobFail error of a job that gave up waiting */
 
-/* a point light in view space: 32 bytes */
+/* a point or spot light in view space: 48 bytes */
 typedef struct NucleusLight {
 	float position[4];	/* xyz, w = 1 / range^2 */
 	float color[4];		/* rgb = colour * intensity / 2 (the light buffer holds half), w = their mean */
+	float spot[4];		/* the cone: xyz = direction * a, w = b, factor saturate(b - l . xyz)^2 (l: unit
+						   vector to the light); (0, 0, 0, 1): a point light */
 } NucleusLight;
 
 /* the counter line the jobs add to (128 bytes, main memory, zeroed by the PPU per frame) */

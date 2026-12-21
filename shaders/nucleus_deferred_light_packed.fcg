@@ -7,6 +7,9 @@
 void main(float2 ndc : TEXCOORD0,
 		  float4 lightPosition : TEXCOORD3,
 		  float4 lightColor : TEXCOORD4,
+#ifdef NUCLEUS_SPOT
+		  float4 lightSpot : TEXCOORD2,
+#endif
 		  uniform sampler2D packedBuffer,
 		  uniform float4 deferredParams,
 		  out float4 oColor : COLOR0)
@@ -28,6 +31,9 @@ void main(float2 ndc : TEXCOORD0,
 	float4 k = lit(dot(n, l), dot(n, h), shininess);
 
 	float window = saturate(1.0f - dot(dl, dl) * lightPosition.w);
+#ifdef NUCLEUS_SPOT
+	window *= saturate(lightSpot.w - dot(l, lightSpot.xyz));
+#endif
 	float3 c = lightColor.rgb * (window * window * 0.5f);
 	oColor = float4(c * k.y, dot(c, float3(1.0f / 3.0f)) * k.z);
 }

@@ -107,6 +107,63 @@ void setVector(f32 out[4], const Vector3 &v, f32 w)
 	out[3] = w;
 }
 
+// A light as the shaders take it, in view space.
+struct ViewLight {
+	Point3 world;		// position
+	Vector3 viewPos;
+	f32 position[4];	// xyz, w = 1 / range^2
+	f32 spot[4];		// see NucleusLight::spot
+	bool isSpot;
+	// The sphere holding what it lights: its own sphere, or for a spot light a smaller one
+	// around the cone (the sector of its sphere).
+	Point3 boundWorld;
+	Vector3 boundView;
+	f32 boundRadius;
+};
+
+// False when the light is off or what it lights is outside the frustum.
+bool viewLight(const PointLight &light, const Matrix4 &view, const Frustum &frustum, ViewLight &out)
+{
+	if (!light.enabled || light.range <= 0.0f)
+		return false;
+	out.world = light.position;
+	if (light.node)
+		out.world = Point3((light.node->worldMatrix() * light.position).getXYZ());
+	out.boundWorld = out.world;
+	out.boundRadius = light.range;
+	out.isSpot = false;
+	setVector(out.spot, Vector3(0.0f), 1.0f);
+	const f32 outer = std::min(light.spotAngle, 3.14f);
+	Vector3 axis = light.direction;
+	if (light.node)
+		axis = (light.node->worldMatrix() * Vector4(axis, 0.0f)).getXYZ();
+	const f32 length2 = lengthSqr(axis);
+	if (outer > 0.0f && length2 > 0.0f) {
+		axis /= sqrtf(length2);
+		const f32 cosOuter = cosf(outer);
+		const f32 cosInner = cosf(outer * (1.0f - std::min(std::max(light.spotSoftness, 0.0f), 1.0f)));
+		const f32 a = 1.0f / std::max(cosInner - cosOuter, 1e-4f);
+		setVector(out.spot, (view * Vector4(axis, 0.0f)).getXYZ() * a, -cosOuter * a);
+		out.isSpot = true;
+		// The sector (apex, cap of radius range): up to 45 degrees the sphere through the apex
+		// and the cap's rim, centre range / (2 cos) along the axis; wider, the one around the rim.
+		if (cosOuter >= 0.70710678f) {
+			const f32 t = light.range / (2.0f * cosOuter);
+			out.boundWorld = out.world + axis * t;
+			out.boundRadius = t;
+		} else if (cosOuter > 0.0f) {
+			out.boundWorld = out.world + axis * (light.range * cosOuter);
+			out.boundRadius = light.range * sinf(outer);
+		}
+	}
+	if (!frustum.intersectsSphere(out.boundWorld, out.boundRadius))
+		return false;
+	out.viewPos = (view * out.world).getXYZ();
+	out.boundView = (view * out.boundWorld).getXYZ();
+	setVector(out.position, out.viewPos, 1.0f / (light.range * light.range));
+	return true;
+}
+
 struct ScissorRect {
 	u32 x, y, w, h;
 };
@@ -497,7 +554,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	if (deferredFrame_) {
 		drawGBuffer(renderer, camera);
 		renderer.gpuMark(kGpuMarkGBuffer);
-		if (spuFrame_ && !spuLightsOnGpu_) {
+		if (spuFrame_ && !spuLightsOnGpu()) {
 			// The SPUs light the copied G-buffer. The rest of the frame runs after the next
 			// frame's G-buffer, so the GPU draws that while the SPUs work (without a side buffer,
 			// it waits for them here).
@@ -559,6 +616,7 @@ Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[6], BuiltinShaders::Id::GBufferSkinnedNormalMap);
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[7], BuiltinShaders::Id::GBufferAlphaSkinnedNormalMap);
 	if (ok(r)) r = BuiltinShaders::load(d.lightShader, BuiltinShaders::Id::DeferredLight);
+	if (ok(r)) r = BuiltinShaders::load(d.spotShader, BuiltinShaders::Id::DeferredSpot);
 	if (ok(r)) {
 		Vertex v[4] = {};
 		const f32 corners[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
@@ -572,7 +630,8 @@ Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 	if (ok(r)) {
 		d.normalUnit = d.lightShader.textureUnit("normalBuffer");
 		d.depthUnit = d.lightShader.textureUnit("depthBuffer");
-		if (d.normalUnit < 0 || d.depthUnit < 0)
+		if (d.normalUnit < 0 || d.depthUnit < 0 || d.spotShader.textureUnit("normalBuffer") != d.normalUnit ||
+			d.spotShader.textureUnit("depthBuffer") != d.depthUnit)
 			r = Result::ErrInvalidData;
 	}
 	if (!ok(r)) {
@@ -617,12 +676,16 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[6], BuiltinShaders::Id::GBufferPackedSkinnedNormalMap);
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[7], BuiltinShaders::Id::GBufferPackedAlphaSkinnedNormalMap);
 	if (ok(s)) s = BuiltinShaders::load(d.clearPackedShader, BuiltinShaders::Id::GBufferPackedClear);
+#ifdef NUCLEUS_DEBUG
+	// setSpuLightsOnGpu: the GPU's light passes on the packed G-buffer.
 	if (ok(s)) s = BuiltinShaders::load(d.lightPackedShader, BuiltinShaders::Id::DeferredLightPacked);
+	if (ok(s)) s = BuiltinShaders::load(d.spotPackedShader, BuiltinShaders::Id::DeferredSpotPacked);
 	if (ok(s)) {
 		d.packedUnit = d.lightPackedShader.textureUnit("packedBuffer");
-		if (d.packedUnit < 0)
+		if (d.packedUnit < 0 || d.spotPackedShader.textureUnit("packedBuffer") != d.packedUnit)
 			s = Result::ErrInvalidData;
 	}
+#endif
 	if (ok(s)) s = BuiltinJobs::load(d.lightProgram, BuiltinJobs::Id::Light);
 	if (ok(s)) s = d.fences[0].init();
 	if (ok(s)) s = d.fences[1].init();
@@ -693,6 +756,7 @@ void Scene::releaseDeferredSpu()
 		p.release();
 	d.clearPackedShader.release();
 	d.lightPackedShader.release();
+	d.spotPackedShader.release();
 	d.packedUnit = -1;
 	d.spuReady = false;
 }
@@ -705,6 +769,7 @@ void Scene::releaseDeferred()
 	for (ShaderProgram &s : d.gbuffer)
 		s.release();
 	d.lightShader.release();
+	d.spotShader.release();
 	d.quad.release();
 	d.normalUnit = d.depthUnit = -1;
 	d.ready = false;
@@ -861,16 +926,12 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	static_assert(kMaxPointLights <= NUCLEUS_LIGHT_MAX, "the light job takes every point light");
 	for (u32 li = 0; li < kMaxPointLights; ++li) {
 		const PointLight &light = lighting_.points[li];
-		if (!light.enabled || light.range <= 0.0f)
+		ViewLight v;
+		if (!viewLight(light, view, frustum, v))
 			continue;
-		Point3 world = light.position;
-		if (light.node)
-			world = Point3((light.node->worldMatrix() * light.position).getXYZ());
-		if (!frustum.intersectsSphere(world, light.range))
-			continue;
-		const Vector3 viewPos = (view * world).getXYZ();
 		NucleusLight &l = list[count++];
-		setVector(l.position, viewPos, 1.0f / (light.range * light.range));
+		memcpy(l.position, v.position, sizeof(l.position));
+		memcpy(l.spot, v.spot, sizeof(l.spot));
 		setColor(l.color, light.color, light.intensity * 0.5f);
 		l.color[3] = (l.color[0] + l.color[1] + l.color[2]) * (1.0f / 3.0f);
 	}
@@ -988,9 +1049,10 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 			fprintf(f, "%u %u %.9g %.9g %.9g\n", w, h, d.lastP00, d.lastP11, d.lastZFar);
 			const NucleusLight *list = d.lightLists + d.lastSet * NUCLEUS_LIGHT_MAX;
 			for (u32 i = 0; i < d.lastLightCount; ++i)
-				fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", list[i].position[0], list[i].position[1],
-						list[i].position[2], list[i].position[3], list[i].color[0], list[i].color[1], list[i].color[2],
-						list[i].color[3]);
+				fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", list[i].position[0],
+						list[i].position[1], list[i].position[2], list[i].position[3], list[i].color[0], list[i].color[1],
+						list[i].color[2], list[i].color[3], list[i].spot[0], list[i].spot[1], list[i].spot[2],
+						list[i].spot[3]);
 			written = fclose(f) == 0;
 		}
 	}
@@ -1057,48 +1119,50 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	rsxSetBlendEnable(ctx, GCM_TRUE);
 	rsxSetCullFaceEnable(ctx, GCM_FALSE);
 
-	ShaderProgram &shader = spuFrame_ ? d.lightPackedShader : d.lightShader;
-	shader.setFrame(renderer.frameIndex());
-	uploadLights(ctx, shader);
-	shader.bind(ctx);
-	if (spuFrame_) {
-		d.packed.bind(renderer, static_cast<u32>(d.packedUnit));
-	} else {
-		d.normal.bind(renderer, static_cast<u32>(d.normalUnit));
-		renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
-	}
-	const ShaderProgram::StandardParams &p = shader.standardParams();
-
-	for (u32 li = 0; li < kMaxPointLights; ++li) {
-		const PointLight &light = lighting_.points[li];
-		if (!light.enabled || light.range <= 0.0f)
-			continue;
-		Point3 world = light.position;
-		if (light.node)
-			world = Point3((light.node->worldMatrix() * light.position).getXYZ());
-		if (!frustum.intersectsSphere(world, light.range))
-			continue;
-		const Vector3 viewPos = (view * world).getXYZ();
-		ScissorRect rect;
-		if (!lightScissor(viewPos, light.range, projection, camera.zNear(), renderer.width(), renderer.height(),
-						  rect))
-			continue;
-		f32 position[4], color[4];
-		setVector(position, viewPos, 1.0f / (light.range * light.range));
-		setColor(color, light.color, light.intensity);
-		shader.setVertexConst(ctx, p.lightPosition, position);
-		shader.setVertexConst(ctx, p.lightColor, color);
-		// Depth buffer values of the sphere's nearest and farthest view z (nearest clamped to the
-		// near plane): d(z) = 0.5 * (P22 * z + P23) / -z + 0.5.
-		const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
-		const f32 zNear = fminf(viewPos.getZ() + light.range, -camera.zNear());
-		const f32 zFar = viewPos.getZ() - light.range;
-		const f32 dNear = 0.5f * (p22 * zNear + p23) / -zNear + 0.5f;
-		const f32 dFar = fminf(0.5f * (p22 * zFar + p23) / -zFar + 0.5f, 1.0f);
-		rsxSetDepthBounds(ctx, fmaxf(dNear, 0.0f), dFar);
-		renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
-		d.quad.draw(renderer);
-		NUCLEUS_STAT(++stats_.deferredLights);
+	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
+	// The point lights, then the spot lights with their shader (same texture units).
+	for (u32 pass = 0; pass < 2; ++pass) {
+		ShaderProgram &shader = pass == 0 ? (spuFrame_ ? d.lightPackedShader : d.lightShader)
+										  : (spuFrame_ ? d.spotPackedShader : d.spotShader);
+		const ShaderProgram::StandardParams &p = shader.standardParams();
+		bool bound = false;
+		for (u32 li = 0; li < kMaxPointLights; ++li) {
+			const PointLight &light = lighting_.points[li];
+			ViewLight v;
+			if (!viewLight(light, view, frustum, v) || v.isSpot != (pass == 1))
+				continue;
+			ScissorRect rect;
+			if (!lightScissor(v.boundView, v.boundRadius, projection, camera.zNear(), renderer.width(),
+							  renderer.height(), rect))
+				continue;
+			if (!bound) {
+				shader.setFrame(renderer.frameIndex());
+				uploadLights(ctx, shader);
+				shader.bind(ctx);
+				if (spuFrame_) {
+					d.packed.bind(renderer, static_cast<u32>(d.packedUnit));
+				} else {
+					d.normal.bind(renderer, static_cast<u32>(d.normalUnit));
+					renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
+				}
+				bound = true;
+			}
+			f32 color[4];
+			setColor(color, light.color, light.intensity);
+			shader.setVertexConst(ctx, p.lightPosition, v.position);
+			shader.setVertexConst(ctx, p.lightColor, color);
+			shader.setVertexConst(ctx, p.lightSpot, v.spot);
+			// Depth buffer values of the bounding sphere's nearest and farthest view z (nearest
+			// clamped to the near plane): d(z) = 0.5 * (P22 * z + P23) / -z + 0.5.
+			const f32 zNear = fminf(v.boundView.getZ() + v.boundRadius, -camera.zNear());
+			const f32 zFar = v.boundView.getZ() - v.boundRadius;
+			const f32 dNear = 0.5f * (p22 * zNear + p23) / -zNear + 0.5f;
+			const f32 dFar = fminf(0.5f * (p22 * zFar + p23) / -zFar + 0.5f, 1.0f);
+			rsxSetDepthBounds(ctx, fmaxf(dNear, 0.0f), dFar);
+			renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+			d.quad.draw(renderer);
+			NUCLEUS_STAT(++stats_.deferredLights);
+		}
 	}
 
 	rsxSetBlendEnable(ctx, GCM_FALSE);
@@ -1367,7 +1431,7 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 		if (p.shadowMap >= 0)
 			(shadowFrame_ ? shadows_.map : white_).bind(renderer, static_cast<u32>(p.shadowMap));
 		if (p.lightBuffer >= 0)
-			(item.deferred ? (spuFrame_ && !spuLightsOnGpu_ ? deferred_.lightHost[renderer.frameIndex() % 2]
+			(item.deferred ? (spuFrame_ && !spuLightsOnGpu() ? deferred_.lightHost[renderer.frameIndex() % 2]
 															: deferred_.lightBuffer)
 						   : black_)
 				.bind(renderer, static_cast<u32>(p.lightBuffer));
@@ -1502,23 +1566,17 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 
 	for (u32 li = 0; li < kMaxPointLights; ++li) {
 		const PointLight &light = lighting_.points[li];
-		if (!light.enabled || light.range <= 0.0f)
+		ViewLight v;
+		if (!viewLight(light, view, frustum, v))
 			continue;
-		Point3 world = light.position;
-		if (light.node)
-			world = Point3((light.node->worldMatrix() * light.position).getXYZ());
-		if (!frustum.intersectsSphere(world, light.range))
-			continue;
-		const Vector3 viewPos = (view * world).getXYZ();
 		ScissorRect rect;
-		if (!lightScissor(viewPos, light.range, projection, camera.zNear(), renderer.width(), renderer.height(),
-						  rect))
+		if (!lightScissor(v.boundView, v.boundRadius, projection, camera.zNear(), renderer.width(),
+						  renderer.height(), rect))
 			continue;
 
-		f32 position[4], color[4];
-		setVector(position, viewPos, 1.0f / (light.range * light.range));
+		f32 color[4];
 		setColor(color, light.color, light.intensity);
-		const f32 lx = world.getX(), ly = world.getY(), lz = world.getZ();
+		const f32 lx = v.boundWorld.getX(), ly = v.boundWorld.getY(), lz = v.boundWorld.getZ();
 
 		const ShaderProgram *boundShader = nullptr;
 		const Material *boundMaterial = nullptr;
@@ -1529,11 +1587,12 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 				break;	// sorted last; blended objects get no point light passes
 			if (item.deferred)
 				continue;	// lit from the light buffer
-			ShaderProgram *shader = item.node->material_->lightShader;
+			const Material &material = *item.node->material_;
+			ShaderProgram *shader = v.isSpot && material.spotShader ? material.spotShader : material.lightShader;
 			if (!shader || !shader->valid() || !shader->standardParams().usesPointLight())
 				continue;
 			const f32 dx = item.centre[0] - lx, dy = item.centre[1] - ly, dz = item.centre[2] - lz;
-			const f32 reach = light.range + item.radius;
+			const f32 reach = v.boundRadius + item.radius;
 			if (dx * dx + dy * dy + dz * dz >= reach * reach)
 				continue;
 
@@ -1555,8 +1614,9 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 				shader->setFrame(frame);
 				shader->bind(ctx);
 				const ShaderProgram::StandardParams &p = shader->standardParams();
-				shader->setVertexConst(ctx, p.lightPosition, position);
+				shader->setVertexConst(ctx, p.lightPosition, v.position);
 				shader->setVertexConst(ctx, p.lightColor, color);
+				shader->setVertexConst(ctx, p.lightSpot, v.spot);
 				boundShader = shader;
 				boundMaterial = nullptr;
 			}

@@ -341,13 +341,16 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 		if ((f.flags & kFlagUnlit) && unlit) {
 			m.shader = unlit;
 			m.lightShader = nullptr;
+			m.spotShader = nullptr;
 		} else if (f.normalTexture >= 0 && normalMapped) {
 			m.shader = normalMapped;
 			m.lightShader = skinned ? options.skinnedNormalMapLightShader : options.normalMapLightShader;
+			m.spotShader = skinned ? options.skinnedNormalMapSpotShader : options.normalMapSpotShader;
 			m.normalMap = &textures_[f.normalTexture];
 		} else {
 			m.shader = skinned ? options.skinnedShader : options.shader;
 			m.lightShader = skinned ? options.skinnedLightShader : options.lightShader;
+			m.spotShader = skinned ? options.skinnedSpotShader : options.spotShader;
 		}
 		m.diffuse = Color(f.diffuse[0], f.diffuse[1], f.diffuse[2], f.diffuse[3]);
 		m.specular = Color(f.specular[0], f.specular[1], f.specular[2]);

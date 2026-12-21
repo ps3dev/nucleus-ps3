@@ -10,10 +10,7 @@
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
-		  float4 materialSpecular : TEXCOORD2,
-#ifdef NUCLEUS_NORMAL_MAP
-		  float2 uv : TEXCOORD5,
-#endif
+		  float3 uvs : TEXCOORD5,	// uv, shininess
 #ifdef NUCLEUS_NORMAL_MAP
 		  float3 tangent : TEXCOORD6,
 		  float3 bitangent : TEXCOORD7,
@@ -22,11 +19,13 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform float4 deferredParams,
 		  out float4 oColor : COLOR0)
 {
+	float2 uv = uvs.xy;
+	float shininess = uvs.z;
 	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
 #ifdef NUCLEUS_NORMAL_MAP
 	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
 #else
 	float3 n = normalize(normal);
 #endif
-	oColor = nucleusPackGBuffer(-viewPos.z, zFar, n, materialSpecular.w);
+	oColor = nucleusPackGBuffer(-viewPos.z, zFar, n, shininess);
 }

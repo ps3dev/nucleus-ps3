@@ -49,6 +49,13 @@ enum class Id {
 	LitPointNormalMap,
 	LitNormalMapSkinned,
 	LitPointNormalMapSkinned,
+	// Spot light passes (Material::spotShader) for Lit, LitSkinned, LitNormalMap and
+	// LitNormalMapSkinned: the point light pass times the cone (PointLight::spotAngle).
+	//   uses as LitPoint and its twins, and lightSpot
+	LitSpot,
+	LitSpotSkinned,
+	LitSpotNormalMap,
+	LitSpotNormalMapSkinned,
 	// Deferred lighting, used by the scene renderer itself (Scene::initDeferred loads them).
 	// G-buffer pass: the Lit vertex programs with a fragment program writing normal and
 	// shininess (depth goes to the depth buffer); the Alpha variants also write the surface
@@ -85,9 +92,15 @@ enum class Id {
 	// buffer, on a full-screen quad (vertex positions in clip space).
 	//   uses lightPosition, lightColor, deferredParams, normalBuffer, depthBuffer
 	DeferredLight,
-	// DeferredLight from the packed G-buffer (DeferredSpu, while the GPU still lights it).
+	// DeferredLight from the packed G-buffer (DeferredSpu lit by the GPU, Scene::setSpuLightsOnGpu).
+	// NUCLEUS_DEBUG builds only: otherwise load() returns ErrNotInBuild.
 	//   uses lightPosition, lightColor, deferredParams, packedBuffer
 	DeferredLightPacked,
+	// DeferredLight and DeferredLightPacked for spot lights: times the cone. DeferredSpotPacked:
+	// NUCLEUS_DEBUG builds only, as DeferredLightPacked.
+	//   uses as those, and lightSpot
+	DeferredSpot,
+	DeferredSpotPacked,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

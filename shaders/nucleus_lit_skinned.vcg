@@ -29,15 +29,17 @@ void main(float3 position : POSITION,
 		  uniform float4 materialSpecular,
 		  uniform float4 lightPosition,
 		  uniform float4 lightColor,
+		  uniform float4 lightSpot,
 		  uniform float4 uvTransform,
 		  out float4 oPosition : POSITION,
 		  out float3 oViewPos : TEXCOORD0,
 		  out float3 oNormal : TEXCOORD1,
-		  out float4 oSpecular : TEXCOORD2,
+		  out float4 oLightSpot : TEXCOORD2,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
-		  out float2 oUv : TEXCOORD5,
-		  out float4 oDiffuse : COLOR0)
+		  out float3 oUv : TEXCOORD5,
+		  out float4 oDiffuse : COLOR0,
+		  out float4 oSpecular : COLOR1)
 {
 	float4 r0 = 0.0f, r1 = 0.0f, r2 = 0.0f;
 	for (int i = 0; i < 4; ++i) {
@@ -62,8 +64,9 @@ void main(float3 position : POSITION,
 	oBitangent = cross(oNormal, oTangent) * tangent.w;
 #endif
 	oDiffuse = color * materialDiffuse;
-	oSpecular = materialSpecular;
+	oSpecular = materialSpecular;	// rgb; COLOR1 clamps to 0..1
 	oLightPosition = lightPosition;
 	oLightColor = lightColor;
-	oUv = uv * uvTransform.xy + uvTransform.zw;
+	oLightSpot = lightSpot;
+	oUv = float3(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w);
 }

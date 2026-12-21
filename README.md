@@ -8,8 +8,8 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - basic shapes, textures (procedural, PNG, JPEG, DXT-compressed), normal maps, render targets;
 - glTF 2.0 models with node animation and skinning, converted offline;
 - Cg shaders, compiled offline or at run time;
-- Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point lights:
-  forward, deferred on the GPU, or deferred on the SPUs;
+- Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
+  lights: forward, deferred on the GPU, or deferred on the SPUs;
 - SPU jobs on a libspumars job queue, synchronized with the GPU.
 
 The library is plain C++17 without exceptions or RTTI.
@@ -21,8 +21,9 @@ shaders/                built-in Cg shaders, compiled offline and linked in
 spu/                    built-in SPU jobs (one MARS job per .c), built with spu-gcc and linked in
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
-samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights plus a
-                        swarm of 100; shadows, normal maps, every lighting mode, a benchmark
+samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
+                        lights and a swarm of 100; shadows, normal maps, every lighting mode,
+                        a benchmark tour
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
@@ -59,7 +60,8 @@ jobs and the samples. Only that build measures: GPU timestamps, PPU frame times 
 overlay, the `RenderStats` / `SceneStats` / SPU light job counters. It also has the debug
 readbacks `Scene::dumpLighting`, `Texture::readTexels` and `Renderer::readFrame`. Without it the
 API stays the same: counters read 0, GPU times -1, `dumpLighting` returns `ErrNotInBuild` and
-the readbacks return false. Run `make clean` when switching. `make DEBUG_RSX=1` also has the
+the readbacks return false; the samples then show no stats, and `Scene::setSpuLightsOnGpu`
+(DeferredSpu lit by the GPU, for comparing) does nothing. Run `make clean` when switching. `make DEBUG_RSX=1` also has the
 GPU label every draw, for finding the draw that faults.
 
 Each sample builds a `.self`: `make run` loads it with `ps3load`, `make pkg` builds a package
@@ -216,8 +218,9 @@ Each frame, `run()`:
     with tangents.
 - `ShaderProgram` is a Cg vertex and fragment pair.
   - `BuiltinShaders::load()` loads the built-ins: `Unlit`, `Normals`, `Lit` (ambient +
-    directional), `LitPoint` (one point light), `LitNormalMap` and `LitPointNormalMap` (with a
-    tangent-space normal map), and their `*Skinned` variants.
+    directional), `LitPoint` (one point light), `LitSpot` (one spot light), `LitNormalMap`,
+    `LitPointNormalMap` and `LitSpotNormalMap` (with a tangent-space normal map), and their
+    `*Skinned` variants.
   - `load(name, vpo, fpo)` loads programs compiled with `rsx-cgc -bin`; `compile()` compiles Cg
     source on the console.
 - `Texture` is a 2D texture up to 4096x4096, with mip chains: swizzled for power-of-two sizes,
@@ -244,6 +247,7 @@ The scene fills these constants when a program declares them, matched by name:
 | `diffuseMap` (`sampler2D`) | fragment | per material, else white |
 | `normalMap` (`sampler2D`) | fragment | per material, else flat; bound biased, reads -1..1 |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; w = 1 / range² |
+| `lightSpot` | vertex | per spot light pass: the cone, xyz = direction · a, w = b |
 | `ambientColor`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
 | `lightBuffer` (`sampler2D`), `deferredParams` | fragment | deferred: the point light sum |
 | `joints[384]` (`float4`) | vertex | per skinned draw: a 3x4 matrix per joint |
@@ -258,7 +262,7 @@ ucode once per frame: keep per-object data in vertex constants.
   `createNode(parent)` returns a node (position, rotation, scale, children), `destroyNode()`
   removes it and its children, and `setRenderable(mesh, material)` makes it draw (neither is
   owned).
-- `Material` holds `shader` and `lightShader`; `diffuse`, `specular` and `shininess`;
+- `Material` holds `shader`, `lightShader` and `spotShader`; `diffuse`, `specular` and `shininess`;
   `diffuseMap`, `normalMap` and `uvTransform`; `blend`, `alphaCutoff` and `doubleSided`; and
   `castShadows` (default on).
 - `blend` is `Opaque`, `AlphaTest` (pixels below `alphaCutoff` dropped), or `AlphaBlend` /
@@ -274,17 +278,26 @@ ucode once per frame: keep per-object data in vertex constants.
 point lights. A point light has a position, colour, intensity and range, and can follow a node.
 Its falloff `(1 - (d / range)²)²` reaches zero at the range.
 
+A point light with `spotAngle` > 0 is a spot light: it shines along `direction` (turned with its
+node), fully inside `spotAngle · (1 - spotSoftness)` of the axis and fading to nothing at
+`spotAngle`. Spot lights draw with their own shaders (`Material::spotShader`, the built-in
+`LitSpot` family; without one, `lightShader` lights them as point lights), so point lights pay
+nothing for the cone. Culling, scissor and depth bounds use a sphere around the cone, smaller
+than the light's own for narrow cones.
+
 `Scene::setLightingMode()` picks how point lights are drawn:
 
 - **Forward** (the default): each light in view draws the objects in its range once more with
-  their `lightShader`, additively, scissored to the light. The cost grows with lights × objects.
+  their `lightShader` (spot lights: `spotShader`), additively, scissored to the light. The cost
+  grows with lights × objects. Good for a few lights, and for scenes without a G-buffer.
 - **Deferred** (`initDeferred(renderer)` first): a light pre-pass on the GPU. Objects whose
   shader reads `lightBuffer` (built-in `Lit`, `LitNormalMap` and their skinned variants) draw
   normal and shininess into a G-buffer; each light adds its pixels into a light buffer, limited
   by its depth bounds; the base pass adds the light buffer. Blended objects and other shaders
-  stay forward. Specular takes the light's mean colour.
+  stay forward. Specular takes the light's mean colour. For many lights when the SPUs are busy
+  or main memory is short.
 - **DeferredSpu** (`initDeferred(renderer, &jobs)` with `SpuJobs`, then `deferredSpuReady()`):
-  the same pre-pass, lit on the SPUs.
+  the same pre-pass, lit on the SPUs. The fastest for many lights.
   1. The GPU packs view distance, normal and shininess into one half-float target and copies it
      to main memory.
   2. The light job lights it in 64x32 tiles: it culls the lights per tile and row by depth range
@@ -294,7 +307,7 @@ Its falloff `(1 - (d / range)²)²` reaches zero at the range.
 
   The renderer's width must be a multiple of 64. DeferredSpu needs about 27 MB of host memory;
   camera_demo uses a 48 MB host buffer. `setSpuLightsOnGpu(true)` lights the packed G-buffer on
-  the GPU, for comparing. The SPUs' light buffer is at most 1/255 from an exact reference.
+  the GPU, for comparing (debug builds only). The SPUs' light buffer is at most 1/255 from an exact reference.
 
 **Shadows** of the directional light (`initShadows(renderer, size = 1024, cascades = 3)` first,
 then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
@@ -310,14 +323,22 @@ then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
   variants). The shadow darkens the directional light, not ambient or point lights.
 - One depth texture with the cascades side by side: 12 MB for 3 at 1024.
 
-camera_demo `--bench`: 960x1080, 39 of the 112 lights in view, normal maps, shadows (3 cascades
-of 1024, 99 caster draws), GPU time per frame:
+camera_demo `--bench` (debug builds) tours four views with every light on (112 point lights,
+4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
+times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
+1024). GPU time per frame:
 
-| Mode | GPU | Of which |
-|---|---|---|
-| Forward | 12.9 ms | shadow maps 0.8 |
-| Deferred | 7.3 ms | G-buffer 0.8, lights 3.9, base 2.6 (shadow maps 0.8) |
-| DeferredSpu | 5.6 ms | G-buffer and copy 3.0, base 2.6 (shadow maps 0.8); SPUs 16 ms on 5 |
+| View | Forward | Deferred | DeferredSpu |
+|---|---|---|---|
+| field (43 lights in view) | 16.5 ms | 8.8 ms | 5.6 ms |
+| row (the start view) | 22.2 ms | 13.7 ms | 7.0 ms |
+| fence (low, under the spots) | 22.8 ms | 17.2 ms | 6.7 ms |
+| overview (from high above) | 12.8 ms | 11.5 ms | 7.6 ms |
+
+In the field view, Deferred is G-buffer 0.8 + lights 5.3 + base 2.7 ms, and DeferredSpu
+G-buffer and copy 2.9 + base 2.7 ms, with 23 ms on 5 SPUs. Shadow maps take 0.8 ms in each.
+The four spot lights cost up to 6.5 ms in Forward and 5 ms in Deferred (fence view), and
+nothing measurable in DeferredSpu (`--no-spots` leaves them out).
 
 ### Models
 
@@ -385,4 +406,4 @@ fence.wait();
 - MRT: the fragment program must declare a register for every target (targets 1-3 come from
   R2-R4; for a program that writes fewer outputs, `rsx-cgc -regcount n` with n = targets + 1),
   and the alpha test must be off. Otherwise the RSX faults on the first draw.
-- Not done yet: morph targets, point light shadows, audio.
+- Not done yet: morph targets, point and spot light shadows, audio.

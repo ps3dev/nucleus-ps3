@@ -1,4 +1,4 @@
-/* The light job: deferred point lights for a run of screen tiles (src/light_params.h). */
+/* The light job: deferred point and spot lights for a run of screen tiles (src/light_params.h). */
 
 #include <stdint.h>
 
@@ -27,6 +27,7 @@ typedef vector signed int vi;
 typedef struct LightV {
 	vf x, y, z, w;	/* position, 1 / range^2 */
 	vf r, g, b, a;	/* colour / 2, mean */
+	vf sx, sy, sz, sw;	/* the cone (NucleusLight::spot) */
 } LightV;
 
 /* 4 pixels being lit: what every light needs of them */
@@ -59,6 +60,7 @@ static mfc_list_element_t in_list[2][TH] __attribute__((aligned(16)));
 static mfc_list_element_t out_list[2][TH] __attribute__((aligned(16)));
 static uint16_t tile_list[NUCLEUS_LIGHT_MAX];	/* the lights reaching the tile being lit */
 static LightV tile_lights[NUCLEUS_LIGHT_MAX];	/* ... splatted */
+static uint8_t tile_spot[NUCLEUS_LIGHT_MAX];	/* ... is a spot light */
 static float radius[NUCLEUS_LIGHT_MAX];
 /* the frame's lights 4 at a time, for culling: view position and radius (padding: behind the eye) */
 static vf soa_x[NUCLEUS_LIGHT_MAX / 4], soa_y[NUCLEUS_LIGHT_MAX / 4], soa_z[NUCLEUS_LIGHT_MAX / 4],
@@ -323,8 +325,9 @@ INLINE void to_light(ToLight *t, const Quad *q, const LightV *l)
 }
 
 /* adds one light to 4 pixels. With d = light - position and l = d / |d|: n.h = (n.l + n.v) /
- * |l + v|, where |l + v|^2 = 2 + 2 l.v */
-INLINE void quad_light(const Quad *q, Sum *s, const LightV *l, const ToLight *t)
+ * |l + v|, where |l + v|^2 = 2 + 2 l.v. spot (a constant): times the cone factor
+ * saturate(sw - l . s)^2 */
+INLINE void quad_light(const Quad *q, Sum *s, const LightV *l, const ToLight *t, int spot)
 {
 	const vf zero = spu_splats(0.0f), two = spu_splats(2.0f), tiny = spu_splats(1e-20f);
 	const vf dx = t->dx, dy = t->dy, dz = t->dz, d2 = t->d2, window = t->window;
@@ -342,6 +345,13 @@ INLINE void quad_light(const Quad *q, Sum *s, const LightV *l, const ToLight *t)
 	ndh = spu_sel(tiny, ndh, spu_cmpgt(ndh, tiny));
 	spec = (vf)spu_and((vu)exp2_biased(spu_madd(q->m, log2_4(ndh), spu_splats(127.0f))), lit);
 	w2 = (vf)spu_and((vu)spu_mul(window, window), spu_cmpgt(window, zero));
+	if (spot) {
+		const vf one = spu_splats(1.0f);
+		vf c = spu_nmsub(spu_madd(l->sx, dx, spu_madd(l->sy, dy, spu_mul(l->sz, dz))), rl, l->sw);
+		c = (vf)spu_and((vu)c, spu_cmpgt(c, zero));
+		c = spu_sel(c, one, spu_cmpgt(c, one));
+		w2 = spu_mul(w2, spu_mul(c, c));
+	}
 	STAT(px_window = spu_sub(px_window, spu_cmpgt(window, zero));
 		 px_facing = spu_sub(px_facing, spu_and(spu_cmpgt(window, zero), lit)));
 	{
@@ -350,6 +360,31 @@ INLINE void quad_light(const Quad *q, Sum *s, const LightV *l, const ToLight *t)
 		s->g = spu_madd(wd, l->g, s->g);
 		s->b = spu_madd(wd, l->b, s->b);
 		s->a = spu_madd(spu_mul(w2, spec), l->a, s->a);
+	}
+}
+
+/* one light over the row's quads q0..q1, GROUP quads at a time: independent chains for the
+ * pipelines; a group without a pixel in the light's range is skipped (the sphere's box ignores
+ * depth). spot: a constant, see quad_light */
+INLINE void light_groups(const LightV *l, uint32_t q0, uint32_t q1, int spot)
+{
+	uint32_t g;
+	for (g = q0 & ~(GROUP - 1); g <= q1; g += GROUP) {
+		const vf zero = spu_splats(0.0f);
+		ToLight t[GROUP];
+		to_light(&t[0], &row_quads[g], l);
+		to_light(&t[1], &row_quads[g + 1], l);
+		to_light(&t[2], &row_quads[g + 2], l);
+		to_light(&t[3], &row_quads[g + 3], l);
+		STAT(groups_tested++);
+		if (!any(spu_or(spu_or(spu_cmpgt(t[0].window, zero), spu_cmpgt(t[1].window, zero)),
+						spu_or(spu_cmpgt(t[2].window, zero), spu_cmpgt(t[3].window, zero)))))
+			continue;
+		STAT(quad_lights += GROUP);
+		quad_light(&row_quads[g], &row_sums[g], l, &t[0], spot);
+		quad_light(&row_quads[g + 1], &row_sums[g + 1], l, &t[1], spot);
+		quad_light(&row_quads[g + 2], &row_sums[g + 2], l, &t[2], spot);
+		quad_light(&row_quads[g + 3], &row_sums[g + 3], l, &t[3], spot);
 	}
 }
 
@@ -483,6 +518,11 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			v->g = spu_splats(l->color[1]);
 			v->b = spu_splats(l->color[2]);
 			v->a = spu_splats(l->color[3]);
+			v->sx = spu_splats(l->spot[0]);
+			v->sy = spu_splats(l->spot[1]);
+			v->sz = spu_splats(l->spot[2]);
+			v->sw = spu_splats(l->spot[3]);
+			tile_spot[kept] = l->spot[0] != 0.0f || l->spot[1] != 0.0f || l->spot[2] != 0.0f || l->spot[3] != 1.0f;
 			kept++;
 		}
 	}
@@ -585,31 +625,13 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 				STAT(row_ticks += r0 - spu_readch(SPU_RdDec));
 			}
 
-			/* each light over its quads, GROUP quads at a time: independent chains for the
-			 * pipelines; a group without a pixel in the light's range is skipped (the sphere's box
-			 * ignores depth) */
+			/* each light over its quads; spot lights through their own copy of the loop */
 			for (k = 0; k < m; k++) {
 				const uint32_t li = row_list[k];
-				const LightV *l = &tile_lights[li];
-				const uint32_t end = light_q1[li];
-				uint32_t g;
-				for (g = light_q0[li] & ~(GROUP - 1); g <= end; g += GROUP) {
-					const vf zero = spu_splats(0.0f);
-					ToLight t[GROUP];
-					to_light(&t[0], &row_quads[g], l);
-					to_light(&t[1], &row_quads[g + 1], l);
-					to_light(&t[2], &row_quads[g + 2], l);
-					to_light(&t[3], &row_quads[g + 3], l);
-					STAT(groups_tested++);
-					if (!any(spu_or(spu_or(spu_cmpgt(t[0].window, zero), spu_cmpgt(t[1].window, zero)),
-									spu_or(spu_cmpgt(t[2].window, zero), spu_cmpgt(t[3].window, zero)))))
-						continue;
-					STAT(quad_lights += GROUP);
-					quad_light(&row_quads[g], &row_sums[g], l, &t[0]);
-					quad_light(&row_quads[g + 1], &row_sums[g + 1], l, &t[1]);
-					quad_light(&row_quads[g + 2], &row_sums[g + 2], l, &t[2]);
-					quad_light(&row_quads[g + 3], &row_sums[g + 3], l, &t[3]);
-				}
+				if (tile_spot[li])
+					light_groups(&tile_lights[li], light_q0[li], light_q1[li], 1);
+				else
+					light_groups(&tile_lights[li], light_q0[li], light_q1[li], 0);
 			}
 
 			{

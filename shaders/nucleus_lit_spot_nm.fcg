@@ -1,0 +1,4 @@
+// nucleus_lit_spot.fcg with a normal map (nucleus_normal_map.cgh).
+#define NUCLEUS_SPOT
+#define NUCLEUS_NORMAL_MAP
+#include "nucleus_lit_point.fcg"
