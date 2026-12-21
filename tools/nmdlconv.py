@@ -6,7 +6,7 @@ vertices in the engine's Vertex layout and 16-bit indices, big-endian, ready to 
 memory, plus materials and their textures (the PNG / JPEG files embedded as they are, decoded on
 the console). Only the Python 3 standard library is needed.
 
-    nmdlconv.py model.gltf|model.glb model.nmdl [--scale S] [--max-vertices N]
+    nmdlconv.py model.gltf|model.glb model.nmdl [--scale S] [--max-vertices N] [--compress]
 
 What it converts:
   - the scene: glTF "scene" (else the first one); its nodes keep their hierarchy, names and
@@ -37,6 +37,10 @@ What it converts:
     beyond 4 (JOINTS_1), cameras, lights, occlusion / emissive / metallic-roughness
     textures, texture coordinates other than TEXCOORD_0, points and lines. Images other than
     PNG and JPEG are dropped.
+  - with --compress, base colour images are stored DXT-compressed (DXT1, or DXT5 when they
+    have alpha) as DDS files with every mip level, made by ddsconv.py (needs Pillow): a
+    quarter to an eighth of the RSX memory, and nothing to decode on the console. Normal
+    maps stay PNG / JPEG.
 
 glTF and the engine agree on the conventions (right-handed, +Y up, counter-clockwise front
 faces, uv (0, 0) at the top left of the image), so nothing is flipped.
@@ -48,7 +52,7 @@ The format (version 5), all values big-endian, every block 16-byte aligned:
             (0 opaque, 1 alpha test, 2 alpha blend); f32 alphaCutoff; u32 flags (1: double
             sided, 2: unlit, 4: skinned); f32 uvTransform[4] (uv * xy + zw); s32 normal
             texture (-1: none); u32 0[3]                                       (80 bytes each)
-  textures  u32 offset, size: an embedded PNG / JPEG file (textures may share one);
+  textures  u32 offset, size: an embedded PNG, JPEG or DDS file (textures may share one);
             u8 filter (0 nearest, 1 bilinear, 2 trilinear), wrapU, wrapV (0 repeat, 1 mirror,
             2 clamp), 0; u32 0                                                 (16 bytes each)
   nodes     s32 parent (-1: a root; always a lower index); u32 firstMesh, meshCount;
@@ -78,6 +82,10 @@ import os
 import struct
 import sys
 import urllib.parse
+
+sys.dont_write_bytecode = True  # no __pycache__ in the tools directory
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ddsconv  # noqa: E402  (beside this file)
 
 MAGIC = b"NMDL"
 VERSION = 5
@@ -525,9 +533,10 @@ def sampler_values(gltf, index):
 
 
 class Converter:
-    def __init__(self, gltf, max_vertices):
+    def __init__(self, gltf, max_vertices, compress=False):
         self.gltf = gltf
         self.max_vertices = max_vertices
+        self.compress = compress  # base colour images as DDS (DXT1 / DXT5)
         # (material index, vertex bytes, indices, vertex count, skin bytes or None,
         #  joints [(glTF node, radius, inverse bind)] or None, tangent bytes or None)
         self.meshes = []
@@ -536,12 +545,13 @@ class Converter:
         self.material_index = {}  # (glTF material (None: the default one), skinned) -> index
         self.skins = {}          # glTF skin -> (joint nodes, inverse bind matrices)
         self.images = []         # embedded image data
-        self.image_index = {}    # glTF image -> index into images, or None (unusable)
+        self.image_index = {}    # (glTF image, compressed) -> index into images, or None (unusable)
         self.textures = []       # (image index, filter, wrapU, wrapV)
-        self.texture_index = {}  # glTF texture -> index into textures, or None
+        self.texture_index = {}  # (glTF texture, compressed) -> index into textures, or None
+        self.compressed = 0      # images stored as DDS
 
-    def image(self, index):
-        if index not in self.image_index:
+    def image(self, index, compress=False):
+        if (index, compress) not in self.image_index:
             img = self.gltf.item("images", index)
             what = f"image {index}" + (f" ({img['name']})" if "name" in img else "")
             if "uri" in img:
@@ -554,27 +564,35 @@ class Converter:
             size = image_size(what, data)
             if size is None:
                 warn(f"{what}: not PNG or JPEG (only these are decoded on the console), dropped")
-                self.image_index[index] = None
+                self.image_index[index, compress] = None
             else:
                 if size[0] > MAX_SIZE or size[1] > MAX_SIZE:
                     fail(f"{what}: {size[0]}x{size[1]} is larger than {MAX_SIZE}x{MAX_SIZE}")
-                self.image_index[index] = len(self.images)
+                if compress:
+                    import io
+                    try:
+                        pixels, w, h = ddsconv.load_pixels(io.BytesIO(data))
+                    except ImportError:
+                        fail("--compress needs Pillow (python3-pil) to decode the images")
+                    data = ddsconv.dds(pixels, w, h)
+                    self.compressed += 1
+                self.image_index[index, compress] = len(self.images)
                 self.images.append(data)
-        return self.image_index[index]
+        return self.image_index[index, compress]
 
-    def texture(self, index):
-        if index not in self.texture_index:
+    def texture(self, index, compress=False):
+        if (index, compress) not in self.texture_index:
             t = self.gltf.item("textures", index)
             result = None
             if "source" in t:
-                image = self.image(t["source"])
+                image = self.image(t["source"], compress)
                 if image is not None:
                     result = len(self.textures)
                     self.textures.append((image,) + sampler_values(self.gltf, t.get("sampler")))
             else:
                 warn(f"texture {index}: no PNG / JPEG source, dropped")
-            self.texture_index[index] = result
-        return self.texture_index[index]
+            self.texture_index[index, compress] = result
+        return self.texture_index[index, compress]
 
     def material(self, index, skinned=False):
         if (index, skinned) in self.material_index:
@@ -613,7 +631,7 @@ class Converter:
             texture, uv = -1, (1.0, 1.0, 0.0, 0.0)
             info = pbr.get("baseColorTexture")
             if info is not None:
-                t = self.texture(info.get("index"))
+                t = self.texture(info.get("index"), self.compress)
                 texcoord = info.get("texCoord", 0)
                 transform = info.get("extensions", {}).get("KHR_texture_transform")
                 if transform:
@@ -821,7 +839,7 @@ def convert_animations(gltf, node_map, scale):
 
 def build(args):
     gltf = Gltf(args.input)
-    conv = Converter(gltf, args.max_vertices)
+    conv = Converter(gltf, args.max_vertices, args.compress)
 
     if not gltf.array("scenes"):
         fail(f"{args.input}: no scene")
@@ -942,7 +960,8 @@ def build(args):
     print(f"nmdlconv: {os.path.basename(args.output)}: {len(nodes)} nodes, {len(conv.meshes)} meshes "
           f"({skinned} skinned, {tangents} with tangents), "
           f"{vertices} vertices, {triangles} triangles, {len(conv.materials)} materials, "
-          f"{len(conv.textures)} textures, {len(animations)} animations, {len(out)} bytes")
+          f"{len(conv.textures)} textures ({conv.compressed} compressed), {len(animations)} animations, "
+          f"{len(out)} bytes")
 
 
 def main():
@@ -952,6 +971,8 @@ def main():
     parser.add_argument("--scale", type=float, default=1.0, help="scale the whole model by this factor")
     parser.add_argument("--max-vertices", type=int, default=65536,
                         help="split meshes above this many vertices (3..65536, default 65536)")
+    parser.add_argument("--compress", action="store_true",
+                        help="store base colour images DXT-compressed (DDS, with mip levels; needs Pillow)")
     args = parser.parse_args()
     if not 3 <= args.max_vertices <= 65536:
         fail("--max-vertices must be 3..65536")

@@ -16,7 +16,8 @@
 //   All lit by a directional light and three point lights circling the scene.
 //
 //   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
-//   R3: reset camera   Cross: point lights   Triangle: sail speed   Square: pause   Start: quit
+//   R3: reset camera   Cross: point lights   Circle: normal maps   Triangle: sail speed
+//   Square: pause   Start: quit
 
 #include <math.h>
 #include <stdio.h>

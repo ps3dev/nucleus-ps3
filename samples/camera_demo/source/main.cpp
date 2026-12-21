@@ -23,6 +23,7 @@
 //   --bench (any argument): a fixed benchmark for comparing builds (make DEBUG=1 for the
 //   numbers): the camera over the field with the swarm on, the animation frozen, each lighting
 //   mode in turn for kBenchLines perf lines, then the SPU part of the L3 dump, then quit.
+//   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -97,6 +98,8 @@ class CameraDemo : public Application {
 public:
 	void setDumpDir(const char *dir) { snprintf(dumpDir_, sizeof(dumpDir_), "%s", dir); }
 	void setBench() { bench_ = true; }
+	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
+	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
 
 protected:
 	Result onInit() override
@@ -116,9 +119,11 @@ protected:
 		if (ok(r))
 			r = createMeshes();
 		if (ok(r))
-			r = Textures::createChecker(floorTex_, 256, 8, Color(1.0f, 1.0f, 1.0f), Color(0.6f, 0.6f, 0.62f));
+			r = Textures::createChecker(floorTex_, 256, 8, Color(1.0f, 1.0f, 1.0f), Color(0.6f, 0.6f, 0.62f),
+										colorOptions_);
 		if (ok(r))
-			r = Textures::createGrid(gridTex_, 256, 256, 32, 4, Color(1.0f, 1.0f, 1.0f), Color(0.2f, 0.3f, 0.55f));
+			r = Textures::createGrid(gridTex_, 256, 256, 32, 4, Color(1.0f, 1.0f, 1.0f), Color(0.2f, 0.3f, 0.55f),
+									 colorOptions_);
 		// Normal maps: grooves along the grid's lines and between the floor's squares.
 		if (ok(r))
 			r = createGrooves(gridNormalTex_, 256, 32, 4);
@@ -127,7 +132,7 @@ protected:
 		// Fence: opaque bars around fully transparent cells, cut out by the alpha test.
 		if (ok(r))
 			r = Textures::createGrid(fenceTex_, 128, 128, 32, 7, Color(0.0f, 0.0f, 0.0f, 0.0f),
-									 Color(0.75f, 0.6f, 0.45f, 1.0f));
+									 Color(0.75f, 0.6f, 0.45f, 1.0f), colorOptions_);
 		if (ok(r))
 			r = scene_.init(512, 512);
 		// The SPU job queue for deferred lighting on the SPUs; without it the scene leaves that
@@ -778,6 +783,7 @@ private:
 	bool pointLightsOn_ = true;
 	bool swarmOn_ = false;
 	bool bench_ = false;
+	TextureOptions colorOptions_;
 	u32 benchStep_ = 0;
 	u32 benchLines_ = 0;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
@@ -800,6 +806,8 @@ int main(int argc, const char **argv)
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--bench") == 0)
 			demo.setBench();
+		else if (strcmp(argv[i], "--dxt") == 0)
+			demo.setCompressed();
 		else
 			demo.setDumpDir(argv[i]);
 	}

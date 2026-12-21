@@ -40,8 +40,8 @@ enum class TextureLayout : u8 {
 	Linear,
 };
 
-// What a texel holds. Textures created from pixels are always Argb8; render targets and host
-// memory textures may be Half4.
+// What a texel holds. Textures created from pixels are Argb8, or Dxt1 / Dxt5 when compressed
+// (TextureOptions::compression); render targets and host memory textures may be Half4.
 enum class TextureFormat : u8 {
 	Argb8,	// u32 0xAARRGGBB, 8 bits a channel, sampled as 0..1
 	Half4,	// 4 half floats (16 bits each, 8 bytes a texel), sampled as they are: x, y, z, w
@@ -51,15 +51,34 @@ enum class TextureFormat : u8 {
 	// depth, 0 where it is behind it; with a bilinear filter the 4 nearest texels' results
 	// are blended (soft edges).
 	Depth24,
+	// Block compressed (S3TC, also called BC1-BC3): 4x4 texel blocks, decoded by the texture
+	// unit as it samples. Blocks in the byte order of DDS files (little-endian words).
+	Dxt1,	// 8 bytes a block (1/8 of Argb8): rgb, alpha 1
+	Dxt3,	// 16 bytes a block (1/4): rgb and 4-bit alpha a texel
+	Dxt5,	// 16 bytes a block (1/4): rgb and interpolated alpha (smooth edges)
+};
+
+// Whether textures created from pixels are compressed, by the PPU as they are created. The
+// encoder is fast: 256 x 256 with its mip levels took 15 ms compressed against 18 ms for
+// Argb8 (debug build; writing RSX memory costs more than encoding). Compressed textures take
+// less memory and less bandwidth when sampled, at some loss of quality: each 4x4 block holds
+// at most 4 colours on a line between two endpoints. Hard edges and noise suffer most. For
+// normal maps keep None.
+enum class TextureCompression : u8 {
+	None,	// Argb8
+	Dxt1,	// alpha is dropped
+	Dxt5,
+	Auto,	// Dxt5 when any pixel has alpha below 0xff, else Dxt1
 };
 
 struct TextureOptions {
 	bool mipmaps = true;	// build the full mip chain (box filtered)
 	TextureLayout layout = TextureLayout::Auto;
+	TextureCompression compression = TextureCompression::None;
 	Sampler sampler;
 };
 
-// A 2D A8R8G8B8 texture in RSX local memory.
+// A 2D texture in RSX local memory: A8R8G8B8, or block compressed (TextureFormat::Dxt1-Dxt5).
 //
 // Pixels are u32 0xAARRGGBB (in memory A, R, G, B: the RSX texture format, and what the system
 // PNG / JPEG decoders write). Creating writes the texels with the PPU; textures are load-time
@@ -83,6 +102,12 @@ public:
 	// With every mip level given: levels[i] is max(1, width >> i) x max(1, height >> i) pixels.
 	// layout Auto picks swizzled for power-of-two sizes; levelCount 1..kMaxLevels.
 	Result createWithLevels(const u32 *const *levels, u32 levelCount, u32 width, u32 height,
+							TextureLayout layout = TextureLayout::Auto, const Sampler &sampler = Sampler(),
+							TextureCompression compression = TextureCompression::None);
+	// From compressed blocks (format Dxt1, Dxt3 or Dxt5), e.g. a DDS file's: levels[i] holds
+	// level i, max(1, width >> i) x max(1, height >> i) texels, as rows of 4x4 blocks from the
+	// top, each row ceil(w / 4) blocks, without padding. Layout as createWithLevels.
+	Result createCompressed(TextureFormat format, const void *const *levels, u32 levelCount, u32 width, u32 height,
 							TextureLayout layout = TextureLayout::Auto, const Sampler &sampler = Sampler());
 	// A render target: width x height, linear, one level, contents undefined until rendered.
 	// Renderer::setRenderTarget draws into it; bind() samples it (default sampler: nearest,
@@ -111,18 +136,29 @@ public:
 	// top to bottom, without padding. For debugging: the PPU reads RSX local memory slowly. Call
 	// it when the GPU no longer writes the texture (Renderer::finish()). False when swizzled, and
 	// in builds without NUCLEUS_DEBUG (nucleus/debug.hpp).
+	// False for compressed textures too.
 	bool readTexels(void *out) const;
 	void release();
 
 	bool valid() const { return data_ != nullptr; }
 	u32 offset() const { return offset_; }	// RSX local memory offset of level 0
-	u32 pitch() const { return swizzled_ ? width_ * 4 : pitch_; }	// bytes per row
+	// Bytes per row of level 0; of block rows (4 texel rows) when compressed.
+	u32 pitch() const { return pitch_; }
 	u32 width() const { return width_; }
 	u32 height() const { return height_; }
 	u32 levels() const { return levels_; }
 	bool swizzled() const { return swizzled_; }
 	TextureFormat format() const { return format_; }
-	u32 bytesPerTexel() const { return format_ == TextureFormat::Half4 ? 8 : 4; }
+	bool compressed() const { return isCompressed(format_); }
+	// 0 for compressed formats.
+	u32 bytesPerTexel() const
+	{
+		return format_ == TextureFormat::Half4 ? 8 : format_ == TextureFormat::Argb8 || format_ == TextureFormat::Depth24 ? 4 : 0;
+	}
+	static bool isCompressed(TextureFormat f)
+	{
+		return f == TextureFormat::Dxt1 || f == TextureFormat::Dxt3 || f == TextureFormat::Dxt5;
+	}
 	u32 sizeInBytes() const { return size_; }
 
 	Sampler &sampler() { return sampler_; }
@@ -134,15 +170,18 @@ public:
 	void bind(Renderer &renderer, u32 unit, bool biased = false) const;
 
 private:
-	Result allocate(u32 width, u32 height, u32 levelCount, bool swizzled);
+	Result allocate(u32 width, u32 height, u32 levelCount, bool swizzled, TextureFormat format);
+	Result pickLayout(TextureLayout layout, u32 width, u32 height, bool &swizzled) const;
+	// Writes level's pixels, compressing them when the texture is compressed.
 	void writeLevel(u32 level, const u32 *pixels);
+	void writeBlocks(u32 level, const void *blocks);
 
 	void *data_ = nullptr;
 	u32 offset_ = 0;
 	u32 size_ = 0;
 	u32 width_ = 0;
 	u32 height_ = 0;
-	u32 pitch_ = 0;			// linear: bytes per row (all levels)
+	u32 pitch_ = 0;			// bytes per (block) row of level 0; linear: of all levels
 	u32 levels_ = 0;
 	u32 levelOffset_[kMaxLevels] = {};
 	u32 id_ = 0;			// unique per create, for the renderer's binding cache
@@ -167,13 +206,23 @@ Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 line
 // edges. strength: the slope of a height step of 1 between neighbouring pixels.
 Result createNormalMap(Texture &texture, const f32 *heights, u32 width, u32 height, f32 strength,
 					   const TextureOptions &options = TextureOptions());
-// Decodes a PNG or JPEG (see Image) and creates the texture from it.
+// Decodes a PNG or JPEG (see Image) and creates the texture from it, or creates it from a DDS
+// file's compressed blocks (DXT1, DXT3 or DXT5, with the mip levels the file has: none are
+// built; options.mipmaps false keeps only level 0; options.compression does not apply). The
+// format is told by the data's signature.
 Result load(Texture &texture, const void *data, u32 size, const TextureOptions &options = TextureOptions());
+// The same from a file, e.g. "/dev_hdd0/game/<id>/USRDIR/stone.dds": PNG, JPEG or DDS (up to
+// 64 MB), told by its first bytes.
 Result loadFile(Texture &texture, const char *path, const TextureOptions &options = TextureOptions());
 // width x height with every mip level a different solid colour: red, orange, yellow, green,
 // cyan, blue, purple, magenta, white, then grey. Shows which level RSX samples.
 Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout = TextureLayout::Auto,
-						  const Sampler &sampler = Sampler());
+						  const Sampler &sampler = Sampler(),
+						  TextureCompression compression = TextureCompression::None);
+// Compresses width x height pixels into blocks of format (Dxt1 or Dxt5) as Texture::
+// createCompressed takes them: rows of ceil(width / 4) blocks; out holds
+// ceil(width / 4) * ceil(height / 4) * (8 or 16) bytes. Edge blocks repeat the last texels.
+void compress(const u32 *pixels, u32 width, u32 height, TextureFormat format, void *out);
 
 } // namespace Textures
 

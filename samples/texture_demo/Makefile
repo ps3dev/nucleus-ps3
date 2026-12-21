@@ -47,9 +47,9 @@ export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 export BUILDDIR	:=	$(CURDIR)/$(BUILD)
 
 CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.png $(dir)/*.jpg)))
+BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.png $(dir)/*.jpg $(dir)/*.dds)))
 export LD		:=	$(CXX)
-# data/*.png, *.jpg are linked in with bin2o: emblem.png gives emblem_png.h declaring
+# data/*.png, *.jpg, *.dds are linked in with bin2o: emblem.png gives emblem_png.h declaring
 # emblem_png[] and emblem_png_size
 export BINOFILES	:=	$(addsuffix .o,$(BINFILES))
 export SRCOFILES	:=	$(CPPFILES:.cpp=.o)
@@ -95,6 +95,10 @@ $(SRCOFILES): $(BINOFILES)
 	@$(bin2o)
 
 %.jpg.o: %.jpg
+	@echo $(notdir $<)
+	@$(bin2o)
+
+%.dds.o: %.dds
 	@echo $(notdir $<)
 	@$(bin2o)
 

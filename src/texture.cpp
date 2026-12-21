@@ -3,6 +3,7 @@
 #include <rsx/rsx.h>
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -79,6 +80,181 @@ void downsample(const u32 *src, u32 sw, u32 sh, u32 *dst)
 			const u32 x1 = sw > 1 ? 2 * x + 1 : 0;
 			dst[y * dw + x] = average4(src[y0 * sw + x0], src[y0 * sw + x1], src[y1 * sw + x0], src[y1 * sw + x1]);
 		}
+	}
+}
+
+u32 blockBytes(TextureFormat f) { return f == TextureFormat::Dxt1 ? 8 : 16; }
+
+// Bytes in one row of a level w texels wide without padding (a row of blocks when compressed),
+// and its rows (of blocks when compressed).
+u32 rowBytes(TextureFormat f, u32 w)
+{
+	return Texture::isCompressed(f) ? (w + 3) / 4 * blockBytes(f) : w * (f == TextureFormat::Half4 ? 8 : 4);
+}
+
+u32 rowCount(TextureFormat f, u32 h) { return Texture::isCompressed(f) ? (h + 3) / 4 : h; }
+
+// --- DXT encoder: per block, the endpoints span the colours' bounding box (inset by 1/16 of
+// it, which lowers the error of the mid points), along the diagonal that follows the colours'
+// correlation; each texel takes the nearest of the 4 colours. Alpha likewise (min, max, 8
+// steps).
+
+u16 to565(s32 r, s32 g, s32 b) { return static_cast<u16>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
+
+void from565(u16 c, s32 &r, s32 &g, s32 &b)
+{
+	r = (c >> 11) & 31;
+	g = (c >> 5) & 63;
+	b = c & 31;
+	r = (r << 3) | (r >> 2);
+	g = (g << 2) | (g >> 4);
+	b = (b << 3) | (b >> 2);
+}
+
+void put16(u8 *p, u32 v)
+{
+	p[0] = static_cast<u8>(v);
+	p[1] = static_cast<u8>(v >> 8);
+}
+
+void encodeColor(const u32 px[16], u8 *out)
+{
+	s32 lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0};
+	for (u32 i = 0; i < 16; ++i) {
+		for (u32 c = 0; c < 3; ++c) {
+			const s32 v = (px[i] >> (16 - 8 * c)) & 0xff;
+			lo[c] = v < lo[c] ? v : lo[c];
+			hi[c] = v > hi[c] ? v : hi[c];
+		}
+	}
+	// Red and blue run against green: swap their ends.
+	s32 cov[3] = {0, 0, 0};
+	const s32 mid[3] = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
+	for (u32 i = 0; i < 16; ++i) {
+		const s32 g = static_cast<s32>((px[i] >> 8) & 0xff) - mid[1];
+		cov[0] += (static_cast<s32>((px[i] >> 16) & 0xff) - mid[0]) * g;
+		cov[2] += (static_cast<s32>(px[i] & 0xff) - mid[2]) * g;
+	}
+	s32 e0[3], e1[3];
+	for (u32 c = 0; c < 3; ++c) {
+		const s32 inset = (hi[c] - lo[c]) >> 4;
+		e0[c] = hi[c] - inset;
+		e1[c] = lo[c] + inset;
+	}
+	for (u32 c = 0; c < 3; c += 2) {
+		if (cov[c] < 0) {
+			const s32 t = e0[c];
+			e0[c] = e1[c];
+			e1[c] = t;
+		}
+	}
+	u16 c0 = to565(e0[0], e0[1], e0[2]);
+	u16 c1 = to565(e1[0], e1[1], e1[2]);
+	if (c0 < c1) {		// c0 > c1: the 4-colour mode
+		const u16 t = c0;
+		c0 = c1;
+		c1 = t;
+	}
+	u32 indices = 0;
+	if (c0 != c1) {
+		s32 pal[4][3];
+		from565(c0, pal[0][0], pal[0][1], pal[0][2]);
+		from565(c1, pal[1][0], pal[1][1], pal[1][2]);
+		for (u32 c = 0; c < 3; ++c) {
+			pal[2][c] = (2 * pal[0][c] + pal[1][c]) / 3;
+			pal[3][c] = (pal[0][c] + 2 * pal[1][c]) / 3;
+		}
+		for (u32 i = 0; i < 16; ++i) {
+			const s32 r = (px[i] >> 16) & 0xff, g = (px[i] >> 8) & 0xff, b = px[i] & 0xff;
+			u32 best = 0;
+			s32 bestDist = 0x7fffffff;
+			for (u32 k = 0; k < 4; ++k) {
+				const s32 dr = r - pal[k][0], dg = g - pal[k][1], db = b - pal[k][2];
+				const s32 d = dr * dr + dg * dg + db * db;
+				if (d < bestDist) {
+					bestDist = d;
+					best = k;
+				}
+			}
+			indices |= best << (2 * i);
+		}
+	}
+	put16(out, c0);
+	put16(out + 2, c1);
+	put16(out + 4, indices & 0xffff);
+	put16(out + 6, indices >> 16);
+}
+
+void encodeAlpha(const u32 px[16], u8 *out)
+{
+	s32 lo = 255, hi = 0;
+	for (u32 i = 0; i < 16; ++i) {
+		const s32 a = px[i] >> 24;
+		lo = a < lo ? a : lo;
+		hi = a > hi ? a : hi;
+	}
+	u64 indices = 0;
+	if (hi != lo) {		// a0 > a1: 8 steps, codes 0 (a0), 1 (a1), 2-7 between them
+		s32 pal[8] = {hi, lo};
+		for (s32 k = 1; k < 7; ++k)
+			pal[k + 1] = ((7 - k) * hi + k * lo) / 7;
+		for (u32 i = 0; i < 16; ++i) {
+			const s32 a = px[i] >> 24;
+			u32 best = 0;
+			s32 bestDist = 0x7fffffff;
+			for (u32 k = 0; k < 8; ++k) {
+				const s32 d = (a - pal[k]) * (a - pal[k]);
+				if (d < bestDist) {
+					bestDist = d;
+					best = k;
+				}
+			}
+			indices |= u64(best) << (3 * i);
+		}
+	}
+	out[0] = static_cast<u8>(hi);
+	out[1] = static_cast<u8>(lo);
+	for (u32 k = 0; k < 6; ++k)
+		out[2 + k] = static_cast<u8>(indices >> (8 * k));
+}
+
+// Compresses w x h pixels into rows of blocks rowPitch bytes apart.
+void compressLevel(const u32 *pixels, u32 w, u32 h, TextureFormat format, u8 *out, u32 rowPitch)
+{
+	const u32 bb = blockBytes(format);
+	u32 px[16];
+	for (u32 by = 0; by < (h + 3) / 4; ++by) {
+		u8 *row = out + by * rowPitch;
+		for (u32 bx = 0; bx < (w + 3) / 4; ++bx) {
+			for (u32 i = 0; i < 16; ++i) {
+				u32 x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+				x = x < w ? x : w - 1;
+				y = y < h ? y : h - 1;
+				px[i] = pixels[y * w + x];
+			}
+			u8 *block = row + bx * bb;
+			if (format == TextureFormat::Dxt5) {
+				encodeAlpha(px, block);
+				block += 8;
+			}
+			encodeColor(px, block);
+		}
+	}
+}
+
+TextureFormat compressedFormat(TextureCompression c, const u32 *pixels, u32 count)
+{
+	switch (c) {
+	case TextureCompression::Dxt1:	return TextureFormat::Dxt1;
+	case TextureCompression::Dxt5:	return TextureFormat::Dxt5;
+	case TextureCompression::Auto:
+		for (u32 i = 0; i < count; ++i)
+			if ((pixels[i] >> 24) != 0xff)
+				return TextureFormat::Dxt5;
+		return TextureFormat::Dxt1;
+	case TextureCompression::None:
+	default:
+		return TextureFormat::Argb8;
 	}
 }
 
@@ -173,25 +349,27 @@ void Texture::release()
 	format_ = TextureFormat::Argb8;
 }
 
-Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled)
+Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled, TextureFormat format)
 {
 	release();
 
 	u32 size = 0;
 	u32 pitch = 0;
 	if (swizzled) {
-		// Levels packed one after the other.
+		// Levels packed one after the other. Compressed: rows of blocks, not in Z order (the
+		// swizzle flag only tells the RSX that the rows are packed).
+		pitch = rowBytes(format, width);
 		for (u32 i = 0; i < levelCount; ++i) {
 			levelOffset_[i] = size;
-			size += levelSize(width, i) * levelSize(height, i) * 4;
+			size += rowBytes(format, levelSize(width, i)) * rowCount(format, levelSize(height, i));
 		}
 	} else {
 		// Every level at the base pitch, each starting below the previous one.
-		pitch = (width * 4 + kLinearPitchAlignment - 1) & ~(kLinearPitchAlignment - 1);
+		pitch = (rowBytes(format, width) + kLinearPitchAlignment - 1) & ~(kLinearPitchAlignment - 1);
 		u32 rows = 0;
 		for (u32 i = 0; i < levelCount; ++i) {
 			levelOffset_[i] = rows * pitch;
-			rows += levelSize(height, i);
+			rows += rowCount(format, levelSize(height, i));
 		}
 		size = rows * pitch;
 	}
@@ -211,36 +389,15 @@ Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled)
 	pitch_ = pitch;
 	levels_ = levelCount;
 	swizzled_ = swizzled;
+	format_ = format;
 	id_ = nextTextureId();
 	return Result::Ok;
 }
 
-void Texture::writeLevel(u32 level, const u32 *pixels)
+Result Texture::pickLayout(TextureLayout layout, u32 width, u32 height, bool &swizzled) const
 {
-	const u32 w = levelSize(width_, level);
-	const u32 h = levelSize(height_, level);
-	u8 *base = static_cast<u8 *>(data_) + levelOffset_[level];
-
-	if (swizzled_) {
-		u32 *dst = reinterpret_cast<u32 *>(base);
-		const u32 lw = log2u(w), lh = log2u(h);
-		for (u32 y = 0; y < h; ++y)
-			for (u32 x = 0; x < w; ++x)
-				dst[swizzleIndex(x, y, lw, lh)] = pixels[y * w + x];
-	} else {
-		for (u32 y = 0; y < h; ++y)
-			memcpy(base + y * pitch_, pixels + y * w, w * 4);
-	}
-}
-
-Result Texture::create(const u32 *pixels, u32 width, u32 height, const TextureOptions &options)
-{
-	if (!pixels || width == 0 || height == 0 || width > kMaxSize || height > kMaxSize)
-		return Result::ErrInvalidArgument;
-
 	const bool pot = isPowerOfTwo(width) && isPowerOfTwo(height);
-	bool swizzled;
-	switch (options.layout) {
+	switch (layout) {
 	case TextureLayout::Swizzled:
 		if (!pot)
 			return Result::ErrInvalidArgument;
@@ -254,9 +411,53 @@ Result Texture::create(const u32 *pixels, u32 width, u32 height, const TextureOp
 		swizzled = pot;
 		break;
 	}
+	return Result::Ok;
+}
 
+void Texture::writeLevel(u32 level, const u32 *pixels)
+{
+	const u32 w = levelSize(width_, level);
+	const u32 h = levelSize(height_, level);
+	u8 *base = static_cast<u8 *>(data_) + levelOffset_[level];
+
+	if (compressed()) {
+		compressLevel(pixels, w, h, format_, base, swizzled_ ? rowBytes(format_, w) : pitch_);
+	} else if (swizzled_) {
+		u32 *dst = reinterpret_cast<u32 *>(base);
+		const u32 lw = log2u(w), lh = log2u(h);
+		for (u32 y = 0; y < h; ++y)
+			for (u32 x = 0; x < w; ++x)
+				dst[swizzleIndex(x, y, lw, lh)] = pixels[y * w + x];
+	} else {
+		for (u32 y = 0; y < h; ++y)
+			memcpy(base + y * pitch_, pixels + y * w, w * 4);
+	}
+}
+
+void Texture::writeBlocks(u32 level, const void *blocks)
+{
+	const u32 row = rowBytes(format_, levelSize(width_, level));
+	const u32 rows = rowCount(format_, levelSize(height_, level));
+	u8 *base = static_cast<u8 *>(data_) + levelOffset_[level];
+	if (swizzled_) {
+		memcpy(base, blocks, row * rows);
+	} else {
+		for (u32 y = 0; y < rows; ++y)
+			memcpy(base + y * pitch_, static_cast<const u8 *>(blocks) + y * row, row);
+	}
+}
+
+Result Texture::create(const u32 *pixels, u32 width, u32 height, const TextureOptions &options)
+{
+	if (!pixels || width == 0 || height == 0 || width > kMaxSize || height > kMaxSize)
+		return Result::ErrInvalidArgument;
+
+	bool swizzled;
+	Result r = pickLayout(options.layout, width, height, swizzled);
+	if (!ok(r))
+		return r;
 	const u32 levelCount = options.mipmaps ? fullLevelCount(width, height) : 1;
-	Result r = allocate(width, height, levelCount, swizzled);
+	r = allocate(width, height, levelCount, swizzled, compressedFormat(options.compression, pixels, width * height));
 	if (!ok(r))
 		return r;
 	sampler_ = options.sampler;
@@ -295,7 +496,7 @@ Result Texture::create(const Image &image, const TextureOptions &options)
 }
 
 Result Texture::createWithLevels(const u32 *const *levels, u32 levelCount, u32 width, u32 height,
-								 TextureLayout layout, const Sampler &sampler)
+								 TextureLayout layout, const Sampler &sampler, TextureCompression compression)
 {
 	if (!levels || levelCount == 0 || levelCount > kMaxLevels || width == 0 || height == 0 || width > kMaxSize ||
 		height > kMaxSize || levelCount > fullLevelCount(width, height))
@@ -304,17 +505,38 @@ Result Texture::createWithLevels(const u32 *const *levels, u32 levelCount, u32 w
 		if (!levels[i])
 			return Result::ErrInvalidArgument;
 
-	const bool pot = isPowerOfTwo(width) && isPowerOfTwo(height);
-	const bool swizzled = layout == TextureLayout::Swizzled || (layout == TextureLayout::Auto && pot);
-	if (swizzled && !pot)
-		return Result::ErrInvalidArgument;
-
-	Result r = allocate(width, height, levelCount, swizzled);
+	bool swizzled;
+	Result r = pickLayout(layout, width, height, swizzled);
+	if (!ok(r))
+		return r;
+	r = allocate(width, height, levelCount, swizzled, compressedFormat(compression, levels[0], width * height));
 	if (!ok(r))
 		return r;
 	sampler_ = sampler;
 	for (u32 i = 0; i < levelCount; ++i)
 		writeLevel(i, levels[i]);
+	return Result::Ok;
+}
+
+Result Texture::createCompressed(TextureFormat format, const void *const *levels, u32 levelCount, u32 width,
+								 u32 height, TextureLayout layout, const Sampler &sampler)
+{
+	if (!isCompressed(format) || !levels || levelCount == 0 || levelCount > kMaxLevels || width == 0 ||
+		height == 0 || width > kMaxSize || height > kMaxSize || levelCount > fullLevelCount(width, height))
+		return Result::ErrInvalidArgument;
+	for (u32 i = 0; i < levelCount; ++i)
+		if (!levels[i])
+			return Result::ErrInvalidArgument;
+	bool swizzled;
+	Result r = pickLayout(layout, width, height, swizzled);
+	if (!ok(r))
+		return r;
+	r = allocate(width, height, levelCount, swizzled, format);
+	if (!ok(r))
+		return r;
+	sampler_ = sampler;
+	for (u32 i = 0; i < levelCount; ++i)
+		writeBlocks(i, levels[i]);
 	return Result::Ok;
 }
 
@@ -399,7 +621,7 @@ Result Texture::createInHostMemory(Renderer &renderer, u32 width, u32 height, Te
 bool Texture::readTexels(void *out) const
 {
 #ifdef NUCLEUS_DEBUG
-	if (!data_ || swizzled_ || !out)
+	if (!data_ || swizzled_ || compressed() || !out)
 		return false;
 	const u32 row = width_ * bytesPerTexel();
 	for (u32 y = 0; y < height_; ++y)
@@ -423,10 +645,17 @@ void Texture::bind(Renderer &renderer, u32 unit, bool biased) const
 	const u8 u = static_cast<u8>(unit);
 
 	gcmTexture tex = {};
-	tex.format = (format_ == TextureFormat::Half4	  ? GCM_TEXTURE_FORMAT_W16_Z16_Y16_X16_FLOAT
-				  : format_ == TextureFormat::Depth24 ? GCM_TEXTURE_FORMAT_DEPTH24_D8
-													  : GCM_TEXTURE_FORMAT_A8R8G8B8) |
-				 (swizzled_ ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
+	u8 format;
+	switch (format_) {
+	case TextureFormat::Half4:		format = GCM_TEXTURE_FORMAT_W16_Z16_Y16_X16_FLOAT; break;
+	case TextureFormat::Depth24:	format = GCM_TEXTURE_FORMAT_DEPTH24_D8; break;
+	case TextureFormat::Dxt1:		format = GCM_TEXTURE_FORMAT_DXT1; break;
+	case TextureFormat::Dxt3:		format = GCM_TEXTURE_FORMAT_DXT23; break;
+	case TextureFormat::Dxt5:		format = GCM_TEXTURE_FORMAT_DXT45; break;
+	case TextureFormat::Argb8:
+	default:						format = GCM_TEXTURE_FORMAT_A8R8G8B8; break;
+	}
+	tex.format = format | (swizzled_ ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
 	tex.mipmap = static_cast<u8>(levels_);
 	tex.dimension = GCM_TEXTURE_DIMS_2D;
 	tex.cubemap = GCM_FALSE;
@@ -435,7 +664,7 @@ void Texture::bind(Renderer &renderer, u32 unit, bool biased) const
 	tex.height = static_cast<u16>(height_);
 	tex.depth = 1;
 	tex.location = host_ ? GCM_LOCATION_CELL : GCM_LOCATION_RSX;
-	tex.pitch = swizzled_ ? width_ * 4 : pitch_;
+	tex.pitch = pitch_;
 	tex.offset = offset_;
 	rsxLoadTexture(ctx, u, &tex);
 
@@ -512,8 +741,75 @@ Result createNormalMap(Texture &texture, const f32 *heights, u32 width, u32 heig
 	});
 }
 
+namespace {
+
+constexpr u32 kMaxDdsFileSize = 64u << 20;
+
+u32 le32(const u8 *p) { return u32(p[0]) | u32(p[1]) << 8 | u32(p[2]) << 16 | u32(p[3]) << 24; }
+
+bool isDds(const void *data, u32 size) { return data && size >= 4 && memcmp(data, "DDS ", 4) == 0; }
+
+// A DDS file: "DDS ", a 124-byte header (little-endian), then every level's blocks.
+Result loadDds(Texture &texture, const u8 *p, u32 size, const TextureOptions &options)
+{
+	constexpr u32 kHeader = 128;
+	constexpr u32 kMipMapCount = 0x20000;	// header flag: the mip count is valid
+	constexpr u32 kFourCC = 0x4;			// pixel format flag: compressed, named by fourCC
+	if (size < kHeader || le32(p + 4) != 124 || le32(p + 76) != 32) {
+		printf("nucleus: Textures::load: bad DDS header\n");
+		return Result::ErrInvalidData;
+	}
+	const u32 height = le32(p + 12), width = le32(p + 16);
+	u32 levels = (le32(p + 8) & kMipMapCount) ? le32(p + 28) : 1;
+	TextureFormat format;
+	const u8 *fourCC = p + 84;
+	if (!(le32(p + 80) & kFourCC)) {
+		format = TextureFormat::Argb8;
+	} else if (memcmp(fourCC, "DXT1", 4) == 0) {
+		format = TextureFormat::Dxt1;
+	} else if (memcmp(fourCC, "DXT3", 4) == 0) {
+		format = TextureFormat::Dxt3;
+	} else if (memcmp(fourCC, "DXT5", 4) == 0) {
+		format = TextureFormat::Dxt5;
+	} else {
+		format = TextureFormat::Argb8;
+	}
+	if (format == TextureFormat::Argb8) {
+		printf("nucleus: Textures::load: DDS not DXT1, DXT3 or DXT5\n");
+		return Result::ErrInvalidData;
+	}
+	if (width == 0 || height == 0 || width > Texture::kMaxSize || height > Texture::kMaxSize) {
+		printf("nucleus: Textures::load: DDS size %u x %u\n", width, height);
+		return Result::ErrInvalidData;
+	}
+	if (levels == 0)
+		levels = 1;
+	if (levels > fullLevelCount(width, height)) {
+		printf("nucleus: Textures::load: DDS with %u levels\n", levels);
+		return Result::ErrInvalidData;
+	}
+	if (!options.mipmaps)
+		levels = 1;
+	const void *data[Texture::kMaxLevels];
+	u32 at = kHeader;
+	for (u32 i = 0; i < levels; ++i) {
+		const u32 bytes = rowBytes(format, levelSize(width, i)) * rowCount(format, levelSize(height, i));
+		if (bytes > size - at) {
+			printf("nucleus: Textures::load: DDS data ends in level %u\n", i);
+			return Result::ErrInvalidData;
+		}
+		data[i] = p + at;
+		at += bytes;
+	}
+	return texture.createCompressed(format, data, levels, width, height, options.layout, options.sampler);
+}
+
+} // namespace
+
 Result load(Texture &texture, const void *data, u32 size, const TextureOptions &options)
 {
+	if (isDds(data, size))
+		return loadDds(texture, static_cast<const u8 *>(data), size, options);
 	Image image;
 	const Result r = image.load(data, size);
 	return ok(r) ? texture.create(image, options) : r;
@@ -521,12 +817,51 @@ Result load(Texture &texture, const void *data, u32 size, const TextureOptions &
 
 Result loadFile(Texture &texture, const char *path, const TextureOptions &options)
 {
-	Image image;
-	const Result r = image.loadFile(path);
-	return ok(r) ? texture.create(image, options) : r;
+	if (!path)
+		return Result::ErrInvalidArgument;
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		printf("nucleus: cannot open %s\n", path);
+		return Result::ErrFileRead;
+	}
+	char magic[4] = {};
+	const bool dds = fread(magic, 1, 4, f) == 4 && isDds(magic, 4);
+	if (!dds) {
+		fclose(f);
+		Image image;
+		const Result r = image.loadFile(path);
+		return ok(r) ? texture.create(image, options) : r;
+	}
+	Result r = Result::ErrFileRead;
+	void *data = nullptr;
+	long size = -1;
+	if (fseek(f, 0, SEEK_END) == 0)
+		size = ftell(f);
+	if (size > 0 && static_cast<unsigned long>(size) <= kMaxDdsFileSize && fseek(f, 0, SEEK_SET) == 0) {
+		data = malloc(static_cast<size_t>(size));
+		if (!data)
+			r = Result::ErrOutOfMemory;
+		else if (fread(data, 1, static_cast<size_t>(size), f) == static_cast<size_t>(size))
+			r = Result::Ok;
+	}
+	fclose(f);
+	if (ok(r))
+		r = loadDds(texture, static_cast<const u8 *>(data), static_cast<u32>(size), options);
+	else
+		printf("nucleus: cannot read %s\n", path);
+	free(data);
+	return r;
 }
 
-Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout, const Sampler &sampler)
+void compress(const u32 *pixels, u32 width, u32 height, TextureFormat format, void *out)
+{
+	if (!pixels || !out || width == 0 || height == 0 || (format != TextureFormat::Dxt1 && format != TextureFormat::Dxt5))
+		return;
+	compressLevel(pixels, width, height, format, static_cast<u8 *>(out), rowBytes(format, width));
+}
+
+Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout, const Sampler &sampler,
+						  TextureCompression compression)
 {
 	static const Color kLevelColors[] = {
 		Color(1.0f, 0.0f, 0.0f), Color(1.0f, 0.5f, 0.0f), Color(1.0f, 1.0f, 0.0f), Color(0.0f, 1.0f, 0.0f),
@@ -552,7 +887,7 @@ Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout
 		levels[i] = p;
 		p += n;
 	}
-	const Result r = texture.createWithLevels(levels, levelCount, width, height, layout, sampler);
+	const Result r = texture.createWithLevels(levels, levelCount, width, height, layout, sampler, compression);
 	free(storage);
 	return r;
 }
