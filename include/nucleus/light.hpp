@@ -22,6 +22,11 @@ struct DirectionalLight {
 	Color color = Colors::White;
 	f32 intensity = 1.0f;		// scales color; may exceed 1
 	bool enabled = true;
+	// Shadows (after Scene::initShadows): opaque and alpha-tested objects whose material casts
+	// shadows darken the light on what lies behind them, up to shadowDistance from the camera.
+	// A shorter distance gives sharper shadows: the map covers less.
+	bool castShadows = false;
+	f32 shadowDistance = 40.0f;
 };
 
 // Light radiating from a point, fading to exactly zero at range.

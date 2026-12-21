@@ -95,13 +95,15 @@ struct SceneStats {
 	u32 lightDraws = 0;		// draws in those passes
 	u32 gbufferDraws = 0;	// deferred lighting: draws in the G-buffer pass
 	u32 deferredLights = 0;	// deferred lighting: point lights drawn into the light buffer
-	// GPU time of render()'s passes, ms, from Renderer GPU marks 1-5 (so of the frame the GPU
+	u32 shadowCasters = 0;	// draws in the shadow map
+	// GPU time of render()'s passes, ms, from Renderer GPU marks 1-6 (so of the frame the GPU
 	// finished last, kFramesInFlight frames old); negative where that frame had no such pass.
 	f32 gpuGBufferMs = -1.0f;	// G-buffer pass (DeferredSpu: with the copy into main memory)
 	f32 gpuCopyMs = -1.0f;		// DeferredSpu: the G-buffer's copy into main memory
 	f32 gpuLightsMs = -1.0f;	// deferred light pass
 	f32 gpuShadingMs = -1.0f;	// base pass and forward light passes
 	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
+	f32 gpuShadowMs = -1.0f;	// the shadow map (part of gpuShadingMs)
 	// DeferredSpu, of the frame two frames back (whose jobs have finished): gpuLightsMs is the
 	// GPU's wait for the SPUs. Lit by the SPUs, a frame is split (Renderer::splitFrame): its
 	// G-buffer is drawn before, the rest after the next frame's G-buffer; the gpu* times leave
@@ -183,6 +185,13 @@ public:
 	// scene's deferred lighting (release(), or the scene).
 	// After init(); the renderer must be initialized.
 	Result initDeferred(Renderer &renderer, SpuJobs *jobs = nullptr);
+	// Shadows of the directional light (DirectionalLight::castShadows): creates the shadow map,
+	// a size x size depth texture in RSX memory (4 MB at 1024, in a tile region of its own when
+	// one is free), and loads the shaders that draw into it. Shaders that declare shadowMap
+	// (the built-in Lit and LitSkinned) receive the shadows. After init(); the renderer must be
+	// initialized.
+	Result initShadows(Renderer &renderer, u32 size = 1024);
+	bool shadowsReady() const { return shadows_.ready; }
 	bool deferredSpuReady() const { return deferred_.spuReady; }
 	// Deferred needs initDeferred first, DeferredSpu deferredSpuReady() too (ErrNotInitialized
 	// otherwise). Takes effect at the next render().
@@ -205,6 +214,12 @@ public:
 	// frame was not deferred. NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does
 	// nothing and returns ErrNotInBuild.
 	Result dumpLighting(Renderer &renderer, const char *prefix);
+	// Writes the last frame's shadow map (initShadows) to <prefix>shadow.z24: size x size u32
+	// (big-endian), depth in the top 24 bits, rows top to bottom; and <prefix>shadow.txt: the
+	// rows shadowX, shadowY, shadowZ the receivers used, the light view and projection. As
+	// dumpLighting: outside a frame, NUCLEUS_DEBUG builds only. ErrInvalidArgument when the
+	// last frame drew no shadow map.
+	Result dumpShadows(Renderer &renderer, const char *prefix);
 
 	void updateTransforms();
 	void render(Renderer &renderer, const Camera &camera);
@@ -237,7 +252,11 @@ private:
 	void link(SceneNode *node, SceneNode *parent);
 	void unlink(SceneNode *node);
 	void updateNode(SceneNode *node, const Matrix4 &parentWorld, bool parentChanged);
-	void collect(const SceneNode *node, const class Frustum &frustum, const Matrix4 &view);
+	void collect(const SceneNode *node, const class Frustum &frustum, const class Frustum *lightFrustum,
+				 const Matrix4 &view);
+	bool prepareShadows(const Camera &camera, const Matrix4 &view);
+	void drawShadowMap(Renderer &renderer);
+	void releaseShadows();
 	static void skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius);
 	static void writePalette(const SceneNode *node, const Mesh &mesh, Vector4 *rows);
 	void drawQueue(Renderer &renderer, const Camera &camera);
@@ -282,7 +301,21 @@ private:
 		f32 dirDirection[4];
 		f32 dirColor[4];
 		f32 deferredParams[4];	// P00, P11, (P22 - 1) / 2, P23 / 2
+		f32 shadowX[4], shadowY[4], shadowZ[4];	// view space -> shadow map; zero without
 	};
+	// Shadows (initShadows): the map, the shaders drawing into it (Unlit: its alpha for the
+	// alpha test), and this frame's light view and projection.
+	struct Shadows {
+		Texture map;
+		ShaderProgram caster[2];	// + 1: skinned
+		Matrix4 view = Matrix4::identity();
+		Matrix4 projection = Matrix4::identity();
+		bool ready = false;
+	};
+	Shadows shadows_;
+	bool shadowFrame_ = false;	// this frame draws the shadow map
+	DrawItem *casters_ = nullptr;	// [maxDraws_]: the shadow map's draws
+	u32 casterCount_ = 0;
 
 	SceneNode *nodes_ = nullptr;
 	u32 capacity_ = 0;

@@ -31,6 +31,13 @@ constexpr u32 kGpuMarkGBuffer = 2;
 constexpr u32 kGpuMarkLights = 3;
 constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
+constexpr u32 kGpuMarkShadows = 6;	// the shadow map drawn
+
+// Shadow map depth bias: constant (of the map's depth range) for the receivers, and slope-scaled
+// polygon offset while drawing the casters, against surfaces shadowing themselves.
+constexpr f32 kShadowBias = 0.0005f;
+constexpr f32 kShadowSlope = 1.5f;
+constexpr f32 kShadowUnits = 4.0f;
 
 // DeferredSpu: the GPU writes kLabelGBufferReady once the G-buffer copy landed (the jobs wait
 // until it reaches their frame's value, frameIndex + 1); the light job that finishes the frame
@@ -157,14 +164,17 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 
 	nodes_ = static_cast<SceneNode *>(memalign(kNodeAlignment, maxNodes * sizeof(SceneNode)));
 	draws_ = static_cast<DrawItem *>(malloc(maxDraws * sizeof(DrawItem)));
+	casters_ = static_cast<DrawItem *>(malloc(maxDraws * sizeof(DrawItem)));
 	palette_ = maxSkinJoints ? static_cast<Vector4 *>(memalign(kNodeAlignment, maxSkinJoints * 3 * sizeof(Vector4)))
 							 : nullptr;
-	if (!nodes_ || !draws_ || (maxSkinJoints && !palette_)) {
+	if (!nodes_ || !draws_ || !casters_ || (maxSkinJoints && !palette_)) {
 		free(nodes_);
 		free(draws_);
+		free(casters_);
 		free(palette_);
 		nodes_ = nullptr;
 		draws_ = nullptr;
+		casters_ = nullptr;
 		palette_ = nullptr;
 		return Result::ErrOutOfMemory;
 	}
@@ -180,9 +190,11 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 		white_.release();
 		free(nodes_);
 		free(draws_);
+		free(casters_);
 		free(palette_);
 		nodes_ = nullptr;
 		draws_ = nullptr;
+		casters_ = nullptr;
 		palette_ = nullptr;
 		return r;
 	}
@@ -209,10 +221,14 @@ void Scene::release()
 		nodes_[i].~SceneNode();
 	free(nodes_);
 	free(draws_);
+	free(casters_);
 	free(palette_);
 	white_.release();
 	black_.release();
 	releaseDeferred();
+	releaseShadows();
+	casters_ = nullptr;
+	casterCount_ = 0;
 	lightingMode_ = LightingMode::Forward;
 	nodes_ = nullptr;
 	draws_ = nullptr;
@@ -292,7 +308,7 @@ void Scene::updateNode(SceneNode *node, const Matrix4 &parentWorld, bool parentC
 		updateNode(c, node->world_, changed);
 }
 
-void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4 &view)
+void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum *lightFrustum, const Matrix4 &view)
 {
 	if (!node->visible_)
 		return;
@@ -312,26 +328,42 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			centre = Point3((w * mesh->boundsCenter()).getXYZ());
 			radius = mesh->boundsRadius() * maxScale(w);
 		}
+		u8 layer;
+		switch (mat->blend) {
+		case BlendMode::AlphaTest:
+			layer = LayerAlphaTest;
+			break;
+		case BlendMode::AlphaBlend:
+		case BlendMode::Additive:
+			layer = LayerBlended;
+			break;
+		default:
+			layer = LayerOpaque;
+			break;
+		}
+		const bool caster = lightFrustum && mat->castShadows && layer != LayerBlended && casterCount_ < maxDraws_ &&
+							lightFrustum->intersectsSphere(centre, radius);
+		// Written once per frame for a skinned draw, also when it only casts a shadow.
+		s32 palette = -1;
+		auto writeSkin = [&]() -> bool {
+			if (!skinned || palette >= 0)
+				return true;
+			if (rows > paletteRows_ - paletteUsed_)
+				return false;
+			palette = static_cast<s32>(paletteUsed_);
+			writePalette(node, *mesh, palette_ + paletteUsed_);
+			paletteUsed_ += rows;
+			return true;
+		};
 		if (!frustum.intersectsSphere(centre, radius)) {
 			NUCLEUS_STAT(++stats_.culled);
-		} else if (drawCount_ >= maxDraws_ || rows > paletteRows_ - paletteUsed_) {
+		} else if (drawCount_ >= maxDraws_ || !writeSkin()) {
 			NUCLEUS_STAT(++stats_.dropped);
 		} else {
 			// Camera looks down -Z: view-space depth is -z.
 			const f32 depth = -static_cast<f32>((view * centre).getZ());
 			DrawItem &d = draws_[drawCount_++];
-			switch (mat->blend) {
-			case BlendMode::AlphaTest:
-				d.layer = LayerAlphaTest;
-				break;
-			case BlendMode::AlphaBlend:
-			case BlendMode::Additive:
-				d.layer = LayerBlended;
-				break;
-			default:
-				d.layer = LayerOpaque;
-				break;
-			}
+			d.layer = layer;
 			d.key = d.layer == LayerBlended ? makeBackToFrontKey(depth)
 											: makeKey(mat->shader->id(), mat->id(), depth);
 			d.node = node;
@@ -339,19 +371,29 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Matrix4
 			d.centre[1] = centre.getY();
 			d.centre[2] = centre.getZ();
 			d.radius = radius;
-			d.palette = paletteUsed_;
+			d.palette = palette < 0 ? 0 : static_cast<u32>(palette);
 			d.jointCount = rows / 3;
 			d.deferred = deferredFrame_ && d.layer != LayerBlended && mat->shader->standardParams().readsLightBuffer();
-			if (skinned) {
-				writePalette(node, *mesh, palette_ + paletteUsed_);
-				paletteUsed_ += rows;
+			if (skinned)
 				NUCLEUS_STAT(++stats_.skinned; stats_.joints += d.jointCount);
-			}
+		}
+		if (caster && writeSkin()) {
+			DrawItem &c = casters_[casterCount_++];
+			c.layer = layer;
+			c.key = makeKey(static_cast<u16>(skinned ? 1 : 0), mat->id(), 0.0f);
+			c.node = node;
+			c.centre[0] = centre.getX();
+			c.centre[1] = centre.getY();
+			c.centre[2] = centre.getZ();
+			c.radius = radius;
+			c.palette = palette < 0 ? 0 : static_cast<u32>(palette);
+			c.jointCount = rows / 3;
+			c.deferred = false;
 		}
 	}
 
 	for (const SceneNode *c = node->firstChild_; c; c = c->nextSibling_)
-		collect(c, frustum, view);
+		collect(c, frustum, lightFrustum, view);
 }
 
 // A skinned vertex is a weighted blend of where its joints' poses put it, and joint k's pose puts it within
@@ -411,6 +453,9 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	if (stats_.gpuShadingMs < 0.0f)
 		stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
 	stats_.gpuTotalMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkSceneEnd);
+	stats_.gpuShadowMs = renderer.gpuMs(kGpuMarkLights, kGpuMarkShadows);
+	if (stats_.gpuShadowMs < 0.0f)
+		stats_.gpuShadowMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkShadows);
 	const f32 splitWait = renderer.gpuMs(Renderer::kGpuMarkResume, kGpuMarkLights);
 	if (splitWait >= 0.0f) {
 		// A split frame: the G-buffer, then (after the next frame's) the wait and the rest.
@@ -424,16 +469,20 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	const Matrix4 view = camera.view();
 	const Frustum frustum(camera.projection() * view);
 	prepareLights(camera, view);
+	shadowFrame_ = prepareShadows(camera, view);
 	spuFrame_ = lightingMode_ == LightingMode::DeferredSpu && deferred_.spuReady && beginSpuFrame(renderer);
 	deferredFrame_ = (lightingMode_ == LightingMode::Deferred && deferred_.ready) || spuFrame_;
 
 	drawCount_ = 0;
+	casterCount_ = 0;
 	paletteUsed_ = 0;
+	const Frustum lightFrustum(shadows_.projection * shadows_.view);
 	for (const SceneNode *n = firstRoot_; n; n = n->nextSibling_)
-		collect(n, frustum, view);
+		collect(n, frustum, shadowFrame_ ? &lightFrustum : nullptr, view);
 
 	std::sort(draws_, draws_ + drawCount_,
 			  [](const DrawItem &a, const DrawItem &b) { return a.layer != b.layer ? a.layer < b.layer : a.key < b.key; });
+	std::sort(casters_, casters_ + casterCount_, [](const DrawItem &a, const DrawItem &b) { return a.key < b.key; });
 
 	lastLightBuffer_ = nullptr;
 	bool split = false;
@@ -466,6 +515,11 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 		// depth. A split frame's second part starts with depth cleared.
 		if (!split)
 			rsxSetDepthFunc(renderer.context(), GCM_LEQUAL);
+	}
+	// Here, not earlier: a split frame's base pass reads it after the next frame's first part.
+	if (shadowFrame_) {
+		drawShadowMap(renderer);
+		renderer.gpuMark(kGpuMarkShadows);
 	}
 	drawQueue(renderer, camera);
 	if (deferredFrame_ && !split)
@@ -928,6 +982,44 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 #endif
 }
 
+Result Scene::dumpShadows([[maybe_unused]] Renderer &renderer, [[maybe_unused]] const char *prefix)
+{
+#ifndef NUCLEUS_DEBUG
+	return Result::ErrNotInBuild;
+#else
+	if (!shadowFrame_ || !prefix)
+		return Result::ErrInvalidArgument;
+	renderer.finish();
+	const u32 size = shadows_.map.width();
+	void *buffer = malloc(size * size * 4);
+	if (!buffer)
+		return Result::ErrOutOfMemory;
+	bool written = shadows_.map.readTexels(buffer) && writeFile(prefix, "shadow.z24", buffer, size * size * 4);
+	free(buffer);
+	if (written) {
+		char path[512];
+		snprintf(path, sizeof(path), "%sshadow.txt", prefix);
+		FILE *f = fopen(path, "w");
+		written = f != nullptr;
+		if (f) {
+			const FrameLights &l = frameLights_;
+			const f32 *rows[3] = { l.shadowX, l.shadowY, l.shadowZ };
+			for (const f32 *r : rows)
+				fprintf(f, "%.9g %.9g %.9g %.9g\n", r[0], r[1], r[2], r[3]);
+			const Matrix4 *m[2] = { &shadows_.view, &shadows_.projection };
+			for (const Matrix4 *x : m)
+				for (u32 row = 0; row < 4; ++row)
+					fprintf(f, "%.9g %.9g %.9g %.9g\n", static_cast<f32>(x->getRow(row).getX()),
+							static_cast<f32>(x->getRow(row).getY()), static_cast<f32>(x->getRow(row).getZ()),
+							static_cast<f32>(x->getRow(row).getW()));
+			fprintf(f, "casters %u\n", casterCount_);
+			written = fclose(f) == 0;
+		}
+	}
+	return written ? Result::Ok : Result::ErrFileWrite;
+#endif
+}
+
 void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const Frustum &frustum)
 {
 	gcmContextData *ctx = renderer.context();
@@ -1001,6 +1093,123 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	renderer.invalidateTextureCache();	// the light buffer was just drawn
 }
 
+Result Scene::initShadows(Renderer &renderer, u32 size)
+{
+	if (!nodes_ || !renderer.initialized())
+		return Result::ErrNotInitialized;
+	if (shadows_.ready)
+		return Result::Ok;
+	if (size < 64 || size > Texture::kMaxSize)
+		return Result::ErrInvalidArgument;
+	u32 pitch = gcmGetTiledPitchSize(size * 4);
+	if (pitch < size * 4)
+		pitch = (size * 4 + 63) & ~63u;
+	// Bank 1, as the deferred normal target: the two are never drawn at the same time.
+	Result r = shadows_.map.createRenderTarget(size, size, pitch, true, 1, TextureFormat::Depth24);
+	if (ok(r)) r = BuiltinShaders::load(shadows_.caster[0], BuiltinShaders::Id::Unlit);
+	if (ok(r)) r = BuiltinShaders::load(shadows_.caster[1], BuiltinShaders::Id::UnlitSkinned);
+	if (!ok(r)) {
+		releaseShadows();
+		return r;
+	}
+	shadows_.map.sampler().filter = TextureFilter::Bilinear;	// 4 compares blended: soft edges
+	shadows_.ready = true;
+	printf("nucleus: shadows, map %u x %u %s\n", size, size, shadows_.map.tiled() ? "tiled" : "linear");
+	return Result::Ok;
+}
+
+void Scene::releaseShadows()
+{
+	shadows_.map.release();
+	for (ShaderProgram &s : shadows_.caster)
+		s.release();
+	shadows_.ready = false;
+	shadowFrame_ = false;
+}
+
+// The directional light's view for this frame's shadow map: an orthographic box around the
+// bounding sphere of the camera's view up to shadowDistance, its centre snapped to whole texels
+// (the map then moves in texel steps, so the edges of shadows keep still), reaching towards the
+// light far enough for casters outside the view. Also the receivers' shadow rows.
+bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
+{
+	FrameLights &f = frameLights_;
+	for (u32 i = 0; i < 4; ++i)
+		f.shadowX[i] = f.shadowY[i] = f.shadowZ[i] = 0.0f;
+	const DirectionalLight &d = lighting_.directional;
+	if (!shadows_.ready || !d.enabled || !d.castShadows || lengthSqr(d.direction) < 1e-12f)
+		return false;
+
+	const Matrix4 projection = camera.projection();
+	const f32 p00 = projection.getCol0().getX(), p11 = projection.getCol1().getY();
+	const f32 n = camera.zNear();
+	const f32 dist = std::min(camera.zFar(), std::max(d.shadowDistance, n * 2.0f));
+	// The sphere through the corners of the view between n and dist, centred on the view axis.
+	const f32 spread = 1.0f / (p00 * p00) + 1.0f / (p11 * p11);
+	const f32 a2 = n * n * spread, b2 = dist * dist * spread;
+	const f32 c = std::min(dist, std::max(n, (dist * dist + b2 - n * n - a2) / (2.0f * (dist - n))));
+	const f32 r = sqrtf(std::max((c - n) * (c - n) + a2, (dist - c) * (dist - c) + b2));
+	const Matrix4 invView = orthoInverse(view);
+	const Point3 centre((invView * Point3(0.0f, 0.0f, -c)).getXYZ());
+
+	const Vector3 dir = normalize(d.direction);
+	const Vector3 up = fabsf(dir.getY()) < 0.99f ? Vector3::yAxis() : Vector3::xAxis();
+	const Matrix4 lightView = Matrix4::lookAt(Point3(0.0f), Point3(dir), up);
+	const Vector4 lc = lightView * centre;
+	const f32 texel = 2.0f * r / static_cast<f32>(shadows_.map.width());
+	const f32 x = floorf(lc.getX() / texel + 0.5f) * texel, y = floorf(lc.getY() / texel + 0.5f) * texel;
+	const f32 z = lc.getZ();
+	const f32 reach = r + d.shadowDistance;	// casters this far beyond the sphere towards the light
+	shadows_.view = lightView;
+	shadows_.projection = Matrix4::orthographic(x - r, x + r, y - r, y + r, -(z + r + reach), -(z - r));
+
+	// View space -> the map: x, y from [-1, 1] to [0, 1] (rows top down), z to depth [0, 1].
+	const Matrix4 toTexture(Vector4(0.5f, 0.0f, 0.0f, 0.0f), Vector4(0.0f, -0.5f, 0.0f, 0.0f),
+							Vector4(0.0f, 0.0f, 0.5f, 0.0f), Vector4(0.5f, 0.5f, 0.5f - kShadowBias, 1.0f));
+	const Matrix4 m = toTexture * shadows_.projection * lightView * invView;
+	for (u32 i = 0; i < 4; ++i) {
+		f.shadowX[i] = m.getCol(i).getX();
+		f.shadowY[i] = m.getCol(i).getY();
+		f.shadowZ[i] = m.getCol(i).getZ();
+	}
+	return true;
+}
+
+// Depth only, from the light: the casters with the Unlit shaders (their alpha for the alpha
+// test), with slope-scaled polygon offset.
+void Scene::drawShadowMap(Renderer &renderer)
+{
+	gcmContextData *ctx = renderer.context();
+	const u64 frame = renderer.frameIndex();
+	renderer.setDepthTarget(shadows_.map);
+	renderer.clearDepth();
+	rsxSetPolygonOffsetFillEnable(ctx, GCM_TRUE);
+	rsxSetPolygonOffset(ctx, kShadowSlope, kShadowUnits);
+
+	const ShaderProgram *boundShader = nullptr;
+	const Material *boundMaterial = nullptr;
+	MaterialState state;
+	for (u32 i = 0; i < casterCount_; ++i) {
+		const DrawItem &item = casters_[i];
+		const Material &mat = *item.node->material_;
+		ShaderProgram *shader = &shadows_.caster[item.jointCount ? 1 : 0];
+		applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+		applyCulling(renderer, mat.doubleSided, state);
+		if (shader != boundShader) {
+			shader->setFrame(frame);
+			shader->bind(ctx);
+			boundShader = shader;
+			boundMaterial = nullptr;
+		}
+		drawItem(ctx, *shader, item, shadows_.view, shadows_.projection, boundMaterial, renderer);
+	}
+	resetMaterialState(renderer, state);
+	rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
+	NUCLEUS_STAT(stats_.shadowCasters = casterCount_);
+	renderer.setBackBufferTarget();
+	renderer.invalidateTextureCache();
+}
+
 void Scene::prepareLights(const Camera &camera, const Matrix4 &view)
 {
 	FrameLights &f = frameLights_;
@@ -1033,6 +1242,9 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 	shader.setFragmentConst(ctx, p.dirLightDirection, f.dirDirection);
 	shader.setFragmentConst(ctx, p.dirLightColor, f.dirColor);
 	shader.setFragmentConst(ctx, p.deferredParams, f.deferredParams);
+	shader.setFragmentConst(ctx, p.shadowX, f.shadowX);
+	shader.setFragmentConst(ctx, p.shadowY, f.shadowY);
+	shader.setFragmentConst(ctx, p.shadowZ, f.shadowZ);
 }
 
 void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
@@ -1053,6 +1265,8 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 			const Texture *map = mat->diffuseMap && mat->diffuseMap->valid() ? mat->diffuseMap : &white_;
 			map->bind(renderer, static_cast<u32>(p.diffuseMap));
 		}
+		if (p.shadowMap >= 0)
+			(shadowFrame_ ? shadows_.map : white_).bind(renderer, static_cast<u32>(p.shadowMap));
 		if (p.lightBuffer >= 0)
 			(item.deferred ? (spuFrame_ && !spuLightsOnGpu_ ? deferred_.lightHost[renderer.frameIndex() % 2]
 															: deferred_.lightBuffer)

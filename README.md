@@ -21,7 +21,7 @@ shaders/                built-in Cg shaders, compiled offline and linked in
 spu/                    built-in SPU jobs (one MARS job per .c), built with spu-gcc and linked in
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights plus a
-                        swarm of 100; every lighting mode, and a benchmark (--bench)
+                        swarm of 100; shadows, every lighting mode, and a benchmark (--bench)
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG and JPEG loading
 samples/model_demo/     glTF models: textures, alpha, an animated windmill, skinned tentacles
 samples/spu_demo/       SPU jobs: a PPU/SPU benchmark, then a texture SPUs write each frame
@@ -73,11 +73,12 @@ for the XMB. Under ps3run, `/app_home` is not the program's directory: build pat
 |---|---|
 | Left stick / right stick | move and strafe / yaw and pitch |
 | L1 / R1, L2 / R2 | roll, down / up |
-| L3 | boost (hold); dump the light buffers to files (click, `make DEBUG=1`) |
+| L3 | boost (hold); screenshot and shadow map to files (click, `make DEBUG=1`) |
+| Select + L3 | dump the light buffers to files (`make DEBUG=1`) |
 | R3 | reset the camera |
 | D-pad left | lighting: forward, deferred, deferred-spu lit by the GPU, deferred-spu |
 | D-pad right, up / down | textures on / off, shininess |
-| Circle, Cross | directional light; point lights: 12, 112, off |
+| Circle, Cross | directional light: with shadows, without, off; point lights: 12, 112, off |
 | Triangle, Square | cull mode, pause |
 | Select, Start | stats overlay (`make DEBUG=1`), quit |
 
@@ -220,6 +221,11 @@ after the frame, and `onShutdown()` runs before the engine shuts down.
     `setBackBufferTarget()`.
   - Call `invalidateTextureCache()` before sampling a target.
   - `bindDepthTexture(unit)` reads the depth buffer.
+  - `setDepthTarget(texture)` draws depth only into a `TextureFormat::Depth24` target of any
+    size (a shadow map), `clearDepth()` clears it. Sampled with `tex2Dproj`, a Depth24 texture
+    compares in hardware: 1 where the reference depth is at most the stored one, 0 behind it;
+    with a bilinear filter the 4 nearest results are blended.
+- **Debug readback** (`make DEBUG=1`): `readFrame(rgb)` copies the last frame shown.
 - **Split frames.** `splitFrame()` lets the GPU overlap work it would otherwise wait for (see
   DeferredSpu):
   - The commands recorded so far run at once.
@@ -228,7 +234,7 @@ after the frame, and `onShutdown()` runs before the engine shuts down.
 - **GPU timing.** `gpuMark(m)` / `gpuMs(from, to)` time parts of the frame the GPU finished two
   frames ago, and `gpuFrameMs()` the whole frame.
   - Marks 0, 7, 8 and 9 belong to the renderer.
-  - `Scene` uses 1 to 5.
+  - `Scene` uses 1 to 6.
 - **GPU faults.** On a graphics exception, or a GPU wait longer than 3 s, the renderer logs
   `nucleus: GPU stalled ...`, and the application quits instead of hanging.
   - Exception `0x105` is the RSX refusing a state.
@@ -283,7 +289,8 @@ data in vertex constants.
   - `shader` and `lightShader`;
   - `diffuse`, `specular` and `shininess`;
   - `diffuseMap` and `uvTransform`;
-  - `blend`, `alphaCutoff` and `doubleSided`.
+  - `blend`, `alphaCutoff` and `doubleSided`;
+  - `castShadows` (default on; Opaque and AlphaTest only).
 - `Scene::render(renderer, camera)` updates world matrices, culls, sorts and draws.
   - Opaque, then alpha-tested by shader, material and depth.
   - Then blended, back to front.
@@ -325,13 +332,31 @@ Its falloff `(1 - (d / range)²)²` reaches zero at the range.
   48 MB host buffer. `setSpuLightsOnGpu(true)` lights the packed G-buffer on the GPU, for
   comparing.
 
-camera_demo `--bench`: 960x1080, 39 of the 112 lights in view, GPU time per frame.
+**Shadows** of the directional light (`initShadows(renderer, size = 1024)` first, then
+`directional.castShadows`): each frame draws a shadow map from the light, in every lighting
+mode.
+
+- The map covers the camera's view up to `directional.shadowDistance` (40 by default); beyond
+  that everything is lit. A shorter distance gives sharper shadows.
+- It moves in whole texels, so shadow edges keep still while the camera moves.
+- Casters: opaque and alpha-tested objects whose material has `castShadows` (alpha-tested ones
+  with their holes). Turn it off for objects that cannot shadow anything, such as a flat floor:
+  they would only fill the map.
+- Receivers: shaders that declare `shadowMap` (built-in `Lit`, `LitSkinned`). The shadow
+  darkens the directional light's diffuse and specular, not ambient or point lights.
+- A size x size depth texture in RSX memory: 4 MB at 1024.
+
+camera_demo `--bench`: 960x1080, 39 of the 112 lights in view, shadows on (1024 map, 81
+casters), GPU time per frame.
 
 | Mode | GPU | Of which |
 |---|---|---|
-| Forward | 8.7 ms | |
-| Deferred | 5.4 ms | G-buffer 0.5, lights 3.9, base 0.9 |
-| DeferredSpu | 3.6 ms | G-buffer and copy 2.6, base 0.9 |
+| Forward | 9.5 ms | shadow map 0.25 |
+| Deferred | 6.1 ms | G-buffer 0.5, lights 3.9, base 1.7 (shadow map 0.25) |
+| DeferredSpu | 4.3 ms | G-buffer and copy 2.6, base 1.7 (shadow map 0.25) |
+
+Shadows add about 0.75 ms in each mode: 0.25 ms for the map, the rest for the lookup in the
+base pass.
 
 The SPUs spend about 16 ms in all on the light jobs, spread over 5 SPUs. Their light buffer is
 at most 1/255 from an exact reference.
@@ -405,4 +430,4 @@ fence.wait();
 - MRT: the fragment program must declare a register for every target (targets 1-3 come from
   R2-R4; for a program that writes fewer outputs, `rsx-cgc -regcount n` with n = targets + 1),
   and the alpha test must be off. Otherwise the RSX faults on the first draw.
-- Not done yet: compressed textures, normal maps, morph targets, shadows, audio.
+- Not done yet: compressed textures, normal maps, morph targets, point light shadows, audio.

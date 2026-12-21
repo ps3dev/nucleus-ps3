@@ -58,6 +58,14 @@ public:
 		// Fragment texture unit of sampler2D lightBuffer: the point light sum of deferred
 		// lighting (see Scene::setLightingMode), black in forward lighting; -1 when absent.
 		s32 lightBuffer = -1;
+		// Shadows of the directional light (Scene::initShadows). Fragment program, per frame:
+		// the rows of the matrix from view space into the shadow map (texture x, y, depth z),
+		// zero without shadows. Fragment texture unit of sampler2D shadowMap: the shadow map's
+		// depth texture, a white texture without shadows; -1 when absent.
+		rsxProgramConst *shadowX = nullptr;
+		rsxProgramConst *shadowY = nullptr;
+		rsxProgramConst *shadowZ = nullptr;
+		s32 shadowMap = -1;
 
 		// Takes the ambient and directional light (fragment constants, patched once per frame).
 		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor || deferredParams; }

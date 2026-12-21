@@ -13,7 +13,9 @@
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //   D-pad left switches the point lights between forward (a pass per light) and deferred
 //   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
-//   L3 (click) dumps the light buffers for comparing: the animation freezes, the same frame is
+//   L3 (click) writes the frame on screen to <dir>nucleus-shot-<n>.ppm (debug builds), with
+//   shadows the shadow map too (nucleus-shot-<n>-shadow.*, Scene::dumpShadows).
+//   Select + L3 (click) dumps the light buffers for comparing: the animation freezes, the same frame is
 //   rendered deferred, deferred-spu lit by the GPU and deferred-spu lit by the SPUs, and each
 //   light buffer goes to <dir>nucleus-<n>-<mode>-light.argb (Scene::dumpLighting; the SPU
 //   frame adds its G-buffer and lights). <dir>: the program's first argument, by default
@@ -23,14 +25,16 @@
 //   mode in turn for kBenchLines perf lines, then the SPU part of the L3 dump, then quit.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
-//   L3: boost (held), dump light buffers (click)   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
-//   Circle: directional light   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
+//   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
+//   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <initializer_list>
 
 #include <sys/process.h>
@@ -123,14 +127,19 @@ protected:
 			printf("camera_demo: no SPU job queue\n");
 		if (ok(r))
 			r = scene_.initDeferred(renderer(), jobs_.ready() ? &jobs_ : nullptr);
+		if (ok(r))
+			r = scene_.initShadows(renderer());
 		if (!ok(r))
 			return r;
+		scene_.lighting().directional.castShadows = true;
+		scene_.lighting().directional.shadowDistance = 40.0f;
 
 		floorMat_.shader = &lit_;
 		floorMat_.diffuse = Color(0.5f, 0.52f, 0.55f);
 		floorMat_.specular = Color(0.15f, 0.15f, 0.15f);
 		floorMat_.shininess = 16.0f;
 		floorMat_.uvTransform = Vector4(20.0f, 20.0f, 0.0f, 0.0f);	// 160 one-unit squares across
+		floorMat_.castShadows = false;	// flat and lowest: it would only fill the shadow map
 		shapeMat_.shader = &lit_;
 		shapeMat_.diffuse = Color(0.85f, 0.85f, 0.85f);
 		shapeMat_.specular = Color(0.9f, 0.9f, 0.9f);
@@ -158,9 +167,11 @@ protected:
 		}
 		sunMat_.shader = &unlit_;
 		sunMat_.diffuse = Color(1.0f, 0.8f, 0.4f);
+		sunMat_.castShadows = false;	// it glows
 		for (u32 i = 0; i < kOrbitLights; ++i) {
 			markerMat_[i].shader = &unlit_;
 			markerMat_[i].diffuse = kOrbitLightColors[i];
+			markerMat_[i].castShadows = false;
 			haloMat_[i].shader = &unlit_;
 			haloMat_[i].diffuse = Color(kOrbitLightColors[i].r, kOrbitLightColors[i].g, kOrbitLightColors[i].b, 0.35f);
 			haloMat_[i].blend = BlendMode::Additive;
@@ -246,8 +257,14 @@ protected:
 			quit();
 		if (in.pressed(BtnSquare) && dumpStep_ < 0)
 			paused_ = !paused_;
-		if (in.pressed(BtnL3) && dumpStep_ < 0 && scene_.deferredSpuReady())
-			startDump();
+		if (in.pressed(BtnL3) && dumpStep_ < 0) {
+			if (in.held(BtnSelect)) {
+				if (scene_.deferredSpuReady())
+					startDump();
+			} else {
+				screenshot();
+			}
+		}
 		if (dumpStep_ >= 0)
 			continueDump();
 		if (in.pressed(BtnLeft) && dumpStep_ < 0) {
@@ -269,8 +286,18 @@ protected:
 			texturesOn_ = !texturesOn_;
 			applyTextures();
 		}
-		if (in.pressed(BtnCircle))
-			scene_.lighting().directional.enabled = !scene_.lighting().directional.enabled;
+		if (in.pressed(BtnCircle)) {
+			// directional light with shadows -> without -> off
+			DirectionalLight &d = scene_.lighting().directional;
+			if (d.enabled && d.castShadows) {
+				d.castShadows = false;
+			} else if (d.enabled) {
+				d.enabled = false;
+			} else {
+				d.enabled = true;
+				d.castShadows = true;
+			}
+		}
 		if (in.pressed(BtnCross)) {
 			// the twelve -> with the swarm -> none
 			const bool swarm = pointLightsOn_ && !swarmOn_;
@@ -295,7 +322,41 @@ protected:
 			animate(dt);
 	}
 
-	// The light buffer dump (L3): one step per mode, each kDumpSettle frames after switching
+	// L3 (click): the frame on screen to <dir>nucleus-shot-<n>.ppm.
+	void screenshot()
+	{
+		Renderer &r = renderer();
+		const u32 w = r.width(), h = r.height();
+		u8 *pixels = static_cast<u8 *>(malloc(w * h * 3));
+		if (!pixels || !r.readFrame(pixels)) {
+			printf("screenshot: not in this build (make DEBUG=1)\n");
+			free(pixels);
+			return;
+		}
+		char path[320];
+		snprintf(path, sizeof(path), "%snucleus-shot-%u.ppm", dumpDir_, ++shotCount_);
+		FILE *f = fopen(path, "wb");
+		bool written = f != nullptr;
+		if (f) {
+			fprintf(f, "P6\n%u %u\n255\n", w, h);
+			// In pieces: under ps3run single large writes to the host break off.
+			constexpr u32 kPiece = 64 * 1024;
+			for (u32 done = 0; done < w * h * 3 && written;) {
+				const u32 piece = std::min(kPiece, w * h * 3 - done);
+				written = fwrite(pixels + done, 1, piece, f) == piece;
+				done += piece;
+			}
+			written = fclose(f) == 0 && written;
+		}
+		free(pixels);
+		printf("screenshot: %s %s (%s)\n", path, written ? "written" : "failed", modeName());
+		snprintf(path, sizeof(path), "%snucleus-shot-%u-", dumpDir_, shotCount_);
+		const Result s = scene_.dumpShadows(r, path);
+		if (s != Result::ErrInvalidArgument)
+			printf("screenshot: %sshadow.* %s\n", path, ok(s) ? "written" : resultString(s));
+	}
+
+	// The light buffer dump (Select + L3): one step per mode, each kDumpSettle frames after switching
 	// (frames in flight drawn in the old mode), the animation frozen meanwhile.
 	static constexpr u32 kDumpSteps = 3;
 	static constexpr u32 kDumpSettle = 6;
@@ -385,6 +446,7 @@ protected:
 		add(perf_.copy, st.gpuCopyMs);
 		add(perf_.lights, st.gpuLightsMs);
 		add(perf_.shading, st.gpuShadingMs);
+		add(perf_.shadow, st.gpuShadowMs);
 		add(perf_.spu, st.spuMs);
 		add(perf_.spuWait, st.spuWaitMs);
 		perf_.cpu += cpuMs();
@@ -394,11 +456,11 @@ protected:
 		const f32 n = static_cast<f32>(perf_.frames);
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
-		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f | cpu %.2f frame %.2f"
-			   " | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
+		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters)"
+			   " | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
-			   perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
+			   perf_.shadow / n, st.shadowCasters, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
 			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
@@ -662,7 +724,7 @@ private:
 	f32 time_ = 0.0f;
 	f32 shininess_ = 32.0f;
 	struct Perf {
-		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
+		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -678,6 +740,7 @@ private:
 	char dumpDir_[256] = "/host_root/tmp/";
 	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping
 	u32 dumpWait_ = 0;
+	u32 shotCount_ = 0;
 	u32 dumpCount_ = 0;
 	LightingMode dumpSavedMode_ = LightingMode::Forward;
 	bool dumpSavedGpu_ = false;

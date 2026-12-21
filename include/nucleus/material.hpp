@@ -49,6 +49,7 @@ public:
 	BlendMode blend = BlendMode::Opaque;
 	f32 alphaCutoff = 0.5f;		// AlphaTest: pixels with alpha >= alphaCutoff are kept
 	bool doubleSided = false;
+	bool castShadows = true;	// Opaque and AlphaTest only (DirectionalLight::castShadows)
 
 	u16 id() const { return id_; }
 

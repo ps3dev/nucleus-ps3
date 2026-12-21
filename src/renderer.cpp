@@ -455,11 +455,71 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, cons
 	sf.y = 0;
 
 	rsxSetSurface(context_, &sf);
+	if (depthOnly_) {
+		// Back from a depth target: the frame's viewport, colour writes and Zcull.
+		setViewport(width_, height_);
+		rsxSetColorMask(context_, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
+		if (zcullBound_)
+			rsxSetZCullEnable(context_, GCM_TRUE, GCM_FALSE);
+		depthOnly_ = false;
+	}
 	// Targets 1-3 are written only where their colour mask allows.
 	static const u32 kMrtMask[kMaxRenderTargets] = { 0, 0x000000f0, 0x00000ff0, 0x0000fff0 };
 	if (count != mrtCount_)
 		rsxSetColorMaskMrt(context_, kMrtMask[count - 1]);
 	mrtCount_ = count;
+}
+
+void Renderer::setViewport(u32 width, u32 height)
+{
+	const u16 w = static_cast<u16>(width), h = static_cast<u16>(height);
+	f32 scale[4] = { w * 0.5f, h * -0.5f, 0.5f, 0.0f };
+	f32 offset[4] = { w * 0.5f, h * 0.5f, 0.5f, 0.0f };
+	rsxSetViewport(context_, 0, 0, w, h, 0.0f, 1.0f, scale, offset);
+	rsxSetScissor(context_, 0, 0, w, h);
+	// The clip rectangles too: the default state's, the frame's size, would cut a larger target.
+	for (u32 i = 0; i < 8; ++i)
+		rsxSetViewportClip(context_, i, w, h);
+}
+
+void Renderer::setDepthTarget(const Texture &depth)
+{
+	if (!context_ || !inFrame_ || !depth.valid() || depth.format() != TextureFormat::Depth24)
+		return;
+	gcmSurface sf = {};
+	sf.colorFormat = GCM_SURFACE_A8R8G8B8;
+	sf.colorTarget = GCM_SURFACE_TARGET_NONE;
+	for (u32 i = 0; i < GCM_MAX_MRT_COUNT; ++i) {
+		sf.colorLocation[i] = GCM_LOCATION_RSX;
+		sf.colorOffset[i] = 0;
+		sf.colorPitch[i] = 64;
+	}
+	sf.depthFormat = GCM_SURFACE_ZETA_Z24S8;
+	sf.depthLocation = GCM_LOCATION_RSX;
+	sf.depthOffset = depth.offset();
+	sf.depthPitch = depth.pitch();
+	sf.type = GCM_SURFACE_TYPE_LINEAR;
+	sf.antiAlias = GCM_SURFACE_CENTER_1;
+	sf.width = static_cast<u16>(depth.width());
+	sf.height = static_cast<u16>(depth.height());
+	rsxSetSurface(context_, &sf);
+	// Zcull belongs to the frame's depth buffer.
+	if (zcullBound_)
+		rsxSetZCullEnable(context_, GCM_FALSE, GCM_FALSE);
+	rsxSetColorMask(context_, 0);
+	if (mrtCount_ != 1)
+		rsxSetColorMaskMrt(context_, 0);
+	mrtCount_ = 1;
+	setViewport(depth.width(), depth.height());
+	depthOnly_ = true;
+}
+
+void Renderer::clearDepth()
+{
+	if (!context_ || !inFrame_)
+		return;
+	rsxSetClearDepthStencil(context_, 0xffffff00);
+	rsxClearSurface(context_, GCM_CLEAR_Z | GCM_CLEAR_S);
 }
 
 void Renderer::setRenderTarget(const Texture &target)
@@ -621,6 +681,7 @@ void Renderer::beginFrame()
 	rsxSetWriteCommandLabel(context_, kLabelBufferStatus + backBuffer_, kBufferBusy);
 	gpuMark(kGpuMarkFrameStart);
 
+	depthOnly_ = false;	// the default state restores viewport, colour mask and Zcull
 	setRenderTarget(backBuffer_);
 	rsxSetCallCommand(context_, stateBufferOffset_);
 	mrtCount_ = 1;	// the default state masks targets 1-3
@@ -671,6 +732,7 @@ bool Renderer::splitFrame()
 	for (u32 i = 0; i < stateWords_; ++i)
 		side[i] = stateBuffer_[i];
 	context_->current = side + stateWords_;
+	depthOnly_ = false;
 	setRenderTarget(backBuffer_);
 	mrtCount_ = 1;
 	applyCullMode();
@@ -897,6 +959,29 @@ void Renderer::finish()
 	if (!inFrame_)
 		callPendingSide();
 	waitIdle();
+}
+
+bool Renderer::readFrame([[maybe_unused]] u8 *out)
+{
+#ifdef NUCLEUS_DEBUG
+	if (!context_ || inFrame_ || !out)
+		return false;
+	finish();
+	// X8R8G8B8 words; through the tile region the CPU reads it linear.
+	const u8 *base = static_cast<const u8 *>(colorRegion_) + (colorOffset_[lastPreparedBuffer_] - colorOffset_[0]);
+	for (u32 y = 0; y < height_; ++y) {
+		const u8 *src = base + y * colorPitch_;
+		u8 *dst = out + y * width_ * 3;
+		for (u32 x = 0; x < width_; ++x, src += 4, dst += 3) {
+			dst[0] = src[1];
+			dst[1] = src[2];
+			dst[2] = src[3];
+		}
+	}
+	return true;
+#else
+	return false;
+#endif
 }
 
 void Renderer::waitIdle()

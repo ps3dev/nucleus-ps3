@@ -46,6 +46,11 @@ enum class TextureFormat : u8 {
 	Argb8,	// u32 0xAARRGGBB, 8 bits a channel, sampled as 0..1
 	Half4,	// 4 half floats (16 bits each, 8 bytes a texel), sampled as they are: x, y, z, w
 			// as r, g, b, a. In memory x first, each half big-endian.
+	// Depth (24 bits) and stencil (8 bits), render targets only (Renderer::setDepthTarget):
+	// a shadow map. Sampled with tex2Dproj(map, p): 1 where p.z / p.w is at most the stored
+	// depth, 0 where it is behind it; with a bilinear filter the 4 nearest texels' results
+	// are blended (soft edges).
+	Depth24,
 };
 
 struct TextureOptions {
@@ -86,7 +91,9 @@ public:
 	// much faster than linear memory; falls back to linear when no tile region is free or the
 	// pitch is not one the tile unit supports.
 	// format Half4: the pitch at least width * 8 (the renderer's surfacePitch() is for Argb8;
-	// gcmGetTiledPitchSize(width * 8) gives one the tile unit supports).
+	// gcmGetTiledPitchSize(width * 8) gives one the tile unit supports). format Depth24: any
+	// size up to 4096, the pitch at least width * 4 (gcmGetTiledPitchSize(width * 4) for a
+	// tiled one).
 	Result createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled = false, u8 bank = 0,
 							  TextureFormat format = TextureFormat::Argb8);
 	bool tiled() const { return tile_ >= 0; }

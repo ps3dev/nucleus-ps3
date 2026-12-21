@@ -99,6 +99,10 @@ public:
 	// included), e.g. before freeing meshes or textures it may still read. Application calls it
 	// before onShutdown.
 	void finish();
+	// Debug builds (make DEBUG=1): waits like finish(), then copies the last frame queued for
+	// display into out, width() x height() rows of 3 bytes (R, G, B). Outside a frame. False
+	// in release builds or when there is no frame yet.
+	bool readFrame(u8 *out);
 	// GPU faults: on a graphics exception, or when a wait for the GPU runs past kGpuTimeoutUs,
 	// the renderer logs it, takes the GPU for stalled and stops waiting for it; the application
 	// then quits. Built with NUCLEUS_DEBUG_RSX (make DEBUG_RSX=1), the GPU also writes a label
@@ -165,8 +169,14 @@ public:
 	static constexpr u32 kMaxRenderTargets = 4;
 	void setRenderTargets(const class Texture *const *targets, u32 count);
 	void setBackBufferTarget();
+	// Draws depth only, into a Depth24 render target of any size (a shadow map): no colour is
+	// written, the viewport and scissor cover the target, Zcull is off. Any other target, or
+	// setBackBufferTarget(), returns to the frame's size and depth buffer.
+	void setDepthTarget(const class Texture &depth);
 	// Clears the colour of the current targets (all of them) to argb (0xAARRGGBB).
 	void clearTarget(u32 argb);
+	// Clears the current depth target (or the frame's depth buffer) to the far plane.
+	void clearDepth();
 	void invalidateTextureCache();
 	// Binds the frame's depth buffer (Z24S8) to a fragment texture unit as an A8R8G8B8 texture,
 	// nearest, clamped: a = depth bits 23-16, r = 15-8, g = 7-0, b = stencil. Depth (0..1) =
@@ -244,6 +254,7 @@ private:
 	// locations: GCM_LOCATION_RSX or _CELL per target; nullptr: all in RSX local memory.
 	void setSurface(const u32 *colorOffsets, const u32 *colorPitches, const u8 *locations, u32 count,
 					u8 colorFormat);
+	void setViewport(u32 width, u32 height);
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();
@@ -303,6 +314,7 @@ private:
 	bool inFrame_ = false;
 	bool stalled_ = false;
 	u32 mrtCount_ = 1;	// targets of the current surface (their colour mask is set)
+	bool depthOnly_ = false;	// setDepthTarget: colour masked, Zcull off, viewport of the target
 	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;
 	RenderStats lastStats_;

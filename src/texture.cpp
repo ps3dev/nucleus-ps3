@@ -422,7 +422,9 @@ void Texture::bind(Renderer &renderer, u32 unit) const
 	const u8 u = static_cast<u8>(unit);
 
 	gcmTexture tex = {};
-	tex.format = (format_ == TextureFormat::Half4 ? GCM_TEXTURE_FORMAT_W16_Z16_Y16_X16_FLOAT : GCM_TEXTURE_FORMAT_A8R8G8B8) |
+	tex.format = (format_ == TextureFormat::Half4	  ? GCM_TEXTURE_FORMAT_W16_Z16_Y16_X16_FLOAT
+				  : format_ == TextureFormat::Depth24 ? GCM_TEXTURE_FORMAT_DEPTH24_D8
+													  : GCM_TEXTURE_FORMAT_A8R8G8B8) |
 				 (swizzled_ ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
 	tex.mipmap = static_cast<u8>(levels_);
 	tex.dimension = GCM_TEXTURE_DIMS_2D;
@@ -440,8 +442,11 @@ void Texture::bind(Renderer &renderer, u32 unit) const
 	rsxTextureControl(ctx, u, GCM_TRUE, 0, static_cast<u16>((levels_ - 1) << 8), gcmAniso(sampler_.maxAnisotropy));
 	const u8 mag = sampler_.filter == TextureFilter::Nearest ? GCM_TEXTURE_NEAREST : GCM_TEXTURE_LINEAR;
 	rsxTextureFilter(ctx, u, 0, gcmFilterMin(sampler_.filter), mag, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
+	// A depth texture compares: lit (1) where the reference is at most the stored depth. The
+	// RSX tests "stored FUNC reference" (measured), hence GEQUAL.
 	rsxTextureWrapMode(ctx, u, gcmWrap(sampler_.wrapU), gcmWrap(sampler_.wrapV), GCM_TEXTURE_CLAMP_TO_EDGE,
-					   GCM_TEXTURE_UNSIGNED_REMAP_NORMAL, GCM_TEXTURE_ZFUNC_LESS, 0);
+					   GCM_TEXTURE_UNSIGNED_REMAP_NORMAL,
+					   format_ == TextureFormat::Depth24 ? GCM_TEXTURE_ZFUNC_GEQUAL : GCM_TEXTURE_ZFUNC_LESS, 0);
 
 	renderer.setTextureBinding(unit, key);
 }
