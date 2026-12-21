@@ -23,10 +23,13 @@ struct DirectionalLight {
 	f32 intensity = 1.0f;		// scales color; may exceed 1
 	bool enabled = true;
 	// Shadows (after Scene::initShadows): opaque and alpha-tested objects whose material casts
-	// shadows darken the light on what lies behind them, up to shadowDistance from the camera.
-	// A shorter distance gives sharper shadows: the map covers less.
+	// shadows darken the light on what lies behind them, up to shadowDistance from the camera
+	// (fading out over its last tenth). The distance is split into the cascades: near ones
+	// cover less and are sharper. shadowSplit: 0 splits evenly, 1 logarithmically (much
+	// sharper near the camera, coarser far away).
 	bool castShadows = false;
 	f32 shadowDistance = 40.0f;
+	f32 shadowSplit = 0.75f;
 };
 
 // Light radiating from a point, fading to exactly zero at range.

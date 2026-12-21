@@ -7,10 +7,13 @@
 // at the pixel's own position; in forward lighting the scene binds a black texture instead.
 // deferredParams: P00, P11 (projection scale), depth parameters; patched once per frame.
 //
-// Shadows of the directional light: shadowX, shadowY, shadowZ are the rows of the matrix from
-// view space into the shadow map (x, y in texture space, z its depth); patched once per frame.
-// shadowMap is the depth texture (tex2Dproj compares: 1 lit, 0 in shadow). Outside the map
-// everything is lit. Without shadows the rows are zero and shadowMap is a white texture: 1.
+// Shadows of the directional light, patched once per frame. shadowX, shadowY, shadowZ: the rows
+// from view space into light space (x, y in the maps' orientation, z the maps' depth). The
+// cascade is picked by view distance against shadowSplits.xyz; shadowCascade<i>: its scale,
+// x and y offset (light space -> its map's [0, 1]) and depth bias. The maps lie side by side in
+// shadowMap, shadowSplits.w = 1 / cascades. shadowFade: distance fade, saturate(d * x + y).
+// tex2Dproj on the depth texture compares: 1 lit, 0 in shadow. Outside the maps everything is
+// lit. Without shadows all of it is zero and shadowMap is a white texture: 1.
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
@@ -27,6 +30,12 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform float4 shadowX,
 		  uniform float4 shadowY,
 		  uniform float4 shadowZ,
+		  uniform float4 shadowCascade0,
+		  uniform float4 shadowCascade1,
+		  uniform float4 shadowCascade2,
+		  uniform float4 shadowCascade3,
+		  uniform float4 shadowSplits,
+		  uniform float4 shadowFade,
 		  out float4 oColor : COLOR0)
 {
 	float3 n = normalize(normal);
@@ -35,8 +44,16 @@ void main(float3 viewPos : TEXCOORD0,
 	float4 k = lit(dot(n, dirLightDirection.xyz), dot(n, h), materialSpecular.w);
 
 	float4 p = float4(viewPos, 1.0f);
-	float4 s = float4(dot(shadowX, p), dot(shadowY, p), dot(shadowZ, p), 1.0f);
-	float inside = step(abs(s.x - 0.5f), 0.5f) * step(abs(s.y - 0.5f), 0.5f) * step(s.z, 1.0f);
+	float3 l = float3(dot(shadowX, p), dot(shadowY, p), dot(shadowZ, p));
+	float d = -viewPos.z;
+	float3 past = step(shadowSplits.xyz, float3(d, d, d));	// beyond splits 1, 2, 3
+	float4 c = lerp(lerp(lerp(shadowCascade0, shadowCascade1, past.x), shadowCascade2, past.y),
+					shadowCascade3, past.z);
+	float2 m = l.xy * c.x + c.yz;
+	float z = l.z - c.w;
+	float inside = step(abs(m.x - 0.5f), 0.5f) * step(abs(m.y - 0.5f), 0.5f) * step(z, 1.0f) *
+				   saturate(d * shadowFade.x + shadowFade.y);
+	float4 s = float4((m.x + past.x + past.y + past.z) * shadowSplits.w, m.y, z, 1.0f);
 	k.yz *= lerp(1.0f, tex2Dproj(shadowMap, s).x, inside);
 
 	float2 screen = viewPos.xy * deferredParams.xy / -viewPos.z * float2(0.5f, -0.5f) + 0.5f;

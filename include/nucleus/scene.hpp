@@ -186,11 +186,13 @@ public:
 	// After init(); the renderer must be initialized.
 	Result initDeferred(Renderer &renderer, SpuJobs *jobs = nullptr);
 	// Shadows of the directional light (DirectionalLight::castShadows): creates the shadow map,
-	// a size x size depth texture in RSX memory (4 MB at 1024, in a tile region of its own when
-	// one is free), and loads the shaders that draw into it. Shaders that declare shadowMap
-	// (the built-in Lit and LitSkinned) receive the shadows. After init(); the renderer must be
-	// initialized.
-	Result initShadows(Renderer &renderer, u32 size = 1024);
+	// cascades (1-4) maps of size x size side by side in one depth texture in RSX memory
+	// (4 MB per cascade at 1024, in a tile region of its own when one is free; size *
+	// cascades at most 4096), and loads the shaders that draw into it. Shaders that declare
+	// shadowMap (the built-in Lit and LitSkinned) receive the shadows. After init(); the
+	// renderer must be initialized.
+	Result initShadows(Renderer &renderer, u32 size = 1024, u32 cascades = 3);
+	static constexpr u32 kMaxShadowCascades = 4;
 	bool shadowsReady() const { return shadows_.ready; }
 	bool deferredSpuReady() const { return deferred_.spuReady; }
 	// Deferred needs initDeferred first, DeferredSpu deferredSpuReady() too (ErrNotInitialized
@@ -214,9 +216,10 @@ public:
 	// frame was not deferred. NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does
 	// nothing and returns ErrNotInBuild.
 	Result dumpLighting(Renderer &renderer, const char *prefix);
-	// Writes the last frame's shadow map (initShadows) to <prefix>shadow.z24: size x size u32
-	// (big-endian), depth in the top 24 bits, rows top to bottom; and <prefix>shadow.txt: the
-	// rows shadowX, shadowY, shadowZ the receivers used, the light view and projection. As
+	// Writes the last frame's shadow map (initShadows) to <prefix>shadow.z24: (size * cascades)
+	// x size u32 (big-endian), depth in the top 24 bits, rows top to bottom; and
+	// <prefix>shadow.txt: the receivers' constants (shadowX, shadowY, shadowZ, the 4 cascades,
+	// splits, fade), the light view and the first cascade's projection. As
 	// dumpLighting: outside a frame, NUCLEUS_DEBUG builds only. ErrInvalidArgument when the
 	// last frame drew no shadow map.
 	Result dumpShadows(Renderer &renderer, const char *prefix);
@@ -301,15 +304,24 @@ private:
 		f32 dirDirection[4];
 		f32 dirColor[4];
 		f32 deferredParams[4];	// P00, P11, (P22 - 1) / 2, P23 / 2
-		f32 shadowX[4], shadowY[4], shadowZ[4];	// view space -> shadow map; zero without
+		// Shadows (zero without): view space -> light space x, y (texture orientation) and
+		// depth; per cascade scale, offset x, offset y, depth bias into its map; the split
+		// distances and 1 / cascades; the distance fade.
+		f32 shadowX[4], shadowY[4], shadowZ[4];
+		f32 shadowCascade[kMaxShadowCascades][4];
+		f32 shadowSplits[4];
+		f32 shadowFade[4];
 	};
 	// Shadows (initShadows): the map, the shaders drawing into it (Unlit: its alpha for the
 	// alpha test), and this frame's light view and projection.
 	struct Shadows {
-		Texture map;
+		Texture map;	// cascades maps of size x size, side by side
 		ShaderProgram caster[2];	// + 1: skinned
+		u32 size = 0;
+		u32 cascades = 0;
 		Matrix4 view = Matrix4::identity();
-		Matrix4 projection = Matrix4::identity();
+		Matrix4 projection[kMaxShadowCascades];
+		Matrix4 bounds = Matrix4::identity();	// all cascades: for collecting the casters
 		bool ready = false;
 	};
 	Shadows shadows_;

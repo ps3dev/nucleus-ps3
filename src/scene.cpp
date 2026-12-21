@@ -33,9 +33,10 @@ constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
 constexpr u32 kGpuMarkShadows = 6;	// the shadow map drawn
 
-// Shadow map depth bias: constant (of the map's depth range) for the receivers, and slope-scaled
-// polygon offset while drawing the casters, against surfaces shadowing themselves.
-constexpr f32 kShadowBias = 0.0005f;
+// Shadow map depth bias, against surfaces shadowing themselves: for the receivers, in texels of
+// their cascade (converted to its depth), and slope-scaled polygon offset while drawing the
+// casters.
+constexpr f32 kShadowBiasTexels = 1.5f;
 constexpr f32 kShadowSlope = 1.5f;
 constexpr f32 kShadowUnits = 4.0f;
 
@@ -476,7 +477,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	drawCount_ = 0;
 	casterCount_ = 0;
 	paletteUsed_ = 0;
-	const Frustum lightFrustum(shadows_.projection * shadows_.view);
+	const Frustum lightFrustum(shadows_.bounds);
 	for (const SceneNode *n = firstRoot_; n; n = n->nextSibling_)
 		collect(n, frustum, shadowFrame_ ? &lightFrustum : nullptr, view);
 
@@ -990,11 +991,11 @@ Result Scene::dumpShadows([[maybe_unused]] Renderer &renderer, [[maybe_unused]] 
 	if (!shadowFrame_ || !prefix)
 		return Result::ErrInvalidArgument;
 	renderer.finish();
-	const u32 size = shadows_.map.width();
-	void *buffer = malloc(size * size * 4);
+	const u32 bytes = shadows_.map.width() * shadows_.map.height() * 4;
+	void *buffer = malloc(bytes);
 	if (!buffer)
 		return Result::ErrOutOfMemory;
-	bool written = shadows_.map.readTexels(buffer) && writeFile(prefix, "shadow.z24", buffer, size * size * 4);
+	bool written = shadows_.map.readTexels(buffer) && writeFile(prefix, "shadow.z24", buffer, bytes);
 	free(buffer);
 	if (written) {
 		char path[512];
@@ -1003,10 +1004,12 @@ Result Scene::dumpShadows([[maybe_unused]] Renderer &renderer, [[maybe_unused]] 
 		written = f != nullptr;
 		if (f) {
 			const FrameLights &l = frameLights_;
-			const f32 *rows[3] = { l.shadowX, l.shadowY, l.shadowZ };
+			const f32 *rows[9] = { l.shadowX,		   l.shadowY,			l.shadowZ,
+								   l.shadowCascade[0], l.shadowCascade[1], l.shadowCascade[2],
+								   l.shadowCascade[3], l.shadowSplits,		l.shadowFade };
 			for (const f32 *r : rows)
 				fprintf(f, "%.9g %.9g %.9g %.9g\n", r[0], r[1], r[2], r[3]);
-			const Matrix4 *m[2] = { &shadows_.view, &shadows_.projection };
+			const Matrix4 *m[2] = { &shadows_.view, &shadows_.projection[0] };
 			for (const Matrix4 *x : m)
 				for (u32 row = 0; row < 4; ++row)
 					fprintf(f, "%.9g %.9g %.9g %.9g\n", static_cast<f32>(x->getRow(row).getX()),
@@ -1093,19 +1096,20 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	renderer.invalidateTextureCache();	// the light buffer was just drawn
 }
 
-Result Scene::initShadows(Renderer &renderer, u32 size)
+Result Scene::initShadows(Renderer &renderer, u32 size, u32 cascades)
 {
 	if (!nodes_ || !renderer.initialized())
 		return Result::ErrNotInitialized;
 	if (shadows_.ready)
 		return Result::Ok;
-	if (size < 64 || size > Texture::kMaxSize)
+	if (size < 64 || cascades < 1 || cascades > kMaxShadowCascades || size * cascades > Texture::kMaxSize)
 		return Result::ErrInvalidArgument;
-	u32 pitch = gcmGetTiledPitchSize(size * 4);
-	if (pitch < size * 4)
-		pitch = (size * 4 + 63) & ~63u;
+	const u32 width = size * cascades;
+	u32 pitch = gcmGetTiledPitchSize(width * 4);
+	if (pitch < width * 4)
+		pitch = (width * 4 + 63) & ~63u;
 	// Bank 1, as the deferred normal target: the two are never drawn at the same time.
-	Result r = shadows_.map.createRenderTarget(size, size, pitch, true, 1, TextureFormat::Depth24);
+	Result r = shadows_.map.createRenderTarget(width, size, pitch, true, 1, TextureFormat::Depth24);
 	if (ok(r)) r = BuiltinShaders::load(shadows_.caster[0], BuiltinShaders::Id::Unlit);
 	if (ok(r)) r = BuiltinShaders::load(shadows_.caster[1], BuiltinShaders::Id::UnlitSkinned);
 	if (!ok(r)) {
@@ -1113,8 +1117,11 @@ Result Scene::initShadows(Renderer &renderer, u32 size)
 		return r;
 	}
 	shadows_.map.sampler().filter = TextureFilter::Bilinear;	// 4 compares blended: soft edges
+	shadows_.size = size;
+	shadows_.cascades = cascades;
 	shadows_.ready = true;
-	printf("nucleus: shadows, map %u x %u %s\n", size, size, shadows_.map.tiled() ? "tiled" : "linear");
+	printf("nucleus: shadows, %u cascades of %u x %u, %s\n", cascades, size, size,
+		   shadows_.map.tiled() ? "tiled" : "linear");
 	return Result::Ok;
 }
 
@@ -1127,51 +1134,107 @@ void Scene::releaseShadows()
 	shadowFrame_ = false;
 }
 
-// The directional light's view for this frame's shadow map: an orthographic box around the
-// bounding sphere of the camera's view up to shadowDistance, its centre snapped to whole texels
-// (the map then moves in texel steps, so the edges of shadows keep still), reaching towards the
-// light far enough for casters outside the view. Also the receivers' shadow rows.
+namespace {
+
+// The bounding sphere of the camera's view between distances a and b: its centre on the view
+// axis at distance c, its radius r. spread: 1 / P00^2 + 1 / P11^2.
+void sliceSphere(f32 a, f32 b, f32 spread, f32 &c, f32 &r)
+{
+	const f32 a2 = a * a * spread, b2 = b * b * spread;
+	c = std::min(b, std::max(a, (b * b + b2 - a * a - a2) / (2.0f * (b - a))));
+	r = sqrtf(std::max((c - a) * (c - a) + a2, (b - c) * (b - c) + b2));
+}
+
+} // namespace
+
+// The directional light's views for this frame's shadow maps. The view up to shadowDistance
+// is split into the cascades (shadowSplit between even and logarithmic); each gets an
+// orthographic box around its slice's bounding sphere, the centre snapped to whole texels (the
+// map then moves in texel steps, so the edges of shadows keep still). All share the light's
+// orientation and depth range, reaching towards the light far enough for casters outside the
+// view, so the receivers need one transform and a scale and offset per cascade.
 bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 {
 	FrameLights &f = frameLights_;
-	for (u32 i = 0; i < 4; ++i)
-		f.shadowX[i] = f.shadowY[i] = f.shadowZ[i] = 0.0f;
+	memset(f.shadowX, 0, sizeof(f.shadowX));
+	memset(f.shadowY, 0, sizeof(f.shadowY));
+	memset(f.shadowZ, 0, sizeof(f.shadowZ));
+	memset(f.shadowCascade, 0, sizeof(f.shadowCascade));
+	memset(f.shadowSplits, 0, sizeof(f.shadowSplits));
+	memset(f.shadowFade, 0, sizeof(f.shadowFade));
 	const DirectionalLight &d = lighting_.directional;
 	if (!shadows_.ready || !d.enabled || !d.castShadows || lengthSqr(d.direction) < 1e-12f)
 		return false;
 
 	const Matrix4 projection = camera.projection();
 	const f32 p00 = projection.getCol0().getX(), p11 = projection.getCol1().getY();
+	const f32 spread = 1.0f / (p00 * p00) + 1.0f / (p11 * p11);
 	const f32 n = camera.zNear();
 	const f32 dist = std::min(camera.zFar(), std::max(d.shadowDistance, n * 2.0f));
-	// The sphere through the corners of the view between n and dist, centred on the view axis.
-	const f32 spread = 1.0f / (p00 * p00) + 1.0f / (p11 * p11);
-	const f32 a2 = n * n * spread, b2 = dist * dist * spread;
-	const f32 c = std::min(dist, std::max(n, (dist * dist + b2 - n * n - a2) / (2.0f * (dist - n))));
-	const f32 r = sqrtf(std::max((c - n) * (c - n) + a2, (dist - c) * (dist - c) + b2));
-	const Matrix4 invView = orthoInverse(view);
-	const Point3 centre((invView * Point3(0.0f, 0.0f, -c)).getXYZ());
+	const u32 count = shadows_.cascades;
+	const f32 lambda = std::min(1.0f, std::max(0.0f, d.shadowSplit));
+	f32 split[kMaxShadowCascades + 1];
+	split[0] = n;
+	for (u32 i = 1; i <= count; ++i) {
+		const f32 t = static_cast<f32>(i) / static_cast<f32>(count);
+		split[i] = lambda * n * powf(dist / n, t) + (1.0f - lambda) * (n + (dist - n) * t);
+	}
+	split[count] = dist;
 
+	const Matrix4 invView = orthoInverse(view);
 	const Vector3 dir = normalize(d.direction);
 	const Vector3 up = fabsf(dir.getY()) < 0.99f ? Vector3::yAxis() : Vector3::xAxis();
 	const Matrix4 lightView = Matrix4::lookAt(Point3(0.0f), Point3(dir), up);
-	const Vector4 lc = lightView * centre;
-	const f32 texel = 2.0f * r / static_cast<f32>(shadows_.map.width());
-	const f32 x = floorf(lc.getX() / texel + 0.5f) * texel, y = floorf(lc.getY() / texel + 0.5f) * texel;
-	const f32 z = lc.getZ();
-	const f32 reach = r + d.shadowDistance;	// casters this far beyond the sphere towards the light
-	shadows_.view = lightView;
-	shadows_.projection = Matrix4::orthographic(x - r, x + r, y - r, y + r, -(z + r + reach), -(z - r));
-
-	// View space -> the map: x, y from [-1, 1] to [0, 1] (rows top down), z to depth [0, 1].
-	const Matrix4 toTexture(Vector4(0.5f, 0.0f, 0.0f, 0.0f), Vector4(0.0f, -0.5f, 0.0f, 0.0f),
-							Vector4(0.0f, 0.0f, 0.5f, 0.0f), Vector4(0.5f, 0.5f, 0.5f - kShadowBias, 1.0f));
-	const Matrix4 m = toTexture * shadows_.projection * lightView * invView;
-	for (u32 i = 0; i < 4; ++i) {
-		f.shadowX[i] = m.getCol(i).getX();
-		f.shadowY[i] = m.getCol(i).getY();
-		f.shadowZ[i] = m.getCol(i).getZ();
+	f32 cx[kMaxShadowCascades], cy[kMaxShadowCascades], cr[kMaxShadowCascades];
+	f32 nearest = 1e30f, farthest = -1e30f;	// light-space distances along the light
+	f32 minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+	for (u32 i = 0; i < count; ++i) {
+		f32 c, r;
+		sliceSphere(split[i], split[i + 1], spread, c, r);
+		const Point3 centre((invView * Point3(0.0f, 0.0f, -c)).getXYZ());
+		const Vector4 lc = lightView * centre;
+		const f32 texel = 2.0f * r / static_cast<f32>(shadows_.size);
+		cx[i] = floorf(lc.getX() / texel + 0.5f) * texel;
+		cy[i] = floorf(lc.getY() / texel + 0.5f) * texel;
+		cr[i] = r;
+		nearest = std::min(nearest, -lc.getZ() - r);
+		farthest = std::max(farthest, -lc.getZ() + r);
+		minX = std::min(minX, cx[i] - r);
+		maxX = std::max(maxX, cx[i] + r);
+		minY = std::min(minY, cy[i] - r);
+		maxY = std::max(maxY, cy[i] + r);
 	}
+	nearest -= d.shadowDistance;	// casters this far beyond the view towards the light
+	const f32 range = farthest - nearest;
+	shadows_.view = lightView;
+	for (u32 i = 0; i < count; ++i)
+		shadows_.projection[i] =
+			Matrix4::orthographic(cx[i] - cr[i], cx[i] + cr[i], cy[i] - cr[i], cy[i] + cr[i], nearest, farthest);
+	shadows_.bounds = Matrix4::orthographic(minX, maxX, minY, maxY, nearest, farthest) * lightView;
+
+	// View space -> light space: x, -y (rows top down), depth (-z - nearest) / range in [0, 1].
+	const Matrix4 m = lightView * invView;
+	for (u32 c = 0; c < 4; ++c) {
+		const Vector4 col = m.getCol(c);
+		f.shadowX[c] = col.getX();
+		f.shadowY[c] = -col.getY();
+		f.shadowZ[c] = (-col.getZ() - (c == 3 ? nearest : 0.0f)) / range;
+	}
+	// Cascade i: u = (x - (cx - r)) / 2r, v = (-y + (cy + r)) / 2r, its bias in depth.
+	for (u32 i = 0; i < kMaxShadowCascades; ++i) {
+		const u32 k = std::min(i, count - 1);
+		const f32 scale = 0.5f / cr[k];
+		f.shadowCascade[i][0] = scale;
+		f.shadowCascade[i][1] = (cr[k] - cx[k]) * scale;
+		f.shadowCascade[i][2] = (cy[k] + cr[k]) * scale;
+		f.shadowCascade[i][3] = kShadowBiasTexels * 2.0f * cr[k] / static_cast<f32>(shadows_.size) / range;
+	}
+	for (u32 i = 0; i < 3; ++i)
+		f.shadowSplits[i] = i + 1 < count ? split[i + 1] : 1e30f;
+	f.shadowSplits[3] = 1.0f / static_cast<f32>(count);
+	// 1 up to 90 % of the distance, 0 at it.
+	f.shadowFade[0] = -10.0f / dist;
+	f.shadowFade[1] = 10.0f;
 	return true;
 }
 
@@ -1189,23 +1252,31 @@ void Scene::drawShadowMap(Renderer &renderer)
 	const ShaderProgram *boundShader = nullptr;
 	const Material *boundMaterial = nullptr;
 	MaterialState state;
-	for (u32 i = 0; i < casterCount_; ++i) {
-		const DrawItem &item = casters_[i];
-		const Material &mat = *item.node->material_;
-		ShaderProgram *shader = &shadows_.caster[item.jointCount ? 1 : 0];
-		applyAlphaTest(ctx, alphaTestCutoff(mat), state);
-		applyCulling(renderer, mat.doubleSided, state);
-		if (shader != boundShader) {
-			shader->setFrame(frame);
-			shader->bind(ctx);
-			boundShader = shader;
-			boundMaterial = nullptr;
+	u32 drawn = 0;
+	for (u32 c = 0; c < shadows_.cascades; ++c) {
+		renderer.setViewport(c * shadows_.size, 0, shadows_.size, shadows_.size);
+		const Frustum frustum(shadows_.projection[c] * shadows_.view);
+		for (u32 i = 0; i < casterCount_; ++i) {
+			const DrawItem &item = casters_[i];
+			if (!frustum.intersectsSphere(Point3(item.centre[0], item.centre[1], item.centre[2]), item.radius))
+				continue;
+			const Material &mat = *item.node->material_;
+			ShaderProgram *shader = &shadows_.caster[item.jointCount ? 1 : 0];
+			applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+			applyCulling(renderer, mat.doubleSided, state);
+			if (shader != boundShader) {
+				shader->setFrame(frame);
+				shader->bind(ctx);
+				boundShader = shader;
+				boundMaterial = nullptr;
+			}
+			drawItem(ctx, *shader, item, shadows_.view, shadows_.projection[c], boundMaterial, renderer);
+			++drawn;
 		}
-		drawItem(ctx, *shader, item, shadows_.view, shadows_.projection, boundMaterial, renderer);
 	}
 	resetMaterialState(renderer, state);
 	rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
-	NUCLEUS_STAT(stats_.shadowCasters = casterCount_);
+	NUCLEUS_STAT(stats_.shadowCasters = drawn);
 	renderer.setBackBufferTarget();
 	renderer.invalidateTextureCache();
 }
@@ -1245,6 +1316,10 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 	shader.setFragmentConst(ctx, p.shadowX, f.shadowX);
 	shader.setFragmentConst(ctx, p.shadowY, f.shadowY);
 	shader.setFragmentConst(ctx, p.shadowZ, f.shadowZ);
+	for (u32 i = 0; i < kMaxShadowCascades; ++i)
+		shader.setFragmentConst(ctx, p.shadowCascade[i], f.shadowCascade[i]);
+	shader.setFragmentConst(ctx, p.shadowSplits, f.shadowSplits);
+	shader.setFragmentConst(ctx, p.shadowFade, f.shadowFade);
 }
 
 void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,

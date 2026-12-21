@@ -455,9 +455,12 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, cons
 	sf.y = 0;
 
 	rsxSetSurface(context_, &sf);
+	if (viewportSet_) {
+		setViewport(0, 0, width_, height_);
+		viewportSet_ = false;
+	}
 	if (depthOnly_) {
-		// Back from a depth target: the frame's viewport, colour writes and Zcull.
-		setViewport(width_, height_);
+		// Back from a depth target: colour writes and Zcull.
 		rsxSetColorMask(context_, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
 		if (zcullBound_)
 			rsxSetZCullEnable(context_, GCM_TRUE, GCM_FALSE);
@@ -470,16 +473,20 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, cons
 	mrtCount_ = count;
 }
 
-void Renderer::setViewport(u32 width, u32 height)
+void Renderer::setViewport(u32 x, u32 y, u32 width, u32 height)
 {
+	if (!context_)
+		return;
+	const u16 vx = static_cast<u16>(x), vy = static_cast<u16>(y);
 	const u16 w = static_cast<u16>(width), h = static_cast<u16>(height);
 	f32 scale[4] = { w * 0.5f, h * -0.5f, 0.5f, 0.0f };
-	f32 offset[4] = { w * 0.5f, h * 0.5f, 0.5f, 0.0f };
-	rsxSetViewport(context_, 0, 0, w, h, 0.0f, 1.0f, scale, offset);
-	rsxSetScissor(context_, 0, 0, w, h);
+	f32 offset[4] = { vx + w * 0.5f, vy + h * 0.5f, 0.5f, 0.0f };
+	rsxSetViewport(context_, vx, vy, w, h, 0.0f, 1.0f, scale, offset);
+	rsxSetScissor(context_, vx, vy, w, h);
 	// The clip rectangles too: the default state's, the frame's size, would cut a larger target.
 	for (u32 i = 0; i < 8; ++i)
-		rsxSetViewportClip(context_, i, w, h);
+		rsxSetViewportClip(context_, i, static_cast<u16>(vx + w), static_cast<u16>(vy + h));
+	viewportSet_ = true;
 }
 
 void Renderer::setDepthTarget(const Texture &depth)
@@ -510,7 +517,7 @@ void Renderer::setDepthTarget(const Texture &depth)
 	if (mrtCount_ != 1)
 		rsxSetColorMaskMrt(context_, 0);
 	mrtCount_ = 1;
-	setViewport(depth.width(), depth.height());
+	setViewport(0, 0, depth.width(), depth.height());
 	depthOnly_ = true;
 }
 
@@ -682,6 +689,7 @@ void Renderer::beginFrame()
 	gpuMark(kGpuMarkFrameStart);
 
 	depthOnly_ = false;	// the default state restores viewport, colour mask and Zcull
+	viewportSet_ = false;
 	setRenderTarget(backBuffer_);
 	rsxSetCallCommand(context_, stateBufferOffset_);
 	mrtCount_ = 1;	// the default state masks targets 1-3
@@ -733,6 +741,7 @@ bool Renderer::splitFrame()
 		side[i] = stateBuffer_[i];
 	context_->current = side + stateWords_;
 	depthOnly_ = false;
+	viewportSet_ = false;
 	setRenderTarget(backBuffer_);
 	mrtCount_ = 1;
 	applyCullMode();

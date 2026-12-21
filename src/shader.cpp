@@ -163,6 +163,12 @@ Result ShaderProgram::finishSetup()
 	standard_.shadowX = fragmentConst("shadowX");
 	standard_.shadowY = fragmentConst("shadowY");
 	standard_.shadowZ = fragmentConst("shadowZ");
+	standard_.shadowCascade[0] = fragmentConst("shadowCascade0");
+	standard_.shadowCascade[1] = fragmentConst("shadowCascade1");
+	standard_.shadowCascade[2] = fragmentConst("shadowCascade2");
+	standard_.shadowCascade[3] = fragmentConst("shadowCascade3");
+	standard_.shadowSplits = fragmentConst("shadowSplits");
+	standard_.shadowFade = fragmentConst("shadowFade");
 	standard_.shadowMap = textureUnit("shadowMap");
 
 	static u16 nextId = 1;

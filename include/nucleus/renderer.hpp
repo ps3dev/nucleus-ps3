@@ -173,6 +173,10 @@ public:
 	// written, the viewport and scissor cover the target, Zcull is off. Any other target, or
 	// setBackBufferTarget(), returns to the frame's size and depth buffer.
 	void setDepthTarget(const class Texture &depth);
+	// Draws only into the rectangle x, y, width x height of the current target (pixels, from the
+	// top left), e.g. one tile of a shadow map atlas. Until the next target change, which
+	// restores the target's whole area.
+	void setViewport(u32 x, u32 y, u32 width, u32 height);
 	// Clears the colour of the current targets (all of them) to argb (0xAARRGGBB).
 	void clearTarget(u32 argb);
 	// Clears the current depth target (or the frame's depth buffer) to the far plane.
@@ -254,7 +258,6 @@ private:
 	// locations: GCM_LOCATION_RSX or _CELL per target; nullptr: all in RSX local memory.
 	void setSurface(const u32 *colorOffsets, const u32 *colorPitches, const u8 *locations, u32 count,
 					u8 colorFormat);
-	void setViewport(u32 width, u32 height);
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();
@@ -314,7 +317,8 @@ private:
 	bool inFrame_ = false;
 	bool stalled_ = false;
 	u32 mrtCount_ = 1;	// targets of the current surface (their colour mask is set)
-	bool depthOnly_ = false;	// setDepthTarget: colour masked, Zcull off, viewport of the target
+	bool depthOnly_ = false;	// setDepthTarget: colour masked, Zcull off
+	bool viewportSet_ = false;	// setViewport since the last target change (or the frame's start)
 	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;
 	RenderStats lastStats_;
