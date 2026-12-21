@@ -26,6 +26,7 @@
 #include <nucleus/debug_text.hpp>
 #include <nucleus/spu_jobs.hpp>
 #include <nucleus/builtin_jobs.hpp>
+#include <nucleus/audio.hpp>
 #include <nucleus/application.hpp>
 
 #endif

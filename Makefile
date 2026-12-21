@@ -31,7 +31,7 @@ SHADERS		:=	shaders
 SPUJOBS		:=	spu
 INCLUDES	:=	include
 
-SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo samples/spu_demo
+SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo samples/spu_demo samples/audio_demo
 
 #---------------------------------------------------------------------------------
 # code generation: C++17, no exceptions, no RTTI

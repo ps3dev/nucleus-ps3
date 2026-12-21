@@ -10,7 +10,9 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
   lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
-- SPU jobs on a libspumars job queue, synchronized with the GPU.
+- SPU jobs on a libspumars job queue, synchronized with the GPU;
+- audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
+  a file, mixed on an SPU by PSL1GHT's libaudiomix.
 
 The library is plain C++17 without exceptions or RTTI.
 
@@ -21,13 +23,16 @@ shaders/                built-in Cg shaders, compiled offline and linked in
 spu/                    built-in SPU jobs (one MARS job per .c), built with spu-gcc and linked in
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
+tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        a benchmark tour
+                        a benchmark tour; 3D hums at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
 samples/spu_demo/       SPU jobs: a PPU/SPU benchmark, then a texture SPUs write each frame
+samples/audio_demo/     audio: 3D sounds circling the camera, effects, reverb, streamed music
+                        (WAV and VAG)
 ```
 
 ## Building
@@ -42,7 +47,7 @@ export PSL1GHT=$PS3DEV
 export PATH=$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin
 ```
 
-`model_demo` also needs `python3`. From the repository root:
+`model_demo` and `audio_demo` also need `python3`. From the repository root:
 
 ```sh
 make             # lib/libnucleus.a and every sample
@@ -157,8 +162,10 @@ Copy `samples/camera_demo/Makefile` for the build. It finds the engine through `
 default two directories up) and links `-lnucleus` with the libraries the engine needs:
 
 ```
--lspumarsjq -lspumars -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm
+-laudiomix -lspumarsjq -lspumars -laudio -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm
 ```
+
+A game without audio may leave out `-laudiomix` and `-laudio`.
 
 Each frame, `run()`:
 1. polls the pad and the system (XMB "Quit Game" ends the loop);
@@ -413,10 +420,49 @@ fence.wait();
   `nucleus_put_wait()` from `spu/nucleus_sync.h`. Use one label per frame in flight: the next
   frame's jobs can finish before the GPU waits for this frame's.
 
+### Audio
+
+`Audio` drives PSL1GHT's libaudiomix: 16 voices, mixed by a short SPU job per 5.3 ms block of
+the audio port. It takes an SPU of its own, the sixth beside `SpuJobs`' five. (In the job
+queue's MARS context it underran: jobs hold their SPUs, DeferredSpu's light jobs also while
+they wait for the GPU, and the mix job missed its turn.)
+
+```cpp
+Audio audio;  audio.init();
+Sound chime;  chime.loadFile(path);              // WAV (PCM 8/16 bit) or VAG (PS-ADPCM), mono or stereo
+
+audio.play(chime);                               // fire and forget
+PlayParams p;
+p.loop = true;  p.positional = true;  p.node = lampNode;  p.farDistance = 40.0f;  p.farCutoff = 1500;
+Voice hum = audio.play(humSound, p);             // follows the node; setVolume / setPitch / stop(hum)
+
+Music music;  music.open(audio, musicPath);  music.play(1.5f);   // streamed, 1.5 s fade-in
+
+// once a frame
+audio.update(camera);                            // the camera is the listener
+music.update(dt);
+```
+
+- With every voice busy, `play()` takes the voice of the oldest sound of lower or equal
+  `PlayParams::priority`, or returns an invalid `Voice`. A `Voice` goes stale when its sound
+  ends; calls with a stale one do nothing.
+- Positional voices: full volume within `nearDistance`, falling as nearDistance / distance up to
+  `farDistance`, with an optional low-pass towards far (`farCutoff`). They are placed in the
+  camera's view space, so a sound keeps its side of the screen however the camera turns.
+- Groups (Effects, Music, Speech, Interface) each have a volume; `setReverb()` sets the shared
+  reverb, `PlayParams::reverb` each voice's send.
+- The mixer reads a sound while it plays: `stopSound()` before releasing it.
+- `Music` reads a WAV (16-bit) or VAG file on a thread of its own into a ring of buffers
+  (`MusicOptions`), and loops at the file's loop point.
+- `tools/vagconv.py in.wav out.vag [--loop | --loop-start FRAME]` encodes PS-ADPCM, a quarter
+  of the size of 16-bit PCM; it keeps a WAV's `smpl` loop.
+- `stats()`: voices playing, underruns since init, the mix job's SPU time per block (on
+  hardware about 15 to 50 µs for 4 or 5 voices, up to 120 µs for all 16).
+
 ## Notes
 
 - The PS3 must run a program to its end: quit with Start or the XMB before loading the next one.
 - MRT: the fragment program must declare a register for every target (targets 1-3 come from
   R2-R4; for a program that writes fewer outputs, `rsx-cgc -regcount n` with n = targets + 1),
   and the alpha test must be off. Otherwise the RSX faults on the first draw.
-- Not done yet: morph targets, point light shadows, audio.
+- Not done yet: morph targets, point light shadows.

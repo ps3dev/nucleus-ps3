@@ -1,5 +1,7 @@
 #include <nucleus/spu_jobs.hpp>
 
+#include "spu_system.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +20,23 @@ namespace {
 
 // sysSpuInitialize may be called once per process.
 bool g_spuInitialized = false;
+
+} // namespace
+
+Result initSpuSystem()
+{
+	if (!g_spuInitialized) {
+		const s32 ret = sysSpuInitialize(6, 0);
+		if (ret != 0) {
+			printf("nucleus: sysSpuInitialize failed: 0x%08x\n", static_cast<u32>(ret));
+			return Result::ErrSpu;
+		}
+		g_spuInitialized = true;
+	}
+	return Result::Ok;
+}
+
+namespace {
 
 Result marsFailed(const char *what, int ret)
 {
@@ -231,14 +250,9 @@ Result SpuJobs::init(const SpuJobsConfig &config)
 		config.queueDepth > MARS_JQ_DEPTH_MAX || (config.queueDepth & (config.queueDepth - 1)))
 		return Result::ErrInvalidArgument;
 
-	if (!g_spuInitialized) {
-		const s32 ret = sysSpuInitialize(6, 0);
-		if (ret != 0) {
-			printf("nucleus: sysSpuInitialize failed: 0x%08x\n", static_cast<u32>(ret));
-			return Result::ErrSpu;
-		}
-		g_spuInitialized = true;
-	}
+	const Result s = initSpuSystem();
+	if (!ok(s))
+		return s;
 
 	int ret = marsContextCreate(&mars_, config.spuCount, 200, 100);
 	if (ret != MARS_SUCCESS) {

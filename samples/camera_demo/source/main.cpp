@@ -33,6 +33,10 @@
 //   --no-spot-shadows: the spot lights without their shadows.
 //   --spot-maps <n>: spot shadow maps (1-8, default 4): with fewer, the spots largest on screen
 //   keep their shadows.
+//   Audio: a hum at each orbit light, in the sun and under each spot lamp (eight looped 3D
+//   voices, synthesized at start; they stop with their lights), mixed on the sixth SPU beside
+//   the light jobs' five. --music <path>: streams a WAV or VAG file as music, looped.
+//   --no-audio: without sound.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -128,6 +132,8 @@ public:
 			scene_.lighting().points[kFirstSpotLight + i].castShadows = on;
 	}
 	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
+	void setNoAudio() { audioOn_ = false; }
+	void setMusic(const char *path) { musicPath_ = path; }
 
 protected:
 	Result onInit() override
@@ -179,6 +185,8 @@ protected:
 			r = scene_.initSpotShadows(renderer(), 512, spotMaps_);
 		if (!ok(r))
 			return r;
+		if (audioOn_)
+			initAudio();	// without it the demo runs silent
 		scene_.lighting().directional.castShadows = true;
 		scene_.lighting().directional.shadowDistance = 40.0f;
 
@@ -230,6 +238,7 @@ protected:
 		r = buildScene();
 		if (!ok(r))
 			return r;
+		startHums();
 
 		camera_.setPerspective(degToRad(60.0f), renderer().aspectRatio(), 0.1f, 200.0f);
 		// Start above and in front of the row of shapes, looking at it.
@@ -256,6 +265,9 @@ protected:
 			scene_.lighting().points[kFirstSwarmLight + i].enabled = swarm;
 		for (SceneNode *m : markers_)
 			m->setVisible(on);
+		// The hums go quiet with their lights.
+		for (u32 i = 0; i < kHums; ++i)
+			audio_.pause(hums_[i], !on || (i >= kFirstSpotHum && noSpots_));
 	}
 
 	// --bench: the views, each in forward, deferred, deferred-spu lit by the GPU, deferred-spu.
@@ -326,6 +338,9 @@ protected:
 
 	void onShutdown() override
 	{
+		music_.close();
+		audio_.release();	// before the scene (its voices follow nodes) and the sounds
+		hum_.release();
 		scene_.release();
 		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
@@ -417,6 +432,8 @@ protected:
 
 		if (!paused_)
 			animate(dt);
+		audio_.update(camera_);	// does nothing without init
+		music_.update(dt);
 	}
 
 	// L3 (click): the frame on screen to <dir>nucleus-shot-<n>.ppm; named: to <dir>nucleus-<name>.ppm,
@@ -570,6 +587,9 @@ protected:
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
 			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
+		if (audio_.ready())
+			printf("perf: audio voices %u underruns %u mix %.0f us (max %.0f) per 5333 us block\n", audioStats_.voicesPlaying,
+				   audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs);
 		const f32 gpuMs = perf_.total / n;
 		perf_ = Perf{};
 		benchLine(gpuMs);
@@ -578,6 +598,11 @@ protected:
 	void onRender(f32) override
 	{
 		scene_.render(renderer(), camera_);
+		// The mixer's stats over 120 frames (stats() averages since its last call).
+		if (audio_.ready() && ++audioFrames_ >= 120) {
+			audioStats_ = audio_.stats();
+			audioFrames_ = 0;
+		}
 		logPerf();
 
 		DebugText &t = debugText();
@@ -638,6 +663,10 @@ protected:
 		y = t.printf(0, y, "speed %.1f  cull %s%s%s", static_cast<f32>(length(fly_.linearVelocity())),
 					 cullModeName(renderer().cullMode()), fly_.settings().invertY ? "  [invert Y]" : "",
 					 paused_ ? "  [paused]" : "");
+		if (audio_.ready())
+			y = t.printf(0, y, "audio: %u voices  underruns %u  mix %.0f us (max %.0f) per 5333 us%s", audioStats_.voicesPlaying,
+						 audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs,
+						 music_.playing() ? "  music" : "");
 		t.setColor(0.7f, 0.7f, 0.7f);
 		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost/dump  R3: reset");
 		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: fwd/deferred  RIGHT: textures");
@@ -645,6 +674,81 @@ protected:
 	}
 
 private:
+	// The mixer, the hum (synthesized) and the music (--music).
+	void initAudio()
+	{
+		Result r = audio_.init();
+		if (ok(r))
+			r = createHum(hum_);
+		if (!ok(r)) {
+			printf("camera_demo: no audio (%s)\n", resultString(r));
+			audio_.release();
+			return;
+		}
+		if (musicPath_) {
+			r = music_.open(audio_, musicPath_);
+			if (ok(r))
+				r = music_.play(2.0f);
+			if (!ok(r))
+				printf("camera_demo: music %s: %s\n", musicPath_, resultString(r));
+			music_.setVolume(0.6f);
+		}
+	}
+
+	// One second of a buzzing hum at 22.05 kHz: 100 Hz with odd harmonics, its loudness swelling
+	// twice a second; whole periods of both, so it loops without a click.
+	static Result createHum(Sound &sound)
+	{
+		constexpr u32 kRate = 22050;
+		s16 *samples = static_cast<s16 *>(malloc(kRate * sizeof(s16)));
+		if (!samples)
+			return Result::ErrOutOfMemory;
+		for (u32 i = 0; i < kRate; ++i) {
+			const f32 t = static_cast<f32>(i) / kRate;
+			const f32 w = 2.0f * kPi * 100.0f * t;
+			const f32 v = sinf(w) + 0.5f * sinf(3.0f * w) + 0.25f * sinf(5.0f * w) + 0.12f * sinf(7.0f * w);
+			const f32 swell = 0.75f + 0.25f * sinf(2.0f * kPi * 2.0f * t);
+			samples[i] = static_cast<s16>(v * swell * 0.45f * 32767.0f);
+		}
+		const Result r = sound.loadPcm16(samples, kRate, 1, kRate);
+		free(samples);
+		return r;
+	}
+
+	// The eight hums, looped and positional: the orbit lights' and the sun's follow their nodes,
+	// the spots' sit at their lamps. Each at its own pitch, so they tell apart.
+	void startHums()
+	{
+		if (!audio_.ready())
+			return;
+		for (u32 i = 0; i < kHums; ++i) {
+			PlayParams p;
+			p.loop = true;
+			p.positional = true;
+			p.volume = 0.5f;
+			p.nearDistance = 1.5f;
+			p.farDistance = 30.0f;
+			p.farCutoff = 2000;
+			p.priority = 100;
+			if (i < kOrbitLights) {
+				p.node = markers_[i];
+				p.pitch = 2.0f + 0.25f * static_cast<f32>(i);
+			} else if (i == kOrbitLights) {
+				p.node = sun_;
+				p.pitch = 0.5f;
+				p.nearDistance = 3.0f;
+				p.volume = 0.8f;
+			} else {
+				const u32 s = i - kFirstSpotHum;
+				p.position = Vector3((static_cast<f32>(s) - 1.5f) * 3.0f, 5.5f, 1.0f);	// placeLights()
+				p.pitch = 1.0f + 0.125f * static_cast<f32>(s);
+			}
+			hums_[i] = audio_.play(hum_, p);
+			if (i >= kFirstSpotHum && noSpots_)
+				audio_.pause(hums_[i], true);
+		}
+	}
+
 	void applyTextures()
 	{
 		const bool on = textures_ < 2, normalMaps = textures_ == 0;
@@ -883,6 +987,16 @@ private:
 	Material glassMat_[kGlassPanes];
 
 	SpuJobs jobs_;	// before scene_: destroyed after it
+	static constexpr u32 kHums = kOrbitLights + 1 + kSpotLights;	// orbit lights, sun, spots
+	static constexpr u32 kFirstSpotHum = kOrbitLights + 1;
+	Audio audio_;
+	Sound hum_;
+	Music music_;
+	Voice hums_[kHums];
+	AudioStats audioStats_;
+	u32 audioFrames_ = 0;
+	bool audioOn_ = true;
+	const char *musicPath_ = nullptr;
 	Scene scene_;
 	SceneNode *spinners_[6] = {};
 	SceneNode *sun_ = nullptr;
@@ -940,6 +1054,10 @@ int main(int argc, const char **argv)
 			demo.setNoSpotShadows();
 		else if (strcmp(argv[i], "--spot-maps") == 0 && i + 1 < argc)
 			demo.setSpotMaps(static_cast<u32>(atoi(argv[++i])));
+		else if (strcmp(argv[i], "--no-audio") == 0)
+			demo.setNoAudio();
+		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)
+			demo.setMusic(argv[++i]);
 		else
 			demo.setDumpDir(argv[i]);
 	}
