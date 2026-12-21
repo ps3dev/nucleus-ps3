@@ -208,8 +208,9 @@ Each frame, `run()`:
   rest of the frame into a side buffer that runs after the next frame's first part: the GPU
   overlaps work it would otherwise wait for (see DeferredSpu).
 - **GPU timing.** `gpuMark(m)` / `gpuMs(from, to)` time parts of the frame the GPU finished two
-  frames ago, `gpuFrameMs()` the whole frame. Marks 0 and 7-9 belong to the renderer, 1-6 to
-  `Scene`.
+  frames ago, `gpuFrameMs()` the whole frame, `gpuIdleMs()` how long the GPU waited before it
+  (for the back buffer). Marks 0 and 7-9 belong to the renderer, 1-6 and 10 to `Scene`, 11 is
+  free.
 - **GPU faults.** On a graphics exception or a GPU wait over 3 s the renderer logs
   `nucleus: GPU stalled ...` and the application quits instead of hanging. Exception `0x105` is
   the RSX refusing a state. Under ps3run with output to a file, use `stdbuf -oL ps3run ...`.
@@ -292,7 +293,10 @@ node), fully inside `spotAngle · (1 - spotSoftness)` of the axis and fading to 
 `spotAngle`. Spot lights draw with their own shaders (`Material::spotShader`, the built-in
 `LitSpot` family; without one, `lightShader` lights them as point lights), so point lights pay
 nothing for the cone. Culling, scissor and depth bounds use a sphere around the cone, smaller
-than the light's own for narrow cones.
+than the light's own for narrow cones. A spot's forward passes shade only inside the cone: it is
+drawn into the stencil buffer first, and the stencil cull drops the tiles outside before they
+are shaded (`Scene::setSpotMasks`, on by default; for half angles up to 75°). In camera_demo that takes
+60–80% off the spots' passes, for the same pixels.
 
 `Scene::setLightingMode()` picks how point lights are drawn:
 
@@ -337,10 +341,10 @@ light's `castShadows`; cones up to 80°): one perspective map per spot, up to 8 
 one depth texture (1 MB each at 512). Each frame the shadow-casting spots in view that cover the
 most of the screen get the maps; the others light unshadowed. Casters are as above. Receivers:
 the built-in `LitSpot` family, and Deferred's light pass (its own shader for shadowed spots).
-DeferredSpu draws a shadowed spot as a forward pass over every lit object, as Forward does: about
-1–2 ms each in camera_demo, so keep `maps` low there. Point lights cast no shadows.
+DeferredSpu draws a shadowed spot as forward passes, as Forward does every spot: 0.15–1.1 ms
+each in camera_demo. Point lights cast no shadows.
 
-camera_demo `--bench` (debug builds) tours four views with every light on (112 point lights,
+camera_demo `--bench` (debug builds) tours five views with every light on (112 point lights,
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024). GPU time per frame, with the spot shadows (4 maps of 512) and without
@@ -348,17 +352,19 @@ times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 17.4 / 16.5 ms | 9.7 / 8.8 ms | 9.6 / 5.6 ms |
-| row (the start view) | 23.1 / 22.2 ms | 14.7 / 13.7 ms | 13.0 / 7.0 ms |
-| fence (low, under the spots) | 23.6 / 22.8 ms | 18.6 / 17.2 ms | 14.1 / 6.7 ms |
-| overview (from high above) | 13.7 / 12.8 ms | 12.3 / 11.5 ms | 9.2 / 7.6 ms |
+| field (43 lights in view) | 14.9 / 14.3 ms | 9.7 / 8.8 ms | 7.1 / 5.6 ms |
+| row (the start view) | 18.8 / 18.2 ms | 14.8 / 13.7 ms | 8.7 / 7.0 ms |
+| fence (low, under the spots) | 19.1 / 18.6 ms | 18.7 / 17.2 ms | 9.5 / 6.7 ms |
+| overview (from high above) | 13.1 / 12.6 ms | 12.3 / 11.5 ms | 8.6 / 7.6 ms |
+| close (low over the floor, in the cones) | 27.9 / 27.4 ms | 25.5 / 23.7 ms | 12.8 / 8.2 ms |
 
 Without spot shadows, in the field view, Deferred is G-buffer 0.8 + lights 5.3 + base 2.7 ms,
 and DeferredSpu G-buffer and copy 2.9 + base 2.7 ms, with 23 ms on 5 SPUs. The directional
-shadow maps take 0.8 ms in each, the spot maps 0.4 ms. The four spot lights cost up to 6.5 ms
-in Forward and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu
-(`--no-spots` leaves them out); their shadows add about 1 ms in Forward and Deferred, and in
-DeferredSpu 1.6–7.4 ms (2 maps: 0.8–3.7 ms, `--spot-maps 2`).
+shadow maps take 0.8 ms in each, the spot maps 0.4 ms. The four spot lights cost about 2.3 ms in
+Forward (6.5 ms before the stencil masks) and 5 ms in Deferred (fence view), and nothing
+measurable in DeferredSpu (`--no-spots` leaves them out); their shadows add about 0.5 ms in
+Forward, 0.8–1.8 ms in Deferred and 0.9–4.6 ms in DeferredSpu. Before the masks, the close
+view's shadowed spots took DeferredSpu to 19 ms, past a 60 Hz frame (`--no-spot-masks` compares).
 
 ### Models
 

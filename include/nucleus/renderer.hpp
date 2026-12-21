@@ -154,6 +154,11 @@ public:
 	// beginFrame() resets it to the whole frame, as does resetScissor().
 	void setScissor(u32 x, u32 y, u32 w, u32 h);
 	void resetScissor() { setScissor(0, 0, width_, height_); }
+	// Zcull of the frame's depth buffer (when it has one), depth on and stencil off by default.
+	// Depth off for draws whose fragments must reach the stencil test even when they fail the
+	// depth test (z-fail); stencil on to drop whole tiles that fail the stencil cull function
+	// (rsxSetSCullControl) before they are shaded.
+	void setZCull(bool depth, bool stencil = false);
 
 	// Render targets, inside a frame. setRenderTarget draws into a texture made with
 	// Texture::createRenderTarget (of the frame's size), or a host memory texture of that size
@@ -194,10 +199,13 @@ public:
 	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
 	// work (after waiting for the back buffer, before the flip); a split frame (splitFrame) also
 	// gets kGpuMarkSplit at the end of its first part and kGpuMarkResume at the start of its
-	// second. Marks 1-6 are free to use. Between marks of the two parts of a split frame lies the
-	// next frame's first part. gpuFrameMs() is the frame's own work, split or not.
+	// second. Marks 1-6 and 10-11 are free to use (Scene uses 1-6 and 10). Between marks of the
+	// two parts of a split frame lies the next frame's first part. gpuFrameMs() is the frame's
+	// own work, split or not; gpuIdleMs() the time the GPU had nothing to do before it began
+	// (from the end of the work before: waiting for the back buffer to leave the screen, or for
+	// commands).
 	// NUCLEUS_DEBUG builds only: otherwise gpuMark does nothing and gpuMs returns -1.
-	static constexpr u32 kGpuMarks = 10;
+	static constexpr u32 kGpuMarks = 12;
 	static constexpr u32 kGpuMarkFrameStart = 0;
 	static constexpr u32 kGpuMarkSplit = 7;
 	static constexpr u32 kGpuMarkResume = 8;
@@ -205,6 +213,7 @@ public:
 	void gpuMark(u32 mark);
 	f32 gpuMs(u32 from, u32 to) const;
 	f32 gpuFrameMs() const;
+	f32 gpuIdleMs() const;
 
 	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
 	void addDraw([[maybe_unused]] u32 triangles) { NUCLEUS_STAT(++frameStats_.drawCalls; frameStats_.triangles += triangles); }
@@ -310,6 +319,7 @@ private:
 	u16 gpuMarksSet_[kFramesInFlight] = {};	// per frame slot: bit m = gpuMark(m) was called
 	u16 gpuTimesSet_ = 0;					// gpuTimes_: marks of the newest finished frame
 	u64 gpuTimes_[kGpuMarks] = {};
+	u64 gpuEnds_[2] = {};	// kGpuMarkFrameEnd of the two frames before gpuTimes_' (0: not set)
 	u64 frameIndex_ = 0;
 	u32 clearColor_ = 0xff000000;	// A8R8G8B8
 	CullMode cullMode_ = CullMode::Back;

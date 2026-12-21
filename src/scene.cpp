@@ -17,6 +17,7 @@
 #include <nucleus/frustum.hpp>
 #include <nucleus/material.hpp>
 #include <nucleus/mesh.hpp>
+#include <nucleus/primitives.hpp>
 #include <nucleus/renderer.hpp>
 #include <nucleus/shader.hpp>
 #include "light_params.h"
@@ -32,6 +33,7 @@ constexpr u32 kGpuMarkLights = 3;
 constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
 constexpr u32 kGpuMarkShadows = 6;	// the shadow map drawn
+constexpr u32 kGpuMarkBase = 10;	// the base pass drawn, the forward light passes start
 
 // Against surfaces shadowing themselves: the receivers look up their position moved along the
 // normal by this many texels of their cascade, the casters draw with slope-scaled polygon offset.
@@ -47,7 +49,12 @@ constexpr f32 kShadowUnits = 4.0f;
 constexpr u32 kLabelGBufferReady = Renderer::kEngineLabelFirst;
 constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;	// + set
 constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
-constexpr u32 kLightJobMaxPolls = 1000000;	// about a second: the GPU should be there long before
+constexpr u32 kLightJobMaxPolls = 1000000;
+// Spot masks: the cone's sides (a polygon around the circle: its radius grows by 1 / cos(pi / n)),
+// widest half angle masked (wider spots go unmasked), and a margin on the length.
+constexpr u32 kMaskSlices = 16;
+constexpr f32 kMaskMaxAngle = 1.3f;
+constexpr f32 kMaskMargin = 1.02f;	// about a second: the GPU should be there long before
 
 #ifdef NUCLEUS_DEBUG
 // A positive half float's bits (the light job's depth range) as a float; no infinities or NaNs.
@@ -114,6 +121,8 @@ struct ViewLight {
 	f32 position[4];	// xyz, w = 1 / range^2
 	f32 spot[4];		// see NucleusLight::spot
 	bool isSpot;
+	Vector3 axis;		// spot lights: world direction (unit), half angle
+	f32 outer;
 	// The sphere holding what it lights: its own sphere, or for a spot light a smaller one
 	// around the cone (the sector of its sphere).
 	Point3 boundWorld;
@@ -132,6 +141,7 @@ bool viewLight(const PointLight &light, const Matrix4 &view, const Frustum &frus
 	out.boundWorld = out.world;
 	out.boundRadius = light.range;
 	out.isSpot = false;
+	out.outer = 0.0f;
 	setVector(out.spot, Vector3(0.0f), 1.0f);
 	const f32 outer = std::min(light.spotAngle, 3.14f);
 	Vector3 axis = light.direction;
@@ -145,6 +155,8 @@ bool viewLight(const PointLight &light, const Matrix4 &view, const Frustum &frus
 		const f32 a = 1.0f / std::max(cosInner - cosOuter, 1e-4f);
 		setVector(out.spot, (view * Vector4(axis, 0.0f)).getXYZ() * a, -cosOuter * a);
 		out.isSpot = true;
+		out.axis = axis;
+		out.outer = outer;
 		// The sector (apex, cap of radius range): up to 45 degrees the sphere through the apex
 		// and the cap's rim, centre range / (2 cos) along the axis; wider, the one around the rim.
 		if (cosOuter >= 0.70710678f) {
@@ -261,6 +273,14 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 		return r;
 	}
 
+	// The spot masks' cone and shader; without them the spots' passes go unmasked.
+	maskReady_ = ok(Primitives::createCone(maskCone_, 1.0f, 1.0f, kMaskSlices)) &&
+				 ok(BuiltinShaders::load(maskShader_, BuiltinShaders::Id::Unlit));
+	if (!maskReady_) {
+		maskCone_.release();
+		maskShader_.release();
+	}
+
 	capacity_ = maxNodes;
 	maxDraws_ = maxDraws;
 	paletteRows_ = maxSkinJoints * 3;
@@ -288,6 +308,9 @@ void Scene::release()
 	white_.release();
 	black_.release();
 	flat_.release();
+	maskCone_.release();
+	maskShader_.release();
+	maskReady_ = false;
 	releaseDeferred();
 	releaseShadows();
 	releaseSpotShadows();
@@ -528,6 +551,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 		stats_.gpuTotalMs = stats_.gpuGBufferMs + renderer.gpuMs(Renderer::kGpuMarkResume, kGpuMarkSceneEnd);
 	}
 	stats_.gpuCopyMs = renderer.gpuMs(kGpuMarkCopy, kGpuMarkGBuffer);
+	stats_.gpuLightPassesMs = renderer.gpuMs(kGpuMarkBase, kGpuMarkSceneEnd);
 #endif
 	renderer.gpuMark(kGpuMarkScene);
 
@@ -601,6 +625,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	if (deferredFrame_ && !split)
 		rsxSetDepthFunc(renderer.context(), GCM_LESS);
 	NUCLEUS_STAT(stats_.drawn = drawCount_);
+	renderer.gpuMark(kGpuMarkBase);
 	drawLightPasses(renderer, camera, frustum);
 	renderer.gpuMark(kGpuMarkSceneEnd);
 }
@@ -1757,6 +1782,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 	const u64 frame = renderer.frameIndex();
 	bool passState = false;
 	MaterialState state;	// alpha test and culling follow the material; blend stays additive
+	const Matrix4 viewProj = projection * view;
 
 	for (u32 li = 0; li < kMaxPointLights; ++li) {
 		const PointLight &light = lighting_.points[li];
@@ -1782,6 +1808,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		const ShaderProgram *boundShader = nullptr;
 		const Material *boundMaterial = nullptr;
 		u32 lightDraws = 0;
+		// Spot lights: only the pixels inside the cone (stencil), masked before the first draw.
+		const bool masked = v.isSpot && spotMasks() && v.outer <= kMaskMaxAngle;
 		for (u32 i = 0; i < drawCount_; ++i) {
 			const DrawItem &item = draws_[i];
 			if (item.layer == LayerBlended)
@@ -1806,8 +1834,14 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 				rsxSetDepthFunc(ctx, GCM_LEQUAL);
 				passState = true;
 			}
-			if (lightDraws == 0)
+			if (lightDraws == 0) {
 				renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+				if (masked) {
+					beginSpotMask(renderer, viewProj, v.world, v.axis, v.outer, light.range, state);
+					boundShader = nullptr;
+					boundMaterial = nullptr;
+				}
+			}
 			applyAlphaTest(ctx, alphaTestCutoff(*item.node->material_), state);
 			applyCulling(renderer, item.node->material_->doubleSided, state);
 			if (shader != boundShader) {
@@ -1831,6 +1865,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		}
 		if (lightDraws) {
 			NUCLEUS_STAT(++stats_.lightPasses; stats_.lightDraws += lightDraws);
+			if (masked)
+				endSpotMask(renderer);
 		}
 	}
 
@@ -1842,6 +1878,69 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		rsxSetDepthFunc(ctx, GCM_LESS);
 		renderer.resetScissor();
 	}
+}
+
+// Inside the light passes' state (additive blend, no depth writes, depth LEQUAL), which it leaves
+// as it found it, with the stencil test and the stencil cull set for the passes.
+void Scene::beginSpotMask(Renderer &renderer, const Matrix4 &viewProj, const Point3 &world, const Vector3 &axis,
+						  f32 outer, f32 range, MaterialState &state)
+{
+	gcmContextData *ctx = renderer.context();
+	const f32 length = range * kMaskMargin;
+	const f32 radius = length * tanf(outer) / cosf(kPi / static_cast<f32>(kMaskSlices));
+	// The cone mesh points down (-y) from its apex: turned onto the axis.
+	const Vector3 down(0.0f, -1.0f, 0.0f);
+	const Quat turn = dot(down, axis) < -0.9999f ? Quat::rotationX(kPi) : Quat::rotation(down, axis);
+	const Matrix4 model = Matrix4::translation(Vector3(world)) * Matrix4::rotation(turn) *
+						  Matrix4::scale(Vector3(radius, length, radius)) *
+						  Matrix4::translation(Vector3(0.0f, -0.5f, 0.0f));
+
+	// The stencil from zero, and the stencil cull reset: it then marks the tiles where the mask
+	// writes a value passing its function (here: not zero). Only both clears together make it
+	// cull (measured: with the stencil clear alone it culled nothing).
+	rsxSetSCullControl(ctx, GCM_SCULL_SFUNC_NOTEQUAL, 0, 0xff);
+	rsxClearSurface(ctx, GCM_CLEAR_S);
+	rsxSetClearZCullSurface(ctx, GCM_FALSE, GCM_TRUE);
+
+	// Z-fail, both sides: behind a visible surface, back faces count up and front faces down;
+	// what is left non-zero has the surface between them, inside the cone. Without depth cull,
+	// which would drop the fragments that count.
+	applyAlphaTest(ctx, -1.0f, state);
+	applyCulling(renderer, true, state);
+	rsxSetColorMask(ctx, 0);
+	rsxSetDepthFunc(ctx, GCM_LESS);
+	renderer.setZCull(false, true);
+	rsxSetStencilTestEnable(ctx, GCM_TRUE);
+	rsxSetTwoSidedStencilTestEnable(ctx, GCM_TRUE);
+	rsxSetStencilMask(ctx, 0xff);
+	rsxSetBackStencilMask(ctx, 0xff);
+	rsxSetStencilFunc(ctx, GCM_ALWAYS, 0, 0xff);
+	rsxSetBackStencilFunc(ctx, GCM_ALWAYS, 0, 0xff);
+	rsxSetStencilOp(ctx, GCM_KEEP, GCM_DECR_WRAP, GCM_KEEP);
+	rsxSetBackStencilOp(ctx, GCM_KEEP, GCM_INCR_WRAP, GCM_KEEP);
+
+	maskShader_.setFrame(renderer.frameIndex());
+	maskShader_.bind(ctx);
+	const ShaderProgram::StandardParams &p = maskShader_.standardParams();
+	maskShader_.setVertexConst(ctx, p.modelViewProj, viewProj * model);
+	if (p.diffuseMap >= 0)
+		white_.bind(renderer, static_cast<u32>(p.diffuseMap));
+	maskCone_.draw(renderer);
+
+	// The passes: where the count is not zero; tiles without such a pixel are culled unshaded.
+	rsxSetTwoSidedStencilTestEnable(ctx, GCM_FALSE);
+	rsxSetStencilFunc(ctx, GCM_NOTEQUAL, 0, 0xff);
+	rsxSetStencilOp(ctx, GCM_KEEP, GCM_KEEP, GCM_KEEP);
+	rsxSetDepthFunc(ctx, GCM_LEQUAL);
+	rsxSetColorMask(ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
+	renderer.setZCull(true, true);
+}
+
+// The stencil test and cull off again (the next mask clears the stencil).
+void Scene::endSpotMask(Renderer &renderer)
+{
+	rsxSetStencilTestEnable(renderer.context(), GCM_FALSE);
+	renderer.setZCull(true, false);
 }
 
 } // namespace nucleus

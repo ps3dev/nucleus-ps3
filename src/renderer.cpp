@@ -641,6 +641,12 @@ void Renderer::setScissor(u32 x, u32 y, u32 w, u32 h)
 		rsxSetScissor(context_, static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(w), static_cast<u16>(h));
 }
 
+void Renderer::setZCull(bool depth, bool stencil)
+{
+	if (context_ && zcullBound_ && !depthOnly_)
+		rsxSetZCullEnable(context_, depth ? GCM_TRUE : GCM_FALSE, stencil ? GCM_TRUE : GCM_FALSE);
+}
+
 void Renderer::applyCullMode()
 {
 	switch (cullMode_) {
@@ -670,6 +676,8 @@ void Renderer::beginFrame()
 		waitLabel(kLabelFrameDone, static_cast<u32>(frameIndex_ - kFramesInFlight + 1));
 #ifdef NUCLEUS_DEBUG
 		// The backend writes reports in order: that frame's timestamps have landed too.
+		gpuEnds_[1] = gpuEnds_[0];
+		gpuEnds_[0] = (gpuTimesSet_ & (1u << kGpuMarkFrameEnd)) ? gpuTimes_[kGpuMarkFrameEnd] : 0;
 		gpuTimesSet_ = gpuMarksSet_[slot];
 		for (u32 m = 0; m < kGpuMarks; ++m)
 			if (gpuTimesSet_ & (1u << m))
@@ -892,6 +900,20 @@ f32 Renderer::gpuFrameMs() const
 	if (first >= 0.0f && second >= 0.0f)
 		return first + second;
 	return gpuMs(kGpuMarkFrameStart, kGpuMarkFrameEnd);
+}
+
+// From the latest end of an earlier frame's work before this frame's start (a split frame's
+// first part follows the second part of the frame two back, not of the one before).
+f32 Renderer::gpuIdleMs() const
+{
+	if (!(gpuTimesSet_ & (1u << kGpuMarkFrameStart)))
+		return -1.0f;
+	const u64 start = gpuTimes_[kGpuMarkFrameStart];
+	u64 end = 0;
+	for (u64 e : gpuEnds_)
+		if (e && e <= start && e > end)
+			end = e;
+	return end ? static_cast<f32>(start - end) * 1e-6f : -1.0f;
 }
 
 // Until the label reaches value (wrap-safe), polled.

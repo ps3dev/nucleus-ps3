@@ -106,6 +106,7 @@ struct SceneStats {
 	f32 gpuShadingMs = -1.0f;	// base pass and forward light passes
 	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
 	f32 gpuShadowMs = -1.0f;	// the shadow maps (part of gpuShadingMs; Deferred: the spot maps in gpuGBufferMs)
+	f32 gpuLightPassesMs = -1.0f;	// the forward light passes after the base pass (part of gpuShadingMs)
 	// DeferredSpu, of the frame two frames back (whose jobs have finished): gpuLightsMs is the
 	// GPU's wait for the SPUs. Lit by the SPUs, a frame is split (Renderer::splitFrame): its
 	// G-buffer is drawn before, the rest after the next frame's G-buffer; the gpu* times leave
@@ -212,6 +213,11 @@ public:
 	// otherwise). Takes effect at the next render().
 	Result setLightingMode(LightingMode mode);
 	LightingMode lightingMode() const { return lightingMode_; }
+	// Spot lights' forward passes shade only the pixels inside the cone: each draws its cone
+	// into the stencil buffer first (on by default; off for comparing). Needs the stencil
+	// buffer, which the renderer's depth buffer has.
+	void setSpotMasks(bool on) { spotMasks_ = on; }
+	bool spotMasks() const { return spotMasks_ && maskReady_; }
 	// DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
 	// NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does nothing, and the scene
 	// does not load the shaders it needs.
@@ -310,6 +316,12 @@ private:
 		u32 alphaRef = 0;
 		bool doubleSided = false;
 	};
+	// A spot light's cone (apex at world, along axis, half angle outer, length range) into the
+	// stencil buffer: non-zero where a visible surface lies inside it (two-sided, z-fail, so
+	// the camera may be inside); the passes after it shade only there. endSpotMask: back off.
+	void beginSpotMask(Renderer &renderer, const Matrix4 &viewProj, const Point3 &world, const Vector3 &axis,
+					   f32 outer, f32 range, MaterialState &state);
+	void endSpotMask(Renderer &renderer);
 	static void applyBlend(gcmContextData *context, BlendMode blend);
 	// cutoff < 0: alpha test off.
 	static void applyAlphaTest(gcmContextData *context, f32 cutoff, MaterialState &state);
@@ -388,6 +400,10 @@ private:
 	FrameLights frameLights_ = {};
 	Texture white_;		// 1 x 1, bound for materials without a diffuse map
 	Texture flat_;		// 1 x 1 flat normal, bound for normal-mapped shaders without a map
+	Mesh maskCone_;				// spot masks: a closed cone, apex (0, 0.5, 0), base radius 1 at y = -0.5
+	ShaderProgram maskShader_;	// Unlit, drawn with colour writes off
+	bool maskReady_ = false;
+	bool spotMasks_ = true;
 	Texture black_;		// 1 x 1, all zero: the light buffer in forward lighting
 
 	// Deferred lighting resources (initDeferred).

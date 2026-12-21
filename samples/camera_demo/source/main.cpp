@@ -28,9 +28,12 @@
 //   gpu <ms>" and writes the frame to <dir>nucleus-bench-<view>-<mode>.ppm. After the first
 //   view (over the field, where the swarm lights most tiles) comes the SPU part of the L3
 //   dump. Then it quits.
+//   --bench-stop <name>: the tour at that view only (field, row, fence, overview, close).
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
 //   --no-spot-shadows: the spot lights without their shadows.
+//   --no-spot-masks: the spots' forward passes over whole objects, not only inside the cone
+//   (Scene::setSpotMasks, for comparing).
 //   --spot-maps <n>: spot shadow maps (1-8, default 4): with fewer, the spots largest on screen
 //   keep their shadows.
 //   Audio: a hum at each orbit light, in the sun and under each spot lamp (eight looped 3D
@@ -123,8 +126,10 @@ public:
 #endif
 	}
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
+	void setBenchOnly(const char *name) { benchOnly_ = name; }
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
+	void setNoSpotMasks() { scene_.setSpotMasks(false); }
 	void setSpotMaps(u32 maps) { spotMaps_ = maps; }
 	void setSpotShadows(bool on)
 	{
@@ -247,7 +252,7 @@ protected:
 		if (bench_) {
 			setPointLights(true, true);
 			paused_ = true;
-			setBenchStop(0);
+			setBenchStop(firstBenchStop());
 		}
 		return Result::Ok;
 	}
@@ -275,7 +280,7 @@ protected:
 		const char *name;
 		Point3 eye, target;
 	};
-	static constexpr u32 kBenchStops = 4;
+	static constexpr u32 kBenchStops = 5;
 	static constexpr u32 kBenchModes = 4;
 	static constexpr u32 kBenchLines = 2;	// perf lines per mode (120 frames each), the last counts
 	static const BenchStop &benchStop(u32 i)
@@ -285,8 +290,17 @@ protected:
 			{"row", Point3(6.0f, 6.5f, 13.0f), Point3(0.0f, 0.0f, 0.0f)},		// the start view
 			{"fence", Point3(-3.0f, 1.2f, 4.5f), Point3(1.0f, 0.6f, -3.6f)},	// low, at the fence
 			{"overview", Point3(0.0f, 32.0f, 30.0f), Point3(0.0f, 0.0f, 8.0f)},	// from high above
+			{"close", Point3(2.9f, 1.4f, 1.0f), Point3(1.6f, -1.7f, -8.4f)},	// low, over the floor towards the fence
 		};
 		return kStops[i];
+	}
+	// --bench-stop: that view's index, else the first.
+	u32 firstBenchStop() const
+	{
+		for (u32 i = 0; benchOnly_ && i < kBenchStops; ++i)
+			if (strcmp(benchStop(i).name, benchOnly_) == 0)
+				return i;
+		return 0;
 	}
 	void setBenchStop(u32 stop)
 	{
@@ -319,7 +333,7 @@ protected:
 		benchShot_ = false;
 		if (benchStep_ + 1 < kBenchModes) {
 			setBenchMode(benchStep_ + 1);
-		} else if (benchStop_ == 0 && scene_.deferredSpuReady()) {
+		} else if (benchStop_ == 0 && !benchOnly_ && scene_.deferredSpuReady()) {
 			benchStep_ = kBenchModes;	// the SPU frame's dump (a reference can be computed from it), then nextBenchStop()
 			startDump(kDumpSteps - 1);
 		} else {
@@ -328,7 +342,7 @@ protected:
 	}
 	void nextBenchStop()
 	{
-		if (benchStop_ + 1 < kBenchStops) {
+		if (benchStop_ + 1 < kBenchStops && !benchOnly_) {
 			setBenchStop(benchStop_ + 1);
 		} else {
 			printf("bench: done\n");
@@ -570,6 +584,9 @@ protected:
 		add(perf_.shadow, st.gpuShadowMs);
 		add(perf_.spu, st.spuMs);
 		add(perf_.spuWait, st.spuWaitMs);
+		add(perf_.passes, st.gpuLightPassesMs);
+		add(perf_.gpuFrame, renderer().gpuFrameMs());
+		add(perf_.gpuIdle, renderer().gpuIdleMs());
 		perf_.cpu += cpuMs();
 		perf_.frame += frameMs();
 		if (++perf_.frames < kPerfFrames)
@@ -578,11 +595,12 @@ protected:
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
-			   "%u spot maps, %u casters)"
+			   "%u spot maps, %u casters; light passes %.2f) | gpu frame %.2f idle %.2f"
 			   " | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
-			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
+			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
+			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
 			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
@@ -1010,6 +1028,7 @@ private:
 	f32 shininess_ = 32.0f;
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
+		f32 passes = 0, gpuFrame = 0, gpuIdle = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1024,6 +1043,7 @@ private:
 	u32 benchStop_ = 0;
 	bool benchShot_ = false;
 	bool noSpots_ = false;
+	const char *benchOnly_ = nullptr;
 	bool noSpotShadows_ = false;
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
@@ -1046,12 +1066,16 @@ int main(int argc, const char **argv)
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--bench") == 0)
 			demo.setBench();
+		else if (strcmp(argv[i], "--bench-stop") == 0 && i + 1 < argc)
+			demo.setBenchOnly(argv[++i]);
 		else if (strcmp(argv[i], "--dxt") == 0)
 			demo.setCompressed();
 		else if (strcmp(argv[i], "--no-spots") == 0)
 			demo.setNoSpots();
 		else if (strcmp(argv[i], "--no-spot-shadows") == 0)
 			demo.setNoSpotShadows();
+		else if (strcmp(argv[i], "--no-spot-masks") == 0)
+			demo.setNoSpotMasks();
 		else if (strcmp(argv[i], "--spot-maps") == 0 && i + 1 < argc)
 			demo.setSpotMaps(static_cast<u32>(atoi(argv[++i])));
 		else if (strcmp(argv[i], "--no-audio") == 0)
