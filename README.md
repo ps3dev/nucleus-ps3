@@ -52,8 +52,10 @@ make install     # into $(PSL1GHT): INSTALL_DIR=<dir> installs elsewhere
 make clean
 ```
 
-`make install` copies `libnucleus.a` to `ppu/lib`, the headers to `ppu/include/nucleus`, and
-the SPU headers (`nucleus/spu/*_job.h`, `nucleus_sync.h`) to `spu/include`.
+`make install` copies `libnucleus.a` to `ppu/lib`, the headers to `ppu/include/nucleus` and the
+converters (`tools/*.py`) to `bin`.
+SPU jobs, the built-in ones and a game's own, build through `spu/Makefile`, which finds their
+headers in the repository.
 
 `make DEBUG=1` defines `NUCLEUS_DEBUG` (`include/nucleus/debug.hpp`) for the library, its SPU
 jobs and the samples. Only that build measures: GPU timestamps, PPU frame times and the stats

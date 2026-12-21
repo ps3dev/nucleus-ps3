@@ -5,8 +5,9 @@
 #   make lib        library only
 #   make samples    samples only (builds the library first)
 #   make install    lib/libnucleus.a into $(PSL1GHT)/ppu/lib, include/nucleus into
-#                   $(PSL1GHT)/ppu/include; the SPU job headers (nucleus/spu, nucleus_sync.h)
-#                   into $(PSL1GHT)/spu/include. INSTALL_DIR=<dir> installs elsewhere.
+#                   $(PSL1GHT)/ppu/include, the converters (tools/*.py) into $(PSL1GHT)/bin.
+#                   INSTALL_DIR=<dir> installs elsewhere. SPU jobs build through
+#                   spu/Makefile, which finds their headers in the repository.
 #   make clean
 #   make DEBUG=1       development build: GPU and PPU timing, stats, diagnostics, dumps
 #                      (NUCLEUS_DEBUG, see include/nucleus/debug.hpp)
@@ -99,12 +100,12 @@ INSTALL_DIR	?=	$(PSL1GHT)
 
 install: lib
 	@echo install ... $(INSTALL_DIR)
-	@mkdir -p $(INSTALL_DIR)/ppu/lib $(INSTALL_DIR)/ppu/include $(INSTALL_DIR)/spu/include/nucleus
+	@mkdir -p $(INSTALL_DIR)/ppu/lib $(INSTALL_DIR)/ppu/include $(INSTALL_DIR)/bin
 	@cp -fv lib/$(TARGET).a $(INSTALL_DIR)/ppu/lib
-	@rm -fr $(INSTALL_DIR)/ppu/include/nucleus $(INSTALL_DIR)/spu/include/nucleus/spu
+	@rm -fr $(INSTALL_DIR)/ppu/include/nucleus
 	@cp -frv include/nucleus $(INSTALL_DIR)/ppu/include
-	@cp -frv include/nucleus/spu $(INSTALL_DIR)/spu/include/nucleus
-	@cp -fv $(SPUJOBS)/nucleus_sync.h $(INSTALL_DIR)/spu/include
+	@# together: nmdlconv.py imports ddsconv.py from its own directory
+	@for f in tools/*.py; do cp -fv $$f $(INSTALL_DIR)/bin && chmod 755 $(INSTALL_DIR)/bin/$${f#tools/}; done
 
 clean:
 	@echo clean ...
