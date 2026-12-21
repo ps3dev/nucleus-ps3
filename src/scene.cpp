@@ -767,6 +767,10 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 				   c.culled_depth, c.culled_side, c.tile_lights, c.spu_ticks / kTicksPerMs,
 				   c.setup_ticks / kTicksPerMs, c.shade_ticks / kTicksPerMs, c.row_ticks / kTicksPerMs, c.quad_setups,
 				   c.quad_lights);
+			printf("nucleus: light jobs: groups tested %u, lit %u; lit pixels %u in range %u facing %u; ms rows' lists "
+				   "%.2f, output %.2f\n",
+				   c.groups_tested, c.quad_lights / 4, c.quad_lights * 4, c.px_window, c.px_facing,
+				   c.list_ticks / kTicksPerMs, c.out_ticks / kTicksPerMs);
 		}
 	}
 #endif

@@ -194,7 +194,8 @@ public:
 	// Debugging: writes the last rendered frame's deferred lighting to files named prefix + ...
 	// (prefix a directory and name start, such as "/host_root/tmp/lights-"):
 	//   light.argb     the light buffer: width x height u32 0xAARRGGBB (big-endian), rows top
-	//                  to bottom (rgb = diffuse / 2, a = specular / 2)
+	//                  to bottom (rgb = diffuse / 2, a = specular / 2). Lit by the SPUs, tiles
+	//                  without a surface are not written and hold an older frame's values
 	//   gbuffer.half4  DeferredSpu: the packed G-buffer the SPUs read, 8 bytes a pixel
 	//                  (shaders/nucleus_gbuffer_packed.cgh)
 	//   lights.txt     DeferredSpu lit by the SPUs: "width height p00 p11 zFar", then a line

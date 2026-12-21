@@ -60,7 +60,12 @@ typedef struct NucleusLightCounters {
 	uint32_t quad_setups;	/* quads (4 pixels) unpacked for lighting */
 	uint32_t quad_lights;	/* quads lit by a light */
 	uint32_t row_ticks;		/* of shade_ticks: unpacking the rows */
-	uint32_t pad[16];
+	uint32_t groups_tested;	/* groups of quads tested against a light's range */
+	uint32_t px_window;		/* of the lit groups' pixels: those inside the light's range */
+	uint32_t px_facing;		/* ... and facing it */
+	uint32_t out_ticks;		/* of shade_ticks: writing the rows out */
+	uint32_t list_ticks;	/* of shade_ticks: the rows' light lists */
+	uint32_t pad[11];
 } __attribute__((aligned(128))) NucleusLightCounters;
 
 typedef struct NucleusLightParams {
