@@ -15,12 +15,21 @@
 // themselves); shadowCascade1-3 are each the change to the next. shadowFade: distance fade,
 // saturate(d * x + y). tex2Dproj on the depth texture compares: 1 lit, 0 in shadow. Without
 // shadows all of it is zero and shadowMap is a white texture: 1.
+// NUCLEUS_NORMAL_MAP (nucleus_lit_nm.fcg): the normal from the normal map; the shadow lookup
+// keeps the interpolated one (nucleus_normal_map.cgh).
+
+#include "nucleus_normal_map.cgh"
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
 		  float4 materialSpecular : TEXCOORD2,
 		  float2 uv : TEXCOORD5,
 		  float4 materialDiffuse : COLOR0,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float3 tangent : TEXCOORD6,
+		  float3 bitangent : TEXCOORD7,
+		  uniform sampler2D normalMap,
+#endif
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D lightBuffer,
 		  uniform float4 ambientColor,
@@ -39,7 +48,11 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform float4 shadowFade,
 		  out float4 oColor : COLOR0)
 {
+#ifdef NUCLEUS_NORMAL_MAP
+	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+#else
 	float3 n = normalize(normal);
+#endif
 	float3 v = normalize(-viewPos);
 	float3 h = normalize(dirLightDirection.xyz + v);
 	float4 k = lit(dot(n, dirLightDirection.xyz), dot(n, h), materialSpecular.w);
@@ -47,7 +60,11 @@ void main(float3 viewPos : TEXCOORD0,
 	float d = -viewPos.z;
 	float3 past = step(shadowSplits.xyz, float3(d, d, d));	// beyond splits 1, 2, 3
 	float4 c = shadowCascade0 + past.x * shadowCascade1 + past.y * shadowCascade2 + past.z * shadowCascade3;
+#ifdef NUCLEUS_NORMAL_MAP
+	float4 p = float4(viewPos + normal * c.w, 1.0f);
+#else
 	float4 p = float4(viewPos + n * c.w, 1.0f);
+#endif
 	float4 s = float4(dot(shadowX, p), dot(shadowY, p), dot(shadowZ, p), 1.0f);
 	s.xy = s.xy * c.x + c.yz;
 	k.yz *= lerp(1.0f, tex2Dproj(shadowMap, s).x, saturate(d * shadowFade.x + shadowFade.y));

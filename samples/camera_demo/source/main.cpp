@@ -25,7 +25,7 @@
 //   mode in turn for kBenchLines perf lines, then the SPU part of the L3 dump, then quit.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
-//   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures
+//   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
@@ -110,11 +110,20 @@ protected:
 		if (ok(r))
 			r = BuiltinShaders::load(litPoint_, BuiltinShaders::Id::LitPoint);
 		if (ok(r))
+			r = BuiltinShaders::load(litNormalMap_, BuiltinShaders::Id::LitNormalMap);
+		if (ok(r))
+			r = BuiltinShaders::load(litPointNormalMap_, BuiltinShaders::Id::LitPointNormalMap);
+		if (ok(r))
 			r = createMeshes();
 		if (ok(r))
 			r = Textures::createChecker(floorTex_, 256, 8, Color(1.0f, 1.0f, 1.0f), Color(0.6f, 0.6f, 0.62f));
 		if (ok(r))
 			r = Textures::createGrid(gridTex_, 256, 256, 32, 4, Color(1.0f, 1.0f, 1.0f), Color(0.2f, 0.3f, 0.55f));
+		// Normal maps: grooves along the grid's lines and between the floor's squares.
+		if (ok(r))
+			r = createGrooves(gridNormalTex_, 256, 32, 4);
+		if (ok(r))
+			r = createGrooves(floorNormalTex_, 256, 32, 1);
 		// Fence: opaque bars around fully transparent cells, cut out by the alpha test.
 		if (ok(r))
 			r = Textures::createGrid(fenceTex_, 128, 128, 32, 7, Color(0.0f, 0.0f, 0.0f, 0.0f),
@@ -241,10 +250,14 @@ protected:
 		scene_.release();
 		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
+		gridNormalTex_.release();
 		fenceTex_.release();
 		floorTex_.release();
+		floorNormalTex_.release();
 		for (Mesh &m : meshes_)
 			m.release();
+		litPointNormalMap_.release();
+		litNormalMap_.release();
 		litPoint_.release();
 		lit_.release();
 		unlit_.release();
@@ -283,7 +296,7 @@ protected:
 			}
 		}
 		if (in.pressed(BtnRight)) {
-			texturesOn_ = !texturesOn_;
+			textures_ = (textures_ + 1) % 3;
 			applyTextures();
 		}
 		if (in.pressed(BtnCircle)) {
@@ -486,7 +499,7 @@ protected:
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
 					 scene_.lighting().directional.enabled ? "on" : "off",
 					 swarmOn_ ? "112" : pointLightsOn_ ? "12" : "off",
-					 shininess_, texturesOn_ ? "on" : "off");
+					 shininess_, textures_ == 0 ? "on, normal maps" : textures_ == 1 ? "on" : "off");
 		const bool deferred = scene_.lightingMode() != LightingMode::Forward;
 		if (deferred) {
 			y = t.printf(0, y, "%s  g-buffer draws %u  lights %u  forward light passes %u",
@@ -528,8 +541,36 @@ protected:
 private:
 	void applyTextures()
 	{
-		floorMat_.diffuseMap = texturesOn_ ? &floorTex_ : nullptr;
-		shapeMat_.diffuseMap = texturesOn_ ? &gridTex_ : nullptr;
+		const bool on = textures_ < 2, normalMaps = textures_ == 0;
+		floorMat_.diffuseMap = on ? &floorTex_ : nullptr;
+		shapeMat_.diffuseMap = on ? &gridTex_ : nullptr;
+		for (Material *m : { &floorMat_, &shapeMat_ }) {
+			m->shader = normalMaps ? &litNormalMap_ : &lit_;
+			m->lightShader = normalMaps ? &litPointNormalMap_ : &litPoint_;
+		}
+		floorMat_.normalMap = &floorNormalTex_;
+		shapeMat_.normalMap = &gridNormalTex_;
+	}
+
+	// size x size normal map: flat cells, every spacing pixels a groove lineWidth wide (as
+	// Textures::createGrid draws its lines), sloping up to the cells over 3 pixels.
+	static Result createGrooves(Texture &texture, u32 size, u32 spacing, u32 lineWidth)
+	{
+		f32 *heights = static_cast<f32 *>(malloc(size * size * sizeof(f32)));
+		if (!heights)
+			return Result::ErrOutOfMemory;
+		const auto edge = [=](u32 i) {
+			// Pixels from the groove: the line covers i % spacing < lineWidth.
+			const s32 k = static_cast<s32>(i % spacing);
+			const s32 d = std::min(k - static_cast<s32>(lineWidth) + 1, static_cast<s32>(spacing) - k);
+			return std::min(std::max(static_cast<f32>(d) / 3.0f, 0.0f), 1.0f);
+		};
+		for (u32 y = 0; y < size; ++y)
+			for (u32 x = 0; x < size; ++x)
+				heights[y * size + x] = std::min(edge(x), edge(y));
+		const Result r = Textures::createNormalMap(texture, heights, size, size, 2.0f);
+		free(heights);
+		return r;
 	}
 
 	Result createMeshes()
@@ -697,9 +738,13 @@ private:
 	ShaderProgram unlit_;
 	ShaderProgram lit_;
 	ShaderProgram litPoint_;
+	ShaderProgram litNormalMap_;
+	ShaderProgram litPointNormalMap_;
 	Mesh meshes_[MeshCount];
 	Texture floorTex_;
 	Texture gridTex_;
+	Texture gridNormalTex_;
+	Texture floorNormalTex_;
 	Texture fenceTex_;
 	Material floorMat_;
 	Material shapeMat_;
@@ -735,7 +780,7 @@ private:
 	bool bench_ = false;
 	u32 benchStep_ = 0;
 	u32 benchLines_ = 0;
-	bool texturesOn_ = true;
+	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
 	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping

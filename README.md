@@ -5,7 +5,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 
 - a fixed-step game loop, gamepad input and on-screen debug text;
 - a scene graph with frustum culling and a sorted render queue, and a quaternion camera;
-- basic shapes, textures (procedural, PNG, JPEG) and render targets;
+- basic shapes, textures (procedural, PNG, JPEG), normal maps and render targets;
 - glTF 2.0 models with node animation and skinning, converted offline;
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light and up to 256 point lights: forward, deferred
@@ -23,7 +23,8 @@ tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights plus a
                         swarm of 100; shadows, every lighting mode, and a benchmark (--bench)
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG and JPEG loading
-samples/model_demo/     glTF models: textures, alpha, an animated windmill, skinned tentacles
+samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
+                        skinned tentacles
 samples/spu_demo/       SPU jobs: a PPU/SPU benchmark, then a texture SPUs write each frame
 ```
 
@@ -77,7 +78,7 @@ for the XMB. Under ps3run, `/app_home` is not the program's directory: build pat
 | Select + L3 | dump the light buffers to files (`make DEBUG=1`) |
 | R3 | reset the camera |
 | D-pad left | lighting: forward, deferred, deferred-spu lit by the GPU, deferred-spu |
-| D-pad right, up / down | textures on / off, shininess |
+| D-pad right, up / down | textures: with normal maps, without, off; shininess |
 | Circle, Cross | directional light: with shadows, without, off; point lights: 12, 112, off |
 | Triangle, Square | cull mode, pause |
 | Select, Start | stats overlay (`make DEBUG=1`), quit |
@@ -90,7 +91,8 @@ texture_demo shows swizzled and linear textures with mip levels, a non-power-of-
 and decoded PNG and JPEG images. Cross switches the floor to the mip test, Circle cycles the
 filter, Square cycles anisotropy and D-pad up switches the present mode. model_demo shows one
 model per way of storing glTF data, from a `.gltf` with separate files to a `.glb`. Cross
-switches the point lights, Triangle cycles the windmill's speed and Square pauses.
+switches the point lights, Circle the house's normal map, Triangle cycles the windmill's speed
+and Square pauses.
 
 ## Writing a game
 
@@ -249,11 +251,15 @@ after the frame, and `onShutdown()` runs before the engine shuts down.
 
 - `Mesh` is a static indexed triangle list in RSX memory, with a bounding sphere for culling.
   - Vertices carry position, normal, uv and RGBA; indices are 16-bit.
+  - An optional tangent stream (xyz, w = handedness) serves normal maps;
+    `computeTangents()` makes one from the uvs. The primitives carry tangents.
   - Skinned meshes add up to 4 joints per vertex, and up to 128 joints.
   - `Primitives::createCube`, `Plane`, `Sphere`, `Cylinder`, `Cone` and `Torus` make shapes.
 - `ShaderProgram` is a Cg vertex and fragment pair.
   - `BuiltinShaders::load()` loads the built-in programs: `Unlit`, `Normals`, `Lit` (ambient +
     directional), `LitPoint` (one point light), and their `*Skinned` variants.
+  - `LitNormalMap` and `LitPointNormalMap` (and their `*Skinned` variants) also read a
+    tangent-space normal map. Deferred modes pick the matching G-buffer program themselves.
   - `load(name, vpo, fpo)` loads programs compiled with `rsx-cgc -bin`.
   - `compile()` compiles Cg source on the console.
 - `Texture` is a 2D A8R8G8B8 texture, up to 4096x4096.
@@ -261,6 +267,7 @@ after the frame, and `onShutdown()` runs before the engine shuts down.
   - `sampler()` sets filter (up to trilinear and 16x anisotropic) and wrap modes.
   - `createInHostMemory()` makes a linear texture in main memory that the PPU or SPUs write.
   - `Image` and `Textures::load()` decode PNG (every colour type) and JPEG.
+  - `Textures::createNormalMap()` makes a normal map from a height field (green up, as glTF).
 - Release textures and meshes only when the GPU is done with them: in `onShutdown()`, or after
   `Renderer::finish()`.
 
@@ -272,14 +279,15 @@ The scene fills these constants when a program declares them, matched by name:
 | `materialDiffuse`, `materialSpecular` | vertex | per material; specular w = shininess |
 | `uvTransform` | vertex | per material: uv * xy + zw |
 | `diffuseMap` (`sampler2D`) | fragment | per material, else white |
+| `normalMap` (`sampler2D`) | fragment | per material, else flat; bound biased, reads -1..1 |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; w = 1 / range² |
 | `ambientColor`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
 | `lightBuffer` (`sampler2D`), `deferredParams` | fragment | deferred: the point light sum |
 | `joints[384]` (`float4`) | vertex | per skinned draw: a 3x4 matrix per joint |
 
-Meshes bind `POSITION`, `NORMAL`, `COLOR0` and `TEXCOORD0`; skinned ones also `BLENDWEIGHT` and
-`BLENDINDICES`. Fragment constants are patched into the ucode once per frame: keep per-object
-data in vertex constants.
+Meshes bind `POSITION`, `NORMAL`, `COLOR0` and `TEXCOORD0`, `TANGENT` when they have tangents;
+skinned ones also `BLENDWEIGHT` and `BLENDINDICES`. Fragment constants are patched into the
+ucode once per frame: keep per-object data in vertex constants.
 
 ### Scenes and materials
 
@@ -290,7 +298,7 @@ data in vertex constants.
 - `Material` holds:
   - `shader` and `lightShader`;
   - `diffuse`, `specular` and `shininess`;
-  - `diffuseMap` and `uvTransform`;
+  - `diffuseMap`, `normalMap` (read by the normal-map shaders) and `uvTransform`;
   - `blend`, `alphaCutoff` and `doubleSided`;
   - `castShadows` (default on; Opaque and AlphaTest only).
 - `Scene::render(renderer, camera)` updates world matrices, culls, sorts and draws.
@@ -376,19 +384,21 @@ model (`.gltf` or `.glb`) into a file the console loads without parsing.
 What it keeps:
 - node hierarchy and names;
 - meshes, split to fit 16-bit indices, with flat normals where the file has none;
-- the base colour and its texture, sampler, alpha mode and cutoff, double-sided,
-  `KHR_materials_unlit`; metallic and roughness are approximated;
+- tangents for meshes with a normal map, from the file or computed;
+- the base colour and its texture, the normal texture, sampler, alpha mode and cutoff,
+  double-sided, `KHR_materials_unlit`; metallic and roughness are approximated;
 - embedded PNG and JPEG images;
 - node animations, with cubic splines sampled at 30 keys per second;
 - skins with up to 4 joints per vertex and 128 per mesh.
 
-Morph targets, cameras, lights, and the textures other than base colour are dropped with a
-warning.
+Morph targets, cameras, lights, and the textures other than base colour and normal are dropped
+with a warning.
 
 `Model::load()` / `loadFile()` load a model and check every offset. `ModelOptions` sets the
-shaders for plain, unlit and skinned materials. `instantiate(scene, parent, nodes)` adds an
-instance and returns its root; the instances share the model's data. An `AnimationPlayer`
-(`bind(&model, nodes)`, `play()`, `update(dt)`) plays one animation on one instance.
+shaders for plain, unlit, skinned and normal-mapped materials; without the normal-map shaders a
+model's normal maps are ignored. `instantiate(scene, parent, nodes)` adds an instance and
+returns its root; the instances share the model's data. An `AnimationPlayer` (`bind(&model,
+nodes)`, `play()`, `update(dt)`) plays one animation on one instance.
 
 ```cpp
 SceneNode *nodes[16];	// at least windmill.nodeCount(); keep it while the instance lives
@@ -437,4 +447,4 @@ fence.wait();
 - MRT: the fragment program must declare a register for every target (targets 1-3 come from
   R2-R4; for a program that writes fewer outputs, `rsx-cgc -regcount n` with n = targets + 1),
   and the alpha test must be off. Otherwise the RSX faults on the first draw.
-- Not done yet: compressed textures, normal maps, morph targets, point light shadows, audio.
+- Not done yet: compressed textures, morph targets, point light shadows, audio.

@@ -7,12 +7,20 @@
 #include "nucleus_deferred_light_packed_fpo.h"
 #include "nucleus_deferred_light_vpo.h"
 #include "nucleus_gbuffer_alpha_fpo.h"
+#include "nucleus_gbuffer_alpha_nm_fpo.h"
 #include "nucleus_gbuffer_fpo.h"
+#include "nucleus_gbuffer_nm_fpo.h"
 #include "nucleus_gbuffer_packed_alpha_fpo.h"
+#include "nucleus_gbuffer_packed_alpha_nm_fpo.h"
 #include "nucleus_gbuffer_packed_clear_fpo.h"
 #include "nucleus_gbuffer_packed_fpo.h"
+#include "nucleus_gbuffer_packed_nm_fpo.h"
 #include "nucleus_lit_fpo.h"
+#include "nucleus_lit_nm_fpo.h"
+#include "nucleus_lit_nm_vpo.h"
 #include "nucleus_lit_point_fpo.h"
+#include "nucleus_lit_point_nm_fpo.h"
+#include "nucleus_lit_skinned_nm_vpo.h"
 #include "nucleus_lit_skinned_vpo.h"
 #include "nucleus_lit_vpo.h"
 #include "nucleus_normals_fpo.h"
@@ -41,6 +49,14 @@ Result load(ShaderProgram &program, Id id)
 		return program.load("lit_point_skinned", nucleus_lit_skinned_vpo, nucleus_lit_point_fpo);
 	case Id::UnlitSkinned:
 		return program.load("unlit_skinned", nucleus_unlit_skinned_vpo, nucleus_unlit_fpo);
+	case Id::LitNormalMap:
+		return program.load("lit_nm", nucleus_lit_nm_vpo, nucleus_lit_nm_fpo);
+	case Id::LitPointNormalMap:
+		return program.load("lit_point_nm", nucleus_lit_nm_vpo, nucleus_lit_point_nm_fpo);
+	case Id::LitNormalMapSkinned:
+		return program.load("lit_nm_skinned", nucleus_lit_skinned_nm_vpo, nucleus_lit_nm_fpo);
+	case Id::LitPointNormalMapSkinned:
+		return program.load("lit_point_nm_skinned", nucleus_lit_skinned_nm_vpo, nucleus_lit_point_nm_fpo);
 	case Id::GBuffer:
 		return program.load("gbuffer", nucleus_lit_vpo, nucleus_gbuffer_fpo);
 	case Id::GBufferAlpha:
@@ -60,6 +76,23 @@ Result load(ShaderProgram &program, Id id)
 							nucleus_gbuffer_packed_alpha_fpo);
 	case Id::GBufferPackedClear:
 		return program.load("gbuffer_packed_clear", nucleus_deferred_light_vpo, nucleus_gbuffer_packed_clear_fpo);
+	case Id::GBufferNormalMap:
+		return program.load("gbuffer_nm", nucleus_lit_nm_vpo, nucleus_gbuffer_nm_fpo);
+	case Id::GBufferAlphaNormalMap:
+		return program.load("gbuffer_alpha_nm", nucleus_lit_nm_vpo, nucleus_gbuffer_alpha_nm_fpo);
+	case Id::GBufferSkinnedNormalMap:
+		return program.load("gbuffer_skinned_nm", nucleus_lit_skinned_nm_vpo, nucleus_gbuffer_nm_fpo);
+	case Id::GBufferAlphaSkinnedNormalMap:
+		return program.load("gbuffer_alpha_skinned_nm", nucleus_lit_skinned_nm_vpo, nucleus_gbuffer_alpha_nm_fpo);
+	case Id::GBufferPackedNormalMap:
+		return program.load("gbuffer_packed_nm", nucleus_lit_nm_vpo, nucleus_gbuffer_packed_nm_fpo);
+	case Id::GBufferPackedAlphaNormalMap:
+		return program.load("gbuffer_packed_alpha_nm", nucleus_lit_nm_vpo, nucleus_gbuffer_packed_alpha_nm_fpo);
+	case Id::GBufferPackedSkinnedNormalMap:
+		return program.load("gbuffer_packed_skinned_nm", nucleus_lit_skinned_nm_vpo, nucleus_gbuffer_packed_nm_fpo);
+	case Id::GBufferPackedAlphaSkinnedNormalMap:
+		return program.load("gbuffer_packed_alpha_skinned_nm", nucleus_lit_skinned_nm_vpo,
+							nucleus_gbuffer_packed_alpha_nm_fpo);
 	case Id::DeferredLight:
 		return program.load("deferred_light", nucleus_deferred_light_vpo, nucleus_deferred_light_fpo);
 	case Id::DeferredLightPacked:

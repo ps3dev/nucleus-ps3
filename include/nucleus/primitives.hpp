@@ -8,7 +8,8 @@
 namespace nucleus {
 
 // Generators for basic shapes: centred on the origin, +Y up, counter-clockwise front faces,
-// outward normals, UVs in [0, 1] with the origin top-left. Every vertex gets color.
+// outward normals, UVs in [0, 1] with the origin top-left, tangents (computeTangents: normal
+// maps work on them). Every vertex gets color.
 // They allocate temporary CPU memory: call at load time, not per frame.
 namespace Primitives {
 

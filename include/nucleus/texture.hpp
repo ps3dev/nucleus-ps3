@@ -129,8 +129,9 @@ public:
 	const Sampler &sampler() const { return sampler_; }
 
 	// Binds the texture to a fragment texture unit (ShaderProgram::textureUnit). Skipped when
-	// the unit already holds this texture with the same sampler.
-	void bind(Renderer &renderer, u32 unit) const;
+	// the unit already holds this texture with the same sampler. biased: the shader reads each
+	// 8-bit channel c as 2c - 1, from -1 to 1 (the texture unit's biased remap; normal maps).
+	void bind(Renderer &renderer, u32 unit, bool biased = false) const;
 
 private:
 	Result allocate(u32 width, u32 height, u32 levelCount, bool swizzled);
@@ -161,6 +162,11 @@ Result createChecker(Texture &texture, u32 size, u32 cells, const Color &a, cons
 // width x height, background with lines every spacing pixels, lineWidth wide.
 Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 lineWidth, const Color &background,
 				  const Color &line, const TextureOptions &options = TextureOptions());
+// A normal map (Material::normalMap: rgb = n * 0.5 + 0.5, green up the image) from a height
+// field: heights holds width x height values, row by row from the top, and wraps around at the
+// edges. strength: the slope of a height step of 1 between neighbouring pixels.
+Result createNormalMap(Texture &texture, const f32 *heights, u32 width, u32 height, f32 strength,
+					   const TextureOptions &options = TextureOptions());
 // Decodes a PNG or JPEG (see Image) and creates the texture from it.
 Result load(Texture &texture, const void *data, u32 size, const TextureOptions &options = TextureOptions());
 Result loadFile(Texture &texture, const char *path, const TextureOptions &options = TextureOptions());

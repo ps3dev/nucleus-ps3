@@ -3,14 +3,30 @@
 // copied into main memory for the SPUs.
 // zFar = P23 / (P22 + 1), from deferredParams (P00, P11, (P22 - 1) / 2, P23 / 2).
 
+// NUCLEUS_NORMAL_MAP (nucleus_gbuffer_packed_nm.fcg): the normal from the normal map.
+
 #include "nucleus_gbuffer_packed.cgh"
+#include "nucleus_normal_map.cgh"
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
 		  float4 materialSpecular : TEXCOORD2,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float2 uv : TEXCOORD5,
+#endif
+#ifdef NUCLEUS_NORMAL_MAP
+		  float3 tangent : TEXCOORD6,
+		  float3 bitangent : TEXCOORD7,
+		  uniform sampler2D normalMap,
+#endif
 		  uniform float4 deferredParams,
 		  out float4 oColor : COLOR0)
 {
 	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
-	oColor = nucleusPackGBuffer(-viewPos.z, zFar, normal, materialSpecular.w);
+#ifdef NUCLEUS_NORMAL_MAP
+	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+#else
+	float3 n = normalize(normal);
+#endif
+	oColor = nucleusPackGBuffer(-viewPos.z, zFar, n, materialSpecular.w);
 }

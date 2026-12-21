@@ -17,9 +17,9 @@ namespace {
 // tools/nmdlconv.py writes the format; it documents the layout. The PS3 is big-endian, like
 // the file, so fields are read as they are.
 constexpr char kMagic[4] = {'N', 'M', 'D', 'L'};
-constexpr u32 kVersion = 4;
+constexpr u32 kVersion = 5;
 constexpr u32 kHeaderSize = 32;
-constexpr u32 kMaterialSize = 64;
+constexpr u32 kMaterialSize = 80;
 constexpr u32 kTextureSize = 16;
 constexpr u32 kNodeSize = 96;
 constexpr u32 kAnimationSize = 48;
@@ -49,6 +49,8 @@ struct FileMaterial {
 	f32 alphaCutoff;
 	u32 flags;
 	f32 uvTransform[4];
+	s32 normalTexture;	// -1: none
+	u32 reserved[3];
 };
 static_assert(sizeof(FileMaterial) == kMaterialSize, "nmdl material");
 
@@ -109,7 +111,7 @@ struct FileMesh {
 	u32 jointCount;		// 0: not skinned
 	u32 jointsOffset;	// FileJoint[jointCount]
 	u32 skinOffset;		// SkinVertex[vertexCount]
-	u32 reserved;
+	u32 tangentsOffset;	// TangentVertex[vertexCount]; 0: none
 };
 static_assert(sizeof(FileMesh) == kMeshSize, "nmdl mesh");
 
@@ -234,7 +236,8 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 	}
 	for (u32 i = 0; i < header.materialCount; ++i) {
 		const FileMaterial &m = fileMaterials[i];
-		if (m.texture < -1 || m.texture >= static_cast<s32>(header.textureCount) || m.blend > kFileBlendAlphaBlend)
+		if (m.texture < -1 || m.texture >= static_cast<s32>(header.textureCount) || m.blend > kFileBlendAlphaBlend ||
+			m.normalTexture < -1 || m.normalTexture >= static_cast<s32>(header.textureCount))
 			return bad("bad material");
 	}
 	for (u32 i = 0; i < header.nodeCount; ++i) {
@@ -271,6 +274,9 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 			m.indexCount == 0 || m.indexCount % 3 != 0 || (m.offset & 3) != 0 ||
 			!inside(m.offset, u64(m.vertexCount) * sizeof(Vertex) + u64(m.indexCount) * sizeof(u16), size))
 			return bad("bad mesh");
+		if (m.tangentsOffset != 0 &&
+			((m.tangentsOffset & 3) != 0 || !inside(m.tangentsOffset, u64(m.vertexCount) * sizeof(TangentVertex), size)))
+			return bad("bad mesh tangents");
 		if (m.jointCount == 0)
 			continue;
 		if (m.jointCount > Mesh::kMaxJoints || (m.jointsOffset & 3) != 0 || (m.skinOffset & 3) != 0 ||
@@ -331,9 +337,14 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 		Material &m = materials_[i];
 		const bool skinned = (f.flags & kFlagSkinned) && options.skinnedShader;
 		ShaderProgram *unlit = skinned ? options.skinnedUnlitShader : options.unlitShader;
+		ShaderProgram *normalMapped = skinned ? options.skinnedNormalMapShader : options.normalMapShader;
 		if ((f.flags & kFlagUnlit) && unlit) {
 			m.shader = unlit;
 			m.lightShader = nullptr;
+		} else if (f.normalTexture >= 0 && normalMapped) {
+			m.shader = normalMapped;
+			m.lightShader = skinned ? options.skinnedNormalMapLightShader : options.normalMapLightShader;
+			m.normalMap = &textures_[f.normalTexture];
 		} else {
 			m.shader = skinned ? options.skinnedShader : options.shader;
 			m.lightShader = skinned ? options.skinnedLightShader : options.lightShader;
@@ -391,9 +402,11 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 		const FileMesh &f = fileMeshes[i];
 		const Vertex *vertices = reinterpret_cast<const Vertex *>(base + f.offset);
 		const u16 *indices = reinterpret_cast<const u16 *>(base + f.offset + f.vertexCount * sizeof(Vertex));
+		const TangentVertex *tangents =
+			f.tangentsOffset ? reinterpret_cast<const TangentVertex *>(base + f.tangentsOffset) : nullptr;
 		meshMaterial_[i] = f.material;
 		if (f.jointCount == 0) {
-			r = meshes_[i].create(vertices, f.vertexCount, indices, f.indexCount);
+			r = meshes_[i].create(vertices, f.vertexCount, indices, f.indexCount, tangents);
 			continue;
 		}
 		const FileJoint *fileJoints = reinterpret_cast<const FileJoint *>(base + f.jointsOffset);
@@ -405,7 +418,7 @@ Result Model::load(const void *data, u32 size, const ModelOptions &options)
 			joints[k].radius = fileJoints[k].radius;
 		}
 		const SkinVertex *skin = reinterpret_cast<const SkinVertex *>(base + f.skinOffset);
-		r = meshes_[i].create(vertices, skin, f.vertexCount, indices, f.indexCount, joints, f.jointCount);
+		r = meshes_[i].create(vertices, skin, f.vertexCount, indices, f.indexCount, joints, f.jointCount, tangents);
 	}
 	delete[] joints;
 

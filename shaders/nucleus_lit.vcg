@@ -7,10 +7,17 @@
 // registers, cheap to set per light; a fragment constant would mean patching fragment ucode.
 // The base pass ignores both outputs.
 // uvTransform scales (xy) and offsets (zw) the mesh UVs for the diffuse map, as in Unlit.
+// NUCLEUS_NORMAL_MAP (nucleus_lit_nm.vcg): also the view-space tangent and bitangent as
+// TEXCOORD6 and TEXCOORD7, and the normal normalized (nucleus_normal_map.cgh).
 void main(float3 position : POSITION,
 		  float3 normal : NORMAL,
 		  float4 color : COLOR0,
 		  float2 uv : TEXCOORD0,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float4 tangent : TANGENT,
+		  out float3 oTangent : TEXCOORD6,
+		  out float3 oBitangent : TEXCOORD7,
+#endif
 		  uniform float4x4 modelViewProj,
 		  uniform float4x4 modelView,
 		  uniform float4x4 normalMatrix,
@@ -32,6 +39,11 @@ void main(float3 position : POSITION,
 	oPosition = mul(modelViewProj, p);
 	oViewPos = mul(modelView, p).xyz;
 	oNormal = mul((float3x3)normalMatrix, normal);
+#ifdef NUCLEUS_NORMAL_MAP
+	oNormal = normalize(oNormal);
+	oTangent = normalize(mul((float3x3)modelView, tangent.xyz));
+	oBitangent = cross(oNormal, oTangent) * tangent.w;
+#endif
 	oDiffuse = color * materialDiffuse;
 	oSpecular = materialSpecular;
 	oLightPosition = lightPosition;

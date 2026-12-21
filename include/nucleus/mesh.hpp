@@ -29,6 +29,21 @@ struct SkinVertex {
 };
 static_assert(sizeof(SkinVertex) == 8, "SkinVertex layout is shared with the RSX attribute setup");
 
+// Per vertex of a normal-mapped mesh, in a stream of its own: the direction of increasing u in
+// the mesh's space, and in w the handedness (+1 or -1: bitangent = cross(normal, tangent) * w,
+// pointing along decreasing v, up the image: the normal map's green axis, as in glTF).   tangent : TANGENT (slot 14)
+struct TangentVertex {
+	f32 tangent[4];
+};
+static_assert(sizeof(TangentVertex) == 16, "TangentVertex layout is shared with the RSX attribute setup");
+
+// Tangents for a mesh from its positions, normals and uvs: each vertex averages the uv
+// directions of the triangles around it, made perpendicular to its normal. Writes vertexCount
+// entries. Vertices without a usable uv direction (no uvs, degenerate triangles) get any
+// tangent perpendicular to the normal.
+void computeTangents(const Vertex *vertices, u32 vertexCount, const u16 *indices, u32 indexCount,
+					 TangentVertex *tangents);
+
 // A joint of a skinned mesh: a scene node whose movement the vertices follow.
 struct MeshJoint {
 	// Bind pose: from the mesh's space into the joint's (glTF inverseBindMatrices).
@@ -43,6 +58,7 @@ struct MeshJoint {
 // Static indexed triangle list in RSX local memory (16-bit indices, up to 65536 vertices).
 // A skinned mesh also has a SkinVertex per vertex and its joints: drawn by a skinning shader
 // on a node with SceneNode::setSkin, every vertex blends the matrices of its joints.
+// A mesh drawn with a normal-mapped shader needs tangents, a TangentVertex per vertex.
 class Mesh {
 public:
 	static constexpr u32 kMaxJoints = 128;	// ShaderProgram::kMaxJoints
@@ -54,16 +70,19 @@ public:
 	Mesh &operator=(const Mesh &) = delete;
 
 	// Copies the data to RSX memory; the arrays may be freed afterwards.
-	// indexCount must be a non-zero multiple of 3.
-	Result create(const Vertex *vertices, u32 vertexCount, const u16 *indices, u32 indexCount);
+	// indexCount must be a non-zero multiple of 3. tangents: vertexCount entries, or nullptr.
+	Result create(const Vertex *vertices, u32 vertexCount, const u16 *indices, u32 indexCount,
+				  const TangentVertex *tangents = nullptr);
 	// A skinned mesh: skin has vertexCount entries, each joint index below jointCount
 	// (1..kMaxJoints). The joints are copied too.
 	Result create(const Vertex *vertices, const SkinVertex *skin, u32 vertexCount, const u16 *indices,
-				  u32 indexCount, const MeshJoint *joints, u32 jointCount);
+				  u32 indexCount, const MeshJoint *joints, u32 jointCount,
+				  const TangentVertex *tangents = nullptr);
 	void release();
 
 	bool valid() const { return vertices_ != nullptr; }
 	bool skinned() const { return jointCount_ != 0; }
+	bool hasTangents() const { return tangents_ != nullptr; }
 	u32 jointCount() const { return jointCount_; }
 	const MeshJoint &joint(u32 i) const { return joints_[i]; }
 
@@ -81,10 +100,12 @@ public:
 private:
 	Vertex *vertices_ = nullptr;
 	SkinVertex *skin_ = nullptr;
+	TangentVertex *tangents_ = nullptr;
 	u16 *indices_ = nullptr;
 	MeshJoint *joints_ = nullptr;	// main memory
 	u32 vertexOffset_ = 0;
 	u32 skinOffset_ = 0;
+	u32 tangentOffset_ = 0;
 	u32 indexOffset_ = 0;
 	u32 vertexCount_ = 0;
 	u32 indexCount_ = 0;

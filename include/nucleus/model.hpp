@@ -29,6 +29,14 @@ struct ModelOptions {
 	ShaderProgram *skinnedShader = nullptr;
 	ShaderProgram *skinnedLightShader = nullptr;
 	ShaderProgram *skinnedUnlitShader = nullptr;
+	// For the materials with a normal map (glTF normalTexture; the converter gives their
+	// meshes tangents), plain and skinned: normal-mapped shaders (e.g. LitNormalMap,
+	// LitPointNormalMap, LitNormalMapSkinned, LitPointNormalMapSkinned). nullptr: those
+	// materials use the shaders above and their normal maps are not used.
+	ShaderProgram *normalMapShader = nullptr;
+	ShaderProgram *normalMapLightShader = nullptr;
+	ShaderProgram *skinnedNormalMapShader = nullptr;
+	ShaderProgram *skinnedNormalMapLightShader = nullptr;
 	// For the embedded textures: mipmaps, layout and maxAnisotropy. Filter and wrap modes come
 	// from the file (the glTF samplers).
 	TextureOptions textureOptions;

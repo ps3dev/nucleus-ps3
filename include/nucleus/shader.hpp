@@ -42,6 +42,10 @@ public:
 		rsxProgramConst *joints = nullptr;
 		// Fragment texture unit of sampler2D diffuseMap (Material::diffuseMap); -1 when absent.
 		s32 diffuseMap = -1;
+		// Fragment texture unit of sampler2D normalMap (Material::normalMap, a flat normal
+		// without one), bound biased (Texture::bind: it reads -1..1): the program is
+		// normal-mapped; -1 when absent.
+		s32 normalMap = -1;
 		// Vertex program, per point light pass (see Material::lightShader), view space.
 		rsxProgramConst *lightPosition = nullptr;		// float4: xyz, w = 1 / range^2
 		rsxProgramConst *lightColor = nullptr;			// float4: rgb

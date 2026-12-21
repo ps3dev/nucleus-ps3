@@ -7,6 +7,7 @@
 // arrives as bytes / 255 (unsigned normalized): * 765 + 0.5 gives the joint's first row, and
 // the address register (ARL) drops the fraction. jointWeight sums to 1 (bytes summing to 255).
 // The normal is skinned with the same blended matrix (joints without non-uniform scale).
+// NUCLEUS_NORMAL_MAP (nucleus_lit_skinned_nm.vcg): the tangent too, as in nucleus_lit.vcg.
 #define MAX_JOINTS 128
 
 void main(float3 position : POSITION,
@@ -15,6 +16,11 @@ void main(float3 position : POSITION,
 		  float2 uv : TEXCOORD0,
 		  float4 jointWeight : BLENDWEIGHT,
 		  float4 jointIndex : BLENDINDICES,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float4 tangent : TANGENT,
+		  out float3 oTangent : TEXCOORD6,
+		  out float3 oBitangent : TEXCOORD7,
+#endif
 		  uniform float4 joints[MAX_JOINTS * 3],
 		  uniform float4x4 modelViewProj,
 		  uniform float4x4 modelView,
@@ -48,6 +54,13 @@ void main(float3 position : POSITION,
 	oPosition = mul(modelViewProj, p);
 	oViewPos = mul(modelView, p).xyz;
 	oNormal = mul((float3x3)normalMatrix, n);
+#ifdef NUCLEUS_NORMAL_MAP
+	float4 t0 = float4(tangent.xyz, 0.0f);
+	float3 t = float3(dot(r0, t0), dot(r1, t0), dot(r2, t0));
+	oNormal = normalize(oNormal);
+	oTangent = normalize(mul((float3x3)modelView, t));
+	oBitangent = cross(oNormal, oTangent) * tangent.w;
+#endif
 	oDiffuse = color * materialDiffuse;
 	oSpecular = materialSpecular;
 	oLightPosition = lightPosition;

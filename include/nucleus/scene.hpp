@@ -346,13 +346,14 @@ private:
 	Lighting lighting_;
 	FrameLights frameLights_ = {};
 	Texture white_;		// 1 x 1, bound for materials without a diffuse map
+	Texture flat_;		// 1 x 1 flat normal, bound for normal-mapped shaders without a map
 	Texture black_;		// 1 x 1, all zero: the light buffer in forward lighting
 
 	// Deferred lighting resources (initDeferred).
 	struct Deferred {
 		Texture normal;		// G-buffer: normal (its length: shininess), alpha
 		Texture lightBuffer;	// point light sum
-		ShaderProgram gbuffer[4];	// + 1: alpha-tested, + 2: skinned
+		ShaderProgram gbuffer[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
 		ShaderProgram lightShader;
 		Mesh quad;			// full screen, in clip space
 		s32 normalUnit = -1;
@@ -363,7 +364,7 @@ private:
 		// light frame N) and their shaders.
 		Texture packed;
 		Texture packedHost[2];
-		ShaderProgram gbufferPacked[4];	// + 1: alpha-tested, + 2: skinned
+		ShaderProgram gbufferPacked[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
 		ShaderProgram clearPackedShader;	// clears it (no clear command for float targets)
 		ShaderProgram lightPackedShader;	// the GPU's light pass from it (for comparing)
 		s32 packedUnit = -1;

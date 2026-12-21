@@ -19,31 +19,35 @@ What it converts:
     --max-vertices (65536) vertices is split into several, so 16-bit indices always suffice.
     POSITION, NORMAL, TEXCOORD_0 and COLOR_0 are read (float, or normalized integers; sparse
     accessors too). Without NORMAL the primitive gets flat normals, as glTF specifies.
+    Primitives whose material has a normal map get tangents: TANGENT when given (with NORMAL),
+    else computed from the uvs (as nucleus::computeTangents does).
   - skins: a primitive with JOINTS_0 / WEIGHTS_0 on a node with a skin becomes a skinned mesh:
     up to 4 joints per vertex, weights normalized and stored as bytes summing to 255. Each
     mesh lists the joints it uses (with their inverse bind matrices); a mesh that would use
     more than 128 is split. A glTF mesh used with two skins is converted once per skin, and
     skinned meshes get materials of their own (marked skinned).
   - materials: baseColorFactor -> diffuse, baseColorTexture -> diffuse map (with its sampler,
-    and KHR_texture_transform offset / scale -> uvTransform), alphaMode / alphaCutoff -> blend
+    and KHR_texture_transform offset / scale -> uvTransform), normalTexture -> normal map (its
+    scale ignored; same uvs as the diffuse map), alphaMode / alphaCutoff -> blend
     mode, doubleSided, KHR_materials_unlit -> unlit flag. Metallic / roughness factors are
     approximated with Blinn-Phong: roughness sets the shininess and the specular strength,
     metallic tints the specular with the base colour and darkens the diffuse (unlit
     materials keep the base colour). Primitives without a material get a white one.
   - ignored, with a warning: morph targets (and their weight animations), joint influences
-    beyond 4 (JOINTS_1), cameras, lights, normal / occlusion / emissive / metallic-roughness
+    beyond 4 (JOINTS_1), cameras, lights, occlusion / emissive / metallic-roughness
     textures, texture coordinates other than TEXCOORD_0, points and lines. Images other than
     PNG and JPEG are dropped.
 
 glTF and the engine agree on the conventions (right-handed, +Y up, counter-clockwise front
 faces, uv (0, 0) at the top left of the image), so nothing is flipped.
 
-The format (version 4), all values big-endian, every block 16-byte aligned:
+The format (version 5), all values big-endian, every block 16-byte aligned:
   header    char magic[4] "NMDL"; u32 version, meshCount, materialCount, textureCount,
             nodeCount, animationCount, channelCount                               (32 bytes)
   materials f32 diffuse[4], specular[3], shininess; s32 texture (-1: none); u32 blend
             (0 opaque, 1 alpha test, 2 alpha blend); f32 alphaCutoff; u32 flags (1: double
-            sided, 2: unlit, 4: skinned); f32 uvTransform[4] (uv * xy + zw)    (64 bytes each)
+            sided, 2: unlit, 4: skinned); f32 uvTransform[4] (uv * xy + zw); s32 normal
+            texture (-1: none); u32 0[3]                                       (80 bytes each)
   textures  u32 offset, size: an embedded PNG / JPEG file (textures may share one);
             u8 filter (0 nearest, 1 bilinear, 2 trilinear), wrapU, wrapV (0 repeat, 1 mirror,
             2 clamp), 0; u32 0                                                 (16 bytes each)
@@ -58,7 +62,8 @@ The format (version 4), all values big-endian, every block 16-byte aligned:
   meshes    u32 material, vertexCount, indexCount, offset: vertexCount vertices
             (f32 position[3], normal[3], uv[2]; u8 rgba[4]: 36 bytes), then the u16 indices;
             u32 jointCount (0: not skinned, else 1..128), jointsOffset: jointCount joints, then
-            skinOffset: vertexCount skin vertices (u8 joints[4], weights[4]); u32 0
+            skinOffset: vertexCount skin vertices (u8 joints[4], weights[4]);
+            tangentsOffset (0: none): vertexCount f32 tangent[4] (xyz, w handedness)
                                                                                (32 bytes each)
   joints    u32 node; f32 radius (farthest vertex that follows the joint, in its bind space);
             u32 0[2]; f32 inverseBind[12] (rows 0-2 of the inverse bind matrix) (64 bytes each)
@@ -75,7 +80,7 @@ import sys
 import urllib.parse
 
 MAGIC = b"NMDL"
-VERSION = 4
+VERSION = 5
 BLEND_OPAQUE, BLEND_ALPHA_TEST, BLEND_ALPHA_BLEND = 0, 1, 2
 FLAG_DOUBLE_SIDED, FLAG_UNLIT, FLAG_SKINNED = 1, 2, 4
 MAX_JOINTS = 128  # Mesh::kMaxJoints
@@ -266,6 +271,35 @@ def normalized(v, fallback=(0.0, 1.0, 0.0)):
     return (v[0] / length, v[1] / length, v[2] / length) if length > 1e-20 else fallback
 
 
+def compute_tangents(corners, indices):
+    """Tangents (x, y, z, handedness) for vertices [(position, normal, uv)] and a triangle
+    list, as nucleus::computeTangents (src/mesh.cpp) does."""
+    tu = [[0.0, 0.0, 0.0] for _ in corners]
+    tv = [[0.0, 0.0, 0.0] for _ in corners]
+    for t in range(0, len(indices) - 2, 3):
+        i0, i1, i2 = indices[t:t + 3]
+        (pa, _, ua), (pb, _, ub), (pc, _, uc) = corners[i0], corners[i1], corners[i2]
+        e1, e2 = sub(pb, pa), sub(pc, pa)
+        du1, dv1 = ub[0] - ua[0], ub[1] - ua[1]
+        du2, dv2 = uc[0] - ua[0], uc[1] - ua[1]
+        sign = -1.0 if du1 * dv2 - du2 * dv1 < 0.0 else 1.0
+        u_dir = [(e1[k] * dv2 - e2[k] * dv1) * sign for k in range(3)]
+        v_up = [(e1[k] * du2 - e2[k] * du1) * sign for k in range(3)]  # up the image
+        for i in (i0, i1, i2):
+            for k in range(3):
+                tu[i][k] += u_dir[k]
+                tv[i][k] += v_up[k]
+    out = []
+    for (_, n, _), t, b in zip(corners, tu, tv):
+        d = dot(n, t)
+        t = sub(t, (n[0] * d, n[1] * d, n[2] * d))
+        if dot(t, t) < 1e-12:
+            t = cross(n, (1.0, 0.0, 0.0) if abs(n[0]) < 0.9 else (0.0, 1.0, 0.0))
+        t = normalized(t, (1.0, 0.0, 0.0))
+        out.append(t + (-1.0 if dot(cross(n, t), b) < 0.0 else 1.0,))
+    return out
+
+
 def triangle_list(mode, indices):
     if mode == 4:
         return indices[:len(indices) - len(indices) % 3]
@@ -309,9 +343,10 @@ def skin_influences(joints, weights, joint_count, what):
     return [(j, w) for j, w in out if w > 0]
 
 
-def convert_primitive(gltf, prim, what, max_vertices, skin=None):
-    """Returns a list of (vertex bytes, index list, vertex count, skin bytes, joints) meshes;
-    skin bytes and joints ([(skin joint, radius)]) are None unless the mesh is skinned.
+def convert_primitive(gltf, prim, what, max_vertices, skin=None, tangents=False):
+    """Returns a list of (vertex bytes, index list, vertex count, skin bytes, joints, tangent
+    bytes) meshes; skin bytes and joints ([(skin joint, radius)]) are None unless the mesh is
+    skinned, tangent bytes None unless tangents (the material has a normal map).
     skin: (joint count, inverse bind matrices) of the node's skin, or None."""
     mode = prim.get("mode", 4)
     if mode not in (4, 5, 6):
@@ -346,6 +381,9 @@ def convert_primitive(gltf, prim, what, max_vertices, skin=None):
     normals = optional("NORMAL", 3)
     uvs = optional("TEXCOORD_0", 2)
     colors = optional("COLOR_0", 3)
+    given_tangents = optional("TANGENT", 4) if tangents and normals else None
+    if tangents and not uvs and not given_tangents:
+        warn(f"{what}: normal map without TEXCOORD_0")
     influences = None
     if skinned:
         joint_count, inverse_binds = skin
@@ -370,6 +408,10 @@ def convert_primitive(gltf, prim, what, max_vertices, skin=None):
             rgba = (color_byte(c[0]), color_byte(c[1]), color_byte(c[2]), color_byte(c[3]) if len(c) > 3 else 255)
         else:
             rgba = (255, 255, 255, 255)
+        corners.append((tuple(p[:3]), n, (u, v)))
+        if given_tangents:
+            t = given_tangents[i]
+            tangent_list.append((*normalized(t[:3], (1.0, 0.0, 0.0)), -1.0 if t[3] < 0.0 else 1.0))
         return struct.pack(">8f4B", p[0], p[1], p[2], n[0], n[1], n[2], u, v, *rgba)
 
     # Corners are keys into the vertex cache. With normals a corner is a glTF vertex; without,
@@ -378,6 +420,7 @@ def convert_primitive(gltf, prim, what, max_vertices, skin=None):
     # index in the mesh) and how far each one's vertices reach from it in its bind space.
     meshes, remap, vertices, out = [], {}, [], []
     skin_bytes, palette, radius = [], {}, []
+    corners, tangent_list = [], []  # per vertex: (position, normal, uv); given tangents
 
     def skin_vertex(i):
         p = positions[i]
@@ -398,9 +441,15 @@ def convert_primitive(gltf, prim, what, max_vertices, skin=None):
             joints = None
             if skinned:
                 joints = [(j, radius[k]) for j, k in sorted(palette.items(), key=lambda x: x[1])]
+            tangent_bytes = None
+            if tangents:
+                values = tangent_list if given_tangents else compute_tangents(corners, out)
+                tangent_bytes = b"".join(struct.pack(">4f", *t) for t in values)
             meshes.append((b"".join(vertices), list(out), len(vertices),
-                           b"".join(skin_bytes) if skinned else None, joints))
+                           b"".join(skin_bytes) if skinned else None, joints, tangent_bytes))
         remap.clear()
+        corners.clear()
+        tangent_list.clear()
         vertices.clear()
         out.clear()
         skin_bytes.clear()
@@ -480,7 +529,7 @@ class Converter:
         self.gltf = gltf
         self.max_vertices = max_vertices
         # (material index, vertex bytes, indices, vertex count, skin bytes or None,
-        #  joints [(glTF node, radius, inverse bind)] or None)
+        #  joints [(glTF node, radius, inverse bind)] or None, tangent bytes or None)
         self.meshes = []
         self.mesh_ranges = {}    # (glTF mesh, skin) -> (first, count)
         self.materials = []      # packed records
@@ -533,6 +582,7 @@ class Converter:
         if index is None:
             diffuse, specular, shininess = (1.0, 1.0, 1.0, 1.0), (0.1, 0.1, 0.1), 16.0
             texture, blend, cutoff, flags, uv = -1, BLEND_OPAQUE, 0.5, 0, (1.0, 1.0, 0.0, 0.0)
+            normal_texture = -1
         else:
             m = self.gltf.item("materials", index)
             what = f"material {index}" + (f" ({m['name']})" if "name" in m else "")
@@ -545,7 +595,7 @@ class Converter:
                 # assume a dielectric rather than a rough metal.
                 warn(f"{what}: metallicRoughnessTexture ignored, treated as non-metal")
                 metallic = 0.0
-            for key in ("normalTexture", "occlusionTexture", "emissiveTexture"):
+            for key in ("occlusionTexture", "emissiveTexture"):
                 if key in m:
                     warn(f"{what}: {key} ignored")
             if any(x > 0.0 for x in m.get("emissiveFactor", [0.0, 0.0, 0.0])):
@@ -578,6 +628,11 @@ class Converter:
                 elif t is not None:
                     texture = t
 
+            normal_texture = self.normal_texture(index)
+            info = m.get("normalTexture")
+            if normal_texture >= 0 and float(info.get("scale", 1.0)) != 1.0:
+                warn(f"{what}: normalTexture scale ignored")
+
             mode = m.get("alphaMode", "OPAQUE")
             blend = {"MASK": BLEND_ALPHA_TEST, "BLEND": BLEND_ALPHA_BLEND}.get(mode, BLEND_OPAQUE)
             cutoff = float(m.get("alphaCutoff", 0.5))
@@ -586,10 +641,28 @@ class Converter:
                 flags |= FLAG_UNLIT
         if skinned:
             flags |= FLAG_SKINNED
-        record = struct.pack(">4f3ffiIfI4f", *diffuse, *specular, shininess, texture, blend, cutoff, flags, *uv)
+        record = struct.pack(">4f3ffiIfI4fi3I", *diffuse, *specular, shininess, texture, blend, cutoff, flags, *uv,
+                             normal_texture, 0, 0, 0)
         self.material_index[index, skinned] = len(self.materials)
         self.materials.append(record)
         return self.material_index[index, skinned]
+
+    def normal_texture(self, index):
+        """The normal map of glTF material index (None: the default material), -1 for none."""
+        if index is None:
+            return -1
+        m = self.gltf.item("materials", index)
+        info = m.get("normalTexture")
+        if info is None:
+            return -1
+        what = f"material {index}" + (f" ({m['name']})" if "name" in m else "")
+        texcoord = info.get("extensions", {}).get("KHR_texture_transform", {}).get("texCoord",
+                                                                                  info.get("texCoord", 0))
+        if texcoord != 0:
+            warn(f"{what}: normal texture uses TEXCOORD_{texcoord}, dropped")
+            return -1
+        t = self.texture(info.get("index"))
+        return -1 if t is None else t
 
     def skin(self, index):
         if index not in self.skins:
@@ -617,12 +690,13 @@ class Converter:
             for p, prim in enumerate(m.get("primitives", [])):
                 what = f"mesh {index}" + (f" ({name})" if name else "") + f" primitive {p}"
                 parts = convert_primitive(self.gltf, prim, what, self.max_vertices,
-                                          (len(joint_nodes), binds) if skin is not None else None)
-                for vertex_bytes, indices, count, skin_bytes, joints in parts:
+                                          (len(joint_nodes), binds) if skin is not None else None,
+                                          self.normal_texture(prim.get("material")) >= 0)
+                for vertex_bytes, indices, count, skin_bytes, joints, tangent_bytes in parts:
                     material = self.material(prim.get("material"), joints is not None)
                     if joints is not None:
                         joints = [(joint_nodes[j], r, binds[j]) for j, r in joints]
-                    self.meshes.append((material, vertex_bytes, indices, count, skin_bytes, joints))
+                    self.meshes.append((material, vertex_bytes, indices, count, skin_bytes, joints, tangent_bytes))
             self.mesh_ranges[index, skin] = (first, len(self.meshes) - first)
         return self.mesh_ranges[index, skin]
 
@@ -802,7 +876,7 @@ def build(args):
     def align(n):
         return (n + 15) & ~15
 
-    offset = align(32) + align(64 * len(conv.materials)) + align(16 * len(conv.textures)) + \
+    offset = align(32) + align(80 * len(conv.materials)) + align(16 * len(conv.textures)) + \
         align(96 * len(nodes)) + align(48 * len(animations)) + align(16 * len(channels)) + \
         align(32 * len(conv.meshes))
     image_offsets, blobs = [], []
@@ -813,7 +887,7 @@ def build(args):
     texture_records = [struct.pack(">IIBBBxI", image_offsets[image], len(conv.images[image]), filt, wrap_u, wrap_v, 0)
                        for image, filt, wrap_u, wrap_v in conv.textures]
     mesh_records = []
-    for material, vertex_bytes, indices, count, skin_bytes, joints in conv.meshes:
+    for material, vertex_bytes, indices, count, skin_bytes, joints, tangent_bytes in conv.meshes:
         blob = vertex_bytes + struct.pack(f">{len(indices)}H", *indices)
         at = offset
         blobs.append(blob)
@@ -832,8 +906,13 @@ def build(args):
             skin_at = offset
             blobs.append(skin_bytes)
             offset = align(offset + len(skin_bytes))
+        tangents_at = 0
+        if tangent_bytes:
+            tangents_at = offset
+            blobs.append(tangent_bytes)
+            offset = align(offset + len(tangent_bytes))
         mesh_records.append(struct.pack(">8I", material, count, len(indices), at, len(joints or ()), joints_at,
-                                        skin_at, 0))
+                                        skin_at, tangents_at))
     channel_records = []
     for node, code, interp, times, values in channels:
         blob = struct.pack(f">{len(times)}f", *times) + b"".join(struct.pack(f">{len(v)}f", *v) for v in values)
@@ -859,8 +938,9 @@ def build(args):
     vertices = sum(m[3] for m in conv.meshes)
     triangles = sum(len(m[2]) for m in conv.meshes) // 3
     skinned = sum(1 for m in conv.meshes if m[5])
+    tangents = sum(1 for m in conv.meshes if m[6])
     print(f"nmdlconv: {os.path.basename(args.output)}: {len(nodes)} nodes, {len(conv.meshes)} meshes "
-          f"({skinned} skinned), "
+          f"({skinned} skinned, {tangents} with tangents), "
           f"{vertices} vertices, {triangles} triangles, {len(conv.materials)} materials, "
           f"{len(conv.textures)} textures, {len(animations)} animations, {len(out)} bytes")
 

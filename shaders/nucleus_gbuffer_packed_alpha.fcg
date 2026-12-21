@@ -3,13 +3,21 @@
 // materialDiffuse with its alpha scaled by 0.5 / alphaCutoff for this pass, so alpha < 0.5
 // here is alpha < alphaCutoff.
 
+// NUCLEUS_NORMAL_MAP (nucleus_gbuffer_packed_alpha_nm.fcg): the normal from the normal map.
+
 #include "nucleus_gbuffer_packed.cgh"
+#include "nucleus_normal_map.cgh"
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
 		  float4 materialSpecular : TEXCOORD2,
 		  float2 uv : TEXCOORD5,
 		  float4 materialDiffuse : COLOR0,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float3 tangent : TEXCOORD6,
+		  float3 bitangent : TEXCOORD7,
+		  uniform sampler2D normalMap,
+#endif
 		  uniform sampler2D diffuseMap,
 		  uniform float4 deferredParams,
 		  out float4 oColor : COLOR0)
@@ -17,5 +25,10 @@ void main(float3 viewPos : TEXCOORD0,
 	if (materialDiffuse.a * tex2D(diffuseMap, uv).a < 0.5f)
 		discard;
 	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
-	oColor = nucleusPackGBuffer(-viewPos.z, zFar, normal, materialSpecular.w);
+#ifdef NUCLEUS_NORMAL_MAP
+	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+#else
+	float3 n = normalize(normal);
+#endif
+	oColor = nucleusPackGBuffer(-viewPos.z, zFar, n, materialSpecular.w);
 }

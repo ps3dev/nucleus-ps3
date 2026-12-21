@@ -12,6 +12,19 @@ namespace {
 
 constexpr u32 kMaxVertices = 65536;
 
+// Every primitive gets tangents (computeTangents), for normal-mapped shaders; shaders without
+// them do not fetch the stream.
+Result createWithTangents(Mesh &mesh, const Vertex *vertices, u32 vertexCount, const u16 *indices, u32 indexCount)
+{
+	TangentVertex *tangents = static_cast<TangentVertex *>(malloc(vertexCount * sizeof(TangentVertex)));
+	if (!tangents)
+		return Result::ErrOutOfMemory;
+	computeTangents(vertices, vertexCount, indices, indexCount, tangents);
+	const Result r = mesh.create(vertices, vertexCount, indices, indexCount, tangents);
+	free(tangents);
+	return r;
+}
+
 // Temporary CPU-side geometry, uploaded with Mesh::create.
 class Builder {
 public:
@@ -62,7 +75,7 @@ public:
 		// Generators size their buffers exactly; overflow here is a bug in a generator.
 		if (vertexCount_ > maxVertices_ || indexCount_ > maxIndices_)
 			return Result::ErrInvalidArgument;
-		return mesh.create(vertices_, vertexCount_, indices_, indexCount_);
+		return createWithTangents(mesh, vertices_, vertexCount_, indices_, indexCount_);
 	}
 
 private:
@@ -150,7 +163,7 @@ Result createCube(Mesh &mesh, f32 size, const Color &color, const Color *faceCol
 		idx[5] = base + 3;
 	}
 
-	return mesh.create(vertices, 24, indices, 36);
+	return createWithTangents(mesh, vertices, 24, indices, 36);
 }
 
 Result createPlane(Mesh &mesh, f32 width, f32 depth, u32 segmentsX, u32 segmentsZ, const Color &color)

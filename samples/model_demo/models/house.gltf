@@ -122,6 +122,9 @@
     },
     "metallicFactor": 0.0,
     "roughnessFactor": 0.8
+   },
+   "normalTexture": {
+    "index": 1
    }
   },
   {
@@ -209,7 +212,7 @@
    "bufferView": 4,
    "byteOffset": 0,
    "componentType": 5126,
-   "count": 16,
+   "count": 24,
    "type": "VEC3",
    "min": [
     -2.25,
@@ -226,14 +229,14 @@
    "bufferView": 5,
    "byteOffset": 0,
    "componentType": 5126,
-   "count": 16,
+   "count": 24,
    "type": "VEC2"
   },
   {
    "bufferView": 6,
    "byteOffset": 0,
    "componentType": 5123,
-   "count": 48,
+   "count": 60,
    "type": "SCALAR"
   },
   {
@@ -341,66 +344,66 @@
   {
    "buffer": 0,
    "byteOffset": 764,
+   "byteLength": 288,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1052,
    "byteLength": 192,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 956,
-   "byteLength": 128,
-   "target": 34962
-  },
-  {
-   "buffer": 0,
-   "byteOffset": 1084,
-   "byteLength": 96,
+   "byteOffset": 1244,
+   "byteLength": 120,
    "target": 34963
   },
   {
    "buffer": 0,
-   "byteOffset": 1180,
+   "byteOffset": 1364,
    "byteLength": 48,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 1228,
+   "byteOffset": 1412,
    "byteLength": 48,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 1276,
+   "byteOffset": 1460,
    "byteLength": 32,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 1308,
+   "byteOffset": 1492,
    "byteLength": 12,
    "target": 34963
   },
   {
    "buffer": 0,
-   "byteOffset": 1320,
+   "byteOffset": 1504,
    "byteLength": 96,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 1416,
+   "byteOffset": 1600,
    "byteLength": 96,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 1512,
+   "byteOffset": 1696,
    "byteLength": 64,
    "target": 34962
   },
   {
    "buffer": 0,
-   "byteOffset": 1576,
+   "byteOffset": 1760,
    "byteLength": 24,
    "target": 34963
   }
@@ -408,13 +411,17 @@
  "buffers": [
   {
    "uri": "house.bin",
-   "byteLength": 1600
+   "byteLength": 1784
   }
  ],
  "images": [
   {
    "uri": "tiles.jpg",
    "name": "tiles"
+  },
+  {
+   "uri": "tiles_normal.png",
+   "name": "tiles_normal"
   }
  ],
  "samplers": [
@@ -428,6 +435,10 @@
  "textures": [
   {
    "source": 0,
+   "sampler": 0
+  },
+  {
+   "source": 1,
    "sampler": 0
   }
  ]

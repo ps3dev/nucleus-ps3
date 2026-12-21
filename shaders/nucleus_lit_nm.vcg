@@ -1,0 +1,3 @@
+// nucleus_lit.vcg with a normal map (nucleus_normal_map.cgh).
+#define NUCLEUS_NORMAL_MAP
+#include "nucleus_lit.vcg"

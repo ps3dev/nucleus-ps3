@@ -153,6 +153,7 @@ Result ShaderProgram::finishSetup()
 	if (standard_.joints && standard_.joints->res != RSX_SHADER_RES_CONST)
 		standard_.joints = nullptr;
 	standard_.diffuseMap = textureUnit("diffuseMap");
+	standard_.normalMap = textureUnit("normalMap");
 	standard_.lightPosition = vertexConst("lightPosition");
 	standard_.lightColor = vertexConst("lightColor");
 	standard_.ambientColor = fragmentConst("ambientColor");

@@ -5,11 +5,28 @@
 //   rgb: view-space normal * s * 0.5 + 0.5, its length s = 0.5 + 0.5 * log2(shininess) / 10
 //        (shininess 1..1024)
 //   a:   1 (alpha-tested surfaces: their alpha, for the alpha test)
+// NUCLEUS_NORMAL_MAP (nucleus_gbuffer_nm.fcg): the normal from the normal map
+// (nucleus_normal_map.cgh).
+
+#include "nucleus_normal_map.cgh"
 
 void main(float3 normal : TEXCOORD1,
 		  float4 materialSpecular : TEXCOORD2,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float2 uv : TEXCOORD5,
+#endif
+#ifdef NUCLEUS_NORMAL_MAP
+		  float3 tangent : TEXCOORD6,
+		  float3 bitangent : TEXCOORD7,
+		  uniform sampler2D normalMap,
+#endif
 		  out float4 oColor : COLOR0)
 {
 	float t = saturate(log2(max(materialSpecular.w, 1.0f)) * 0.1f);
-	oColor = float4(normalize(normal) * (0.25f + 0.25f * t) + 0.5f, 1.0f);
+#ifdef NUCLEUS_NORMAL_MAP
+	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+#else
+	float3 n = normalize(normal);
+#endif
+	oColor = float4(n * (0.25f + 0.25f * t) + 0.5f, 1.0f);
 }

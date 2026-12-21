@@ -183,11 +183,16 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 	TextureOptions whiteOptions;
 	whiteOptions.mipmaps = false;
 	const u32 black = 0;
+	const u32 flat = 0xff8080ffu;	// A8R8G8B8: normal (0, 0, 1)
 	Result r = white_.create(&white, 1, 1, whiteOptions);
 	if (ok(r))
 		r = black_.create(&black, 1, 1, whiteOptions);
+	if (ok(r))
+		r = flat_.create(&flat, 1, 1, whiteOptions);
 	if (!ok(r)) {
 		white_.release();
+		black_.release();
+		flat_.release();
 		free(nodes_);
 		free(draws_);
 		free(casters_);
@@ -225,6 +230,7 @@ void Scene::release()
 	free(palette_);
 	white_.release();
 	black_.release();
+	flat_.release();
 	releaseDeferred();
 	releaseShadows();
 	casters_ = nullptr;
@@ -548,6 +554,10 @@ Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[1], BuiltinShaders::Id::GBufferAlpha);
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[2], BuiltinShaders::Id::GBufferSkinned);
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[3], BuiltinShaders::Id::GBufferAlphaSkinned);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[4], BuiltinShaders::Id::GBufferNormalMap);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[5], BuiltinShaders::Id::GBufferAlphaNormalMap);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[6], BuiltinShaders::Id::GBufferSkinnedNormalMap);
+	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[7], BuiltinShaders::Id::GBufferAlphaSkinnedNormalMap);
 	if (ok(r)) r = BuiltinShaders::load(d.lightShader, BuiltinShaders::Id::DeferredLight);
 	if (ok(r)) {
 		Vertex v[4] = {};
@@ -602,6 +612,10 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[1], BuiltinShaders::Id::GBufferPackedAlpha);
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[2], BuiltinShaders::Id::GBufferPackedSkinned);
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[3], BuiltinShaders::Id::GBufferPackedAlphaSkinned);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[4], BuiltinShaders::Id::GBufferPackedNormalMap);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[5], BuiltinShaders::Id::GBufferPackedAlphaNormalMap);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[6], BuiltinShaders::Id::GBufferPackedSkinnedNormalMap);
+	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[7], BuiltinShaders::Id::GBufferPackedAlphaSkinnedNormalMap);
 	if (ok(s)) s = BuiltinShaders::load(d.clearPackedShader, BuiltinShaders::Id::GBufferPackedClear);
 	if (ok(s)) s = BuiltinShaders::load(d.lightPackedShader, BuiltinShaders::Id::DeferredLightPacked);
 	if (ok(s)) {
@@ -744,7 +758,9 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 		if (!item.deferred)
 			continue;
 		const Material &mat = *item.node->material_;
-		const u32 variant = (item.layer == LayerAlphaTest ? 1 : 0) + (item.jointCount ? 2 : 0);
+		// Normal-mapped when the material's own shader is (the same normal in every mode).
+		const bool normalMapped = mat.shader && mat.shader->standardParams().normalMap >= 0;
+		const u32 variant = (item.layer == LayerAlphaTest ? 1 : 0) + (item.jointCount ? 2 : 0) + (normalMapped ? 4 : 0);
 		ShaderProgram *shader = spuFrame_ ? &deferred_.gbufferPacked[variant] : &deferred_.gbuffer[variant];
 		// The packed target's alpha holds shininess, which rules out the alpha test: its shader
 		// discards below alpha 0.5, the alpha scaled so that is below the material's cutoff.
@@ -1343,6 +1359,10 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 		if (p.diffuseMap >= 0) {
 			const Texture *map = mat->diffuseMap && mat->diffuseMap->valid() ? mat->diffuseMap : &white_;
 			map->bind(renderer, static_cast<u32>(p.diffuseMap));
+		}
+		if (p.normalMap >= 0) {
+			const Texture *map = mat->normalMap && mat->normalMap->valid() ? mat->normalMap : &flat_;
+			map->bind(renderer, static_cast<u32>(p.normalMap), true);
 		}
 		if (p.shadowMap >= 0)
 			(shadowFrame_ ? shadows_.map : white_).bind(renderer, static_cast<u32>(p.shadowMap));

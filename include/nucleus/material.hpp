@@ -26,6 +26,10 @@ enum class BlendMode : u8 {
 //   materialSpecular = specular.rgb, shininess in w
 //   uvTransform      = uvTransform: mesh uv * xy + zw (e.g. (8, 8, 0, 0) tiles a texture 8 times)
 //   diffuseMap       = diffuseMap bound to that sampler; nullptr: a white texture
+//   normalMap        = normalMap (tangent-space normals, rgb = n * 0.5 + 0.5, as glTF stores
+//                      them); nullptr: a flat normal. Only normal-mapped shaders read it
+//                      (BuiltinShaders LitNormalMap and its twins), on meshes with tangents;
+//                      the scene's deferred passes follow the shader.
 // Point lights: when lightShader is set, every point light whose range reaches the object
 // draws it once more with lightShader, blended additively over the shader's result (same
 // constants as above, plus lightPosition and lightColor). nullptr: no point lighting.
@@ -42,6 +46,7 @@ public:
 	ShaderProgram *shader = nullptr;
 	ShaderProgram *lightShader = nullptr;
 	const Texture *diffuseMap = nullptr;	// not owned
+	const Texture *normalMap = nullptr;		// not owned
 	Color diffuse = Colors::White;
 	Color specular = Color(0.5f, 0.5f, 0.5f);
 	f32 shininess = 32.0f;

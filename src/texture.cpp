@@ -2,6 +2,7 @@
 
 #include <rsx/rsx.h>
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -410,11 +411,11 @@ bool Texture::readTexels(void *out) const
 #endif
 }
 
-void Texture::bind(Renderer &renderer, u32 unit) const
+void Texture::bind(Renderer &renderer, u32 unit, bool biased) const
 {
 	if (!data_ || unit >= Renderer::kTextureUnits)
 		return;
-	const u64 key = (u64(id_) << 32) | samplerBits(sampler_);
+	const u64 key = (u64(id_) << 32) | samplerBits(sampler_) | (biased ? 1u << 31 : 0u);
 	if (renderer.textureBindingMatches(unit, key))
 		return;
 
@@ -445,7 +446,7 @@ void Texture::bind(Renderer &renderer, u32 unit) const
 	// A depth texture compares: lit (1) where the reference is at most the stored depth. The
 	// RSX tests "stored FUNC reference" (measured), hence GEQUAL.
 	rsxTextureWrapMode(ctx, u, gcmWrap(sampler_.wrapU), gcmWrap(sampler_.wrapV), GCM_TEXTURE_CLAMP_TO_EDGE,
-					   GCM_TEXTURE_UNSIGNED_REMAP_NORMAL,
+					   biased ? GCM_TEXTURE_UNSIGNED_REMAP_BIASED : GCM_TEXTURE_UNSIGNED_REMAP_NORMAL,
 					   format_ == TextureFormat::Depth24 ? GCM_TEXTURE_ZFUNC_GEQUAL : GCM_TEXTURE_ZFUNC_LESS, 0);
 
 	renderer.setTextureBinding(unit, key);
@@ -493,6 +494,22 @@ Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 line
 	const u32 bg = toARGB(background), fg = toARGB(line);
 	return createFilled(texture, width, height, options,
 						[=](u32 x, u32 y) { return (x % spacing) < lineWidth || (y % spacing) < lineWidth ? fg : bg; });
+}
+
+Result createNormalMap(Texture &texture, const f32 *heights, u32 width, u32 height, f32 strength,
+					   const TextureOptions &options)
+{
+	if (!heights)
+		return Result::ErrInvalidArgument;
+	const auto at = [=](u32 x, u32 y) { return heights[(y % height) * width + x % width]; };
+	return createFilled(texture, width, height, options, [=](u32 x, u32 y) {
+		// Central differences; y grows down the image, the normal's y points up it.
+		const f32 dx = (at(x + 1, y) - at(x + width - 1, y)) * 0.5f * strength;
+		const f32 dy = (at(x, y + 1) - at(x, y + height - 1)) * 0.5f * strength;
+		const f32 inv = 1.0f / sqrtf(dx * dx + dy * dy + 1.0f);
+		const auto channel = [](f32 c) { return static_cast<u32>((c * 0.5f + 0.5f) * 255.0f + 0.5f); };
+		return 0xff000000u | channel(-dx * inv) << 16 | channel(dy * inv) << 8 | channel(inv);
+	});
 }
 
 Result load(Texture &texture, const void *data, u32 size, const TextureOptions &options)

@@ -5,6 +5,10 @@
 // Falloff (1 - (d / range)^2)^2 reaches exactly zero at range, so the pass adds nothing
 // outside the light's sphere. The only uniform is the diffuse map (a texture unit, nothing
 // to patch per light); it multiplies the material's diffuse colour as in the base pass.
+// NUCLEUS_NORMAL_MAP (nucleus_lit_point_nm.fcg): the normal from the normal map
+// (nucleus_normal_map.cgh).
+
+#include "nucleus_normal_map.cgh"
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
@@ -13,10 +17,19 @@ void main(float3 viewPos : TEXCOORD0,
 		  float4 lightColor : TEXCOORD4,
 		  float2 uv : TEXCOORD5,
 		  float4 materialDiffuse : COLOR0,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float3 tangent : TEXCOORD6,
+		  float3 bitangent : TEXCOORD7,
+		  uniform sampler2D normalMap,
+#endif
 		  uniform sampler2D diffuseMap,
 		  out float4 oColor : COLOR0)
 {
+#ifdef NUCLEUS_NORMAL_MAP
+	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+#else
 	float3 n = normalize(normal);
+#endif
 	float3 v = normalize(-viewPos);
 	float3 d = lightPosition.xyz - viewPos;
 	float3 l = normalize(d);

@@ -66,6 +66,8 @@ protected:
 		if (ok(r)) r = BuiltinShaders::load(litSkinned_, BuiltinShaders::Id::LitSkinned);
 		if (ok(r)) r = BuiltinShaders::load(litPointSkinned_, BuiltinShaders::Id::LitPointSkinned);
 		if (ok(r)) r = BuiltinShaders::load(unlitSkinned_, BuiltinShaders::Id::UnlitSkinned);
+		if (ok(r)) r = BuiltinShaders::load(litNormalMap_, BuiltinShaders::Id::LitNormalMap);
+		if (ok(r)) r = BuiltinShaders::load(litPointNormalMap_, BuiltinShaders::Id::LitPointNormalMap);
 		if (!ok(r))
 			return r;
 
@@ -76,6 +78,8 @@ protected:
 		options.skinnedShader = &litSkinned_;
 		options.skinnedLightShader = &litPointSkinned_;
 		options.skinnedUnlitShader = &unlitSkinned_;
+		options.normalMapShader = &litNormalMap_;		// the house's brick walls
+		options.normalMapLightShader = &litPointNormalMap_;
 		r = house_.load(house_nmdl, house_nmdl_size, options);
 		if (ok(r)) r = tree_.load(tree_nmdl, tree_nmdl_size, options);
 		if (ok(r)) r = knot_.load(knot_nmdl, knot_nmdl_size, options);
@@ -146,6 +150,8 @@ protected:
 		}
 		if (in.pressed(BtnTriangle))
 			spin_.setSpeed(spin_.speed() >= 2.0f ? 0.5f : spin_.speed() * 2.0f);
+		if (in.pressed(BtnCircle))
+			setNormalMaps(!normalMaps_);
 		if (in.pressed(BtnCross)) {
 			lightsOn_ = !lightsOn_;
 			for (u32 i = 0; i < kLights; ++i) {
@@ -186,7 +192,22 @@ protected:
 		y = animationLine(t, y, windmill_, lamp_);
 		y = animationLine(t, y, tentacle_, sway_[0]);
 		t.setColor(0.7f, 0.7f, 0.7f);
-		t.print(0, y, "X: point lights  TRI: sail speed  SQ: pause  START: quit");
+		y = t.printf(0, y, "normal maps %s", normalMaps_ ? "on" : "off");
+		t.print(0, y, "O: normal maps  X: point lights  TRI: sail speed  SQ: pause  START: quit");
+	}
+
+	// The model's normal-mapped materials switch between the normal-mapped shaders and the
+	// plain ones.
+	void setNormalMaps(bool on)
+	{
+		normalMaps_ = on;
+		for (u32 i = 0; i < house_.materialCount(); ++i) {
+			Material &m = house_.material(i);
+			if (m.normalMap) {
+				m.shader = on ? &litNormalMap_ : &lit_;
+				m.lightShader = on ? &litPointNormalMap_ : &litPoint_;
+			}
+		}
 	}
 
 private:
@@ -324,6 +345,9 @@ private:
 	ShaderProgram litSkinned_;
 	ShaderProgram litPointSkinned_;
 	ShaderProgram unlitSkinned_;
+	ShaderProgram litNormalMap_;
+	ShaderProgram litPointNormalMap_;
+	bool normalMaps_ = true;
 	Model house_;
 	Model tree_;
 	Model knot_;

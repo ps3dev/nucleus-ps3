@@ -41,6 +41,14 @@ enum class Id {
 	LitSkinned,
 	LitPointSkinned,
 	UnlitSkinned,
+	// Normal-mapped variants of Lit, LitPoint, LitSkinned and LitPointSkinned: the normal comes
+	// from Material::normalMap (tangent space, as glTF stores it; a flat one without a map),
+	// for meshes with tangents (Mesh::hasTangents). About 10 more fragment instructions.
+	//   uses as their plain twins, and normalMap
+	LitNormalMap,
+	LitPointNormalMap,
+	LitNormalMapSkinned,
+	LitPointNormalMapSkinned,
 	// Deferred lighting, used by the scene renderer itself (Scene::initDeferred loads them).
 	// G-buffer pass: the Lit vertex programs with a fragment program writing normal and
 	// shininess (depth goes to the depth buffer); the Alpha variants also write the surface
@@ -62,6 +70,17 @@ enum class Id {
 	// Clears the packed target to "no surface" on a full-screen quad (vertex positions in clip
 	// space): a float target cannot be cleared with a clear command.
 	GBufferPackedClear,
+	// The G-buffer passes for normal-mapped materials (whose shader has a normalMap sampler),
+	// in the same order as above.
+	//   uses as their plain twins, and normalMap
+	GBufferNormalMap,
+	GBufferAlphaNormalMap,
+	GBufferSkinnedNormalMap,
+	GBufferAlphaSkinnedNormalMap,
+	GBufferPackedNormalMap,
+	GBufferPackedAlphaNormalMap,
+	GBufferPackedSkinnedNormalMap,
+	GBufferPackedAlphaSkinnedNormalMap,
 	// Light pass: one point light from the G-buffer and the depth buffer into the light
 	// buffer, on a full-screen quad (vertex positions in clip space).
 	//   uses lightPosition, lightColor, deferredParams, normalBuffer, depthBuffer

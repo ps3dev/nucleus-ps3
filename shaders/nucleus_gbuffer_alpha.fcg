@@ -1,15 +1,28 @@
 // Deferred lighting, G-buffer pass for alpha-tested surfaces: nucleus_gbuffer.fcg, but alpha
 // is the surface alpha (vertex colour * materialDiffuse * diffuse map), so the alpha test
 // drops the same pixels as in the material pass.
+// NUCLEUS_NORMAL_MAP (nucleus_gbuffer_alpha_nm.fcg): the normal from the normal map.
+
+#include "nucleus_normal_map.cgh"
 
 void main(float3 normal : TEXCOORD1,
 		  float4 materialSpecular : TEXCOORD2,
 		  float2 uv : TEXCOORD5,
 		  float4 materialDiffuse : COLOR0,
+#ifdef NUCLEUS_NORMAL_MAP
+		  float3 tangent : TEXCOORD6,
+		  float3 bitangent : TEXCOORD7,
+		  uniform sampler2D normalMap,
+#endif
 		  uniform sampler2D diffuseMap,
 		  out float4 oColor : COLOR0)
 {
 	float t = saturate(log2(max(materialSpecular.w, 1.0f)) * 0.1f);
 	float alpha = materialDiffuse.a * tex2D(diffuseMap, uv).a;
-	oColor = float4(normalize(normal) * (0.25f + 0.25f * t) + 0.5f, alpha);
+#ifdef NUCLEUS_NORMAL_MAP
+	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+#else
+	float3 n = normalize(normal);
+#endif
+	oColor = float4(n * (0.25f + 0.25f * t) + 0.5f, alpha);
 }
