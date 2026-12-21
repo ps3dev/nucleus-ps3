@@ -1,0 +1,3 @@
+// nucleus_deferred_light.vcg for shadowed spot lights: also the shadow map's rows.
+#define NUCLEUS_SPOT_SHADOW
+#include "nucleus_deferred_light.vcg"

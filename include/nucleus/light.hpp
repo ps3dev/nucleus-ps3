@@ -50,6 +50,13 @@ struct PointLight {
 	Vector3 direction = Vector3(0.0f, -1.0f, 0.0f);
 	f32 spotAngle = 0.0f;			// the cone's half angle in radians, below pi; 0: a point light
 	f32 spotSoftness = 0.25f;		// the part of spotAngle over which the light fades (0..1)
+	// A spot light's shadow (after Scene::initSpotShadows; spotAngle up to 80 degrees): opaque
+	// and alpha-tested casters darken it. Each frame the shadow-casting spots in view that cover
+	// the most of the screen get the maps; the others stay unshadowed. Forward and Deferred
+	// light a shadowed spot as any spot (Deferred with its own light pass shader); DeferredSpu
+	// draws it as a forward pass over every lit object, as Forward does. Point lights cast no
+	// shadows.
+	bool castShadows = false;
 	// Optional: the light follows this node (not owned; clear it before destroying the node).
 	const SceneNode *node = nullptr;
 };

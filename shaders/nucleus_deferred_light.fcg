@@ -5,6 +5,8 @@
 // Light and falloff as in nucleus_lit_point.fcg:
 //   lightPosition: view space xyz, w = 1 / range^2      lightColor: rgb * intensity
 //   lightSpot: NUCLEUS_SPOT (nucleus_deferred_spot.fcg) only, the cone (nucleus_lit_point.fcg)
+//   NUCLEUS_SPOT_SHADOW (nucleus_deferred_spot_shadow.fcg): also the spot's shadow map
+//   (spotShadowMap; the rows and normal offset from nucleus_deferred_light_shadow.vcg)
 // depthBuffer: the Z24S8 depth buffer read as A8R8G8B8 (Renderer::bindDepthTexture).
 // deferredParams: P00, P11, (P22 - 1) / 2, P23 / 2: view distance = w / (depth + z).
 
@@ -14,9 +16,19 @@ void main(float2 ndc : TEXCOORD0,
 #ifdef NUCLEUS_SPOT
 		  float4 lightSpot : TEXCOORD2,
 #endif
+#ifdef NUCLEUS_SPOT_SHADOW
+		  float4 shadowX : TEXCOORD5,
+		  float4 shadowY : TEXCOORD6,
+		  float4 shadowZ : TEXCOORD7,
+		  float4 shadowW : TEXCOORD8,
+		  float4 shadowParams : TEXCOORD1,
+#endif
 		  uniform sampler2D normalBuffer,
 		  uniform sampler2D depthBuffer,
 		  uniform float4 deferredParams,
+#ifdef NUCLEUS_SPOT_SHADOW
+		  uniform sampler2D spotShadowMap,	// after the G-buffer's samplers: the same units as without
+#endif
 		  out float4 oColor : COLOR0)
 {
 	float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
@@ -41,6 +53,11 @@ void main(float2 ndc : TEXCOORD0,
 	float window = saturate(1.0f - dot(dl, dl) * lightPosition.w);
 #ifdef NUCLEUS_SPOT
 	window *= saturate(lightSpot.w - dot(l, lightSpot.xyz));
+#endif
+#ifdef NUCLEUS_SPOT_SHADOW
+	// The spot shadow map, from the position moved along the normal (nucleus_lit.vcg).
+	float4 q = float4(viewPos + n * (length(dl) * shadowParams.x), 1.0f);
+	window *= tex2Dproj(spotShadowMap, float4(dot(shadowX, q), dot(shadowY, q), dot(shadowZ, q), dot(shadowW, q))).x;
 #endif
 	float3 c = lightColor.rgb * (window * window * 0.5f);
 	oColor = float4(c * k.y, dot(c, float3(1.0f / 3.0f)) * k.z);

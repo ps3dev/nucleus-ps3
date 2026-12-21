@@ -6,6 +6,9 @@
 //                  direction (view space, the way the light travels) * a, w = b; the cone
 //                  factor saturate(cos * a + b)^2 fades from 1 inside the inner angle to 0 at
 //                  the outer one. Point lights go without it: 3 fewer instructions.
+//   shadowCoord:   NUCLEUS_SPOT only: the spot shadow map's coordinate (nucleus_lit_spot.vcg);
+//                  tex2Dproj on the depth texture compares, 1 lit, 0 in shadow. Without a
+//                  shadow spotShadowMap is a white texture and the coordinate (0, 0, 0, 1): 1.
 // Falloff (1 - (d / range)^2)^2 reaches exactly zero at range, so the pass adds nothing
 // outside the light's sphere. The only uniform is the diffuse map (a texture unit, nothing
 // to patch per light); it multiplies the material's diffuse colour as in the base pass.
@@ -23,6 +26,8 @@ void main(float3 viewPos : TEXCOORD0,
 		  float4 materialSpecular : COLOR1,
 #ifdef NUCLEUS_SPOT
 		  float4 lightSpot : TEXCOORD2,
+		  float4 shadowCoord : TEXCOORD8,
+		  uniform sampler2D spotShadowMap,
 #endif
 #ifdef NUCLEUS_NORMAL_MAP
 		  float3 tangent : TEXCOORD6,
@@ -47,7 +52,7 @@ void main(float3 viewPos : TEXCOORD0,
 
 	float window = saturate(1.0f - dot(d, d) * lightPosition.w);
 #ifdef NUCLEUS_SPOT
-	window *= saturate(lightSpot.w - dot(l, lightSpot.xyz));
+	window *= saturate(lightSpot.w - dot(l, lightSpot.xyz)) * tex2Dproj(spotShadowMap, shadowCoord).x;
 #endif
 	float3 c = lightColor.rgb * (window * window);
 	// Alpha is the surface's, as in the base pass: an alpha-tested material drops the same

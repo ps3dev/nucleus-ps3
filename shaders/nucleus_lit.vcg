@@ -2,14 +2,18 @@
 // both passes run this same program, so they produce identical depth values and the light
 // pass can test with LEQUAL against the base pass depth.
 //
-// The point light arrives as vertex constants (lightPosition, lightColor, lightSpot) and is
-// passed on unchanged as TEXCOORD3 / TEXCOORD4 / TEXCOORD2: a constant interpolates to itself. Vertex constants are
+// The point light arrives as vertex constants (lightPosition, lightColor) and is passed on
+// unchanged as TEXCOORD3 / TEXCOORD4: a constant interpolates to itself. Vertex constants are
 // registers, cheap to set per light; a fragment constant would mean patching fragment ucode.
 // The base pass ignores them. The material's specular colour goes out as COLOR1, its
 // shininess as TEXCOORD5.z beside the uv (the normal-map variants use every TEXCOORD).
 // uvTransform scales (xy) and offsets (zw) the mesh UVs for the diffuse map, as in Unlit.
 // NUCLEUS_NORMAL_MAP (nucleus_lit_nm.vcg): also the view-space tangent and bitangent as
 // TEXCOORD6 and TEXCOORD7, and the normal normalized (nucleus_normal_map.cgh).
+// NUCLEUS_SPOT (nucleus_lit_spot.vcg, for the spot light pass): also the cone (lightSpot) as
+// TEXCOORD2, and the spot shadow map's coordinate as TEXCOORD8: the rows spotShadowX-W take
+// view space to the map (projective; (0, 0, 0, 1) without a shadow), spotShadowParams.x is the
+// normal offset per unit of distance from the light.
 void main(float3 position : POSITION,
 		  float3 normal : NORMAL,
 		  float4 color : COLOR0,
@@ -26,12 +30,20 @@ void main(float3 position : POSITION,
 		  uniform float4 materialSpecular,
 		  uniform float4 lightPosition,
 		  uniform float4 lightColor,
+#ifdef NUCLEUS_SPOT
 		  uniform float4 lightSpot,
+		  uniform float4 spotShadowX,
+		  uniform float4 spotShadowY,
+		  uniform float4 spotShadowZ,
+		  uniform float4 spotShadowW,
+		  uniform float4 spotShadowParams,
+		  out float4 oLightSpot : TEXCOORD2,
+		  out float4 oShadow : TEXCOORD8,
+#endif
 		  uniform float4 uvTransform,
 		  out float4 oPosition : POSITION,
 		  out float3 oViewPos : TEXCOORD0,
 		  out float3 oNormal : TEXCOORD1,
-		  out float4 oLightSpot : TEXCOORD2,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
 		  out float3 oUv : TEXCOORD5,
@@ -51,6 +63,13 @@ void main(float3 position : POSITION,
 	oSpecular = materialSpecular;	// rgb; COLOR1 clamps to 0..1
 	oLightPosition = lightPosition;
 	oLightColor = lightColor;
+#ifdef NUCLEUS_SPOT
 	oLightSpot = lightSpot;
+	// The spot shadow map's coordinate (projective), from the position moved along the normal
+	// by about a texel at its distance from the light.
+	float4 q = float4(oViewPos + normalize(oNormal) * (length(lightPosition.xyz - oViewPos) * spotShadowParams.x),
+					  1.0f);
+	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
+#endif
 	oUv = float3(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w);
 }

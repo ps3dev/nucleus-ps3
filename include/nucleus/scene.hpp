@@ -96,6 +96,8 @@ struct SceneStats {
 	u32 gbufferDraws = 0;	// deferred lighting: draws in the G-buffer pass
 	u32 deferredLights = 0;	// deferred lighting: point lights drawn into the light buffer
 	u32 shadowCasters = 0;	// draws in the shadow map
+	u32 spotShadowCasters = 0;	// draws in the spot shadow maps
+	u32 spotShadows = 0;	// spot lights with a shadow map this frame
 	// GPU time of render()'s passes, ms, from Renderer GPU marks 1-6 (so of the frame the GPU
 	// finished last, kFramesInFlight frames old); negative where that frame had no such pass.
 	f32 gpuGBufferMs = -1.0f;	// G-buffer pass (DeferredSpu: with the copy into main memory)
@@ -103,7 +105,7 @@ struct SceneStats {
 	f32 gpuLightsMs = -1.0f;	// deferred light pass
 	f32 gpuShadingMs = -1.0f;	// base pass and forward light passes
 	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
-	f32 gpuShadowMs = -1.0f;	// the shadow map (part of gpuShadingMs)
+	f32 gpuShadowMs = -1.0f;	// the shadow maps (part of gpuShadingMs; Deferred: the spot maps in gpuGBufferMs)
 	// DeferredSpu, of the frame two frames back (whose jobs have finished): gpuLightsMs is the
 	// GPU's wait for the SPUs. Lit by the SPUs, a frame is split (Renderer::splitFrame): its
 	// G-buffer is drawn before, the rest after the next frame's G-buffer; the gpu* times leave
@@ -195,6 +197,16 @@ public:
 	Result initShadows(Renderer &renderer, u32 size = 1024, u32 cascades = 3);
 	static constexpr u32 kMaxShadowCascades = 4;
 	bool shadowsReady() const { return shadows_.ready; }
+	// Shadows of spot lights (PointLight::castShadows): maps (1-8) shadow maps of size x size
+	// side by side in one depth texture in RSX memory (1 MB per map at 512; size * maps at most
+	// 4096). Each frame the shadow-casting spot lights in view that cover the most of the
+	// screen get a map (the others are drawn unshadowed). Shaders that declare spotShadowMap
+	// (the built-in LitSpot family) receive the shadows; Deferred's light pass too, while
+	// DeferredSpu draws shadowed spots as forward passes. After init(); the renderer must be
+	// initialized.
+	Result initSpotShadows(Renderer &renderer, u32 size = 512, u32 maps = 4);
+	static constexpr u32 kMaxSpotShadows = 8;
+	bool spotShadowsReady() const { return spotShadows_.ready; }
 	bool deferredSpuReady() const { return deferred_.spuReady; }
 	// Deferred needs initDeferred first, DeferredSpu deferredSpuReady() too (ErrNotInitialized
 	// otherwise). Takes effect at the next render().
@@ -219,7 +231,8 @@ public:
 	//                  (shaders/nucleus_gbuffer_packed.cgh)
 	//   lights.txt     DeferredSpu lit by the SPUs: "width height p00 p11 zFar", then a line
 	//                  per light as the job got it: view x y z, 1 / range^2, r g b (colour *
-	//                  intensity / 2), their mean, the cone (NucleusLight::spot: x y z w)
+	//                  intensity / 2), their mean, the cone (NucleusLight::spot: x y z w); without
+	//                  the shadowed spots (forward passes)
 	// Waits for the GPU (Renderer::finish()); outside a frame. ErrInvalidArgument when the last
 	// frame was not deferred. NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does
 	// nothing and returns ErrNotInBuild.
@@ -268,6 +281,10 @@ private:
 	bool prepareShadows(const Camera &camera, const Matrix4 &view);
 	void drawShadowMap(Renderer &renderer);
 	void releaseShadows();
+	void prepareSpotShadows(const Matrix4 &view, const class Frustum &frustum);
+	void drawSpotShadowMaps(Renderer &renderer);
+	void releaseSpotShadows();
+	bool spotCaster(const Point3 &centre, f32 radius) const;
 	static void skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius);
 	static void writePalette(const SceneNode *node, const Mesh &mesh, Vector4 *rows);
 	void drawQueue(Renderer &renderer, const Camera &camera);
@@ -334,6 +351,22 @@ private:
 		bool ready = false;
 	};
 	Shadows shadows_;
+	// Spot light shadows (initSpotShadows): the maps side by side, this frame's shadowed spots.
+	struct SpotShadows {
+		Texture map;
+		ShaderProgram caster[2];	// + 1: skinned
+		u32 size = 0;
+		u32 maps = 0;
+		bool ready = false;
+		u32 count = 0;				// this frame's
+		Matrix4 view[kMaxSpotShadows];
+		Matrix4 projection[kMaxSpotShadows];
+		f32 centre[kMaxSpotShadows][4];	// the sphere around the cone: xyz, radius (casters)
+		f32 rows[kMaxSpotShadows][4][4];	// view space -> the map (spotShadowX-W)
+		f32 params[kMaxSpotShadows][4];		// spotShadowParams
+	};
+	SpotShadows spotShadows_;
+	s8 spotShadowSlot_[kMaxPointLights];	// this frame: the light's map, -1 none
 	bool shadowFrame_ = false;	// this frame draws the shadow map
 	DrawItem *casters_ = nullptr;	// [maxDraws_]: the shadow map's draws
 	u32 casterCount_ = 0;
@@ -364,6 +397,8 @@ private:
 		ShaderProgram gbuffer[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
 		ShaderProgram lightShader;
 		ShaderProgram spotShader;	// lightShader for spot lights (same texture units)
+		ShaderProgram spotShadowShader;	// ... for shadowed spot lights
+		s32 spotShadowUnit = -1;		// its spotShadowMap
 		Mesh quad;			// full screen, in clip space
 		s32 normalUnit = -1;
 		s32 depthUnit = -1;

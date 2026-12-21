@@ -78,6 +78,14 @@ public:
 		rsxProgramConst *shadowSplits = nullptr;
 		rsxProgramConst *shadowFade = nullptr;
 		s32 shadowMap = -1;
+		// Spot light shadows (Scene::initSpotShadows), per spot light pass. Vertex program: the
+		// rows from view space into the spot shadow map (projective), (0, 0, 0, 1) without a
+		// shadow; spotShadowParams.x the normal offset per unit of distance from the light.
+		// Fragment texture unit of sampler2D spotShadowMap: the maps' depth texture, a white
+		// texture without a shadow; -1 when absent.
+		rsxProgramConst *spotShadow[4] = {};
+		rsxProgramConst *spotShadowParams = nullptr;
+		s32 spotShadowMap = -1;
 
 		// Takes the ambient and directional light (fragment constants, patched once per frame).
 		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor || deferredParams; }

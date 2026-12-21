@@ -172,6 +172,12 @@ Result ShaderProgram::finishSetup()
 	standard_.shadowSplits = fragmentConst("shadowSplits");
 	standard_.shadowFade = fragmentConst("shadowFade");
 	standard_.shadowMap = textureUnit("shadowMap");
+	standard_.spotShadow[0] = vertexConst("spotShadowX");
+	standard_.spotShadow[1] = vertexConst("spotShadowY");
+	standard_.spotShadow[2] = vertexConst("spotShadowZ");
+	standard_.spotShadow[3] = vertexConst("spotShadowW");
+	standard_.spotShadowParams = vertexConst("spotShadowParams");
+	standard_.spotShadowMap = textureUnit("spotShadowMap");
 
 	static u16 nextId = 1;
 	id_ = nextId++;

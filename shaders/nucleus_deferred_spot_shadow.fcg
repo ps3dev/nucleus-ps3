@@ -1,0 +1,4 @@
+// nucleus_deferred_spot.fcg with the spot light's shadow map.
+#define NUCLEUS_SPOT
+#define NUCLEUS_SPOT_SHADOW
+#include "nucleus_deferred_light.fcg"

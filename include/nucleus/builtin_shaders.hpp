@@ -50,8 +50,11 @@ enum class Id {
 	LitNormalMapSkinned,
 	LitPointNormalMapSkinned,
 	// Spot light passes (Material::spotShader) for Lit, LitSkinned, LitNormalMap and
-	// LitNormalMapSkinned: the point light pass times the cone (PointLight::spotAngle).
-	//   uses as LitPoint and its twins, and lightSpot
+	// LitNormalMapSkinned: the point light pass times the cone (PointLight::spotAngle) and the
+	// spot's shadow (PointLight::castShadows, Scene::initSpotShadows). Their own vertex programs:
+	// the same depth as the base pass.
+	//   uses as LitPoint and its twins, and lightSpot, spotShadowX-W, spotShadowParams,
+	//   spotShadowMap
 	LitSpot,
 	LitSpotSkinned,
 	LitSpotNormalMap,
@@ -101,6 +104,9 @@ enum class Id {
 	//   uses as those, and lightSpot
 	DeferredSpot,
 	DeferredSpotPacked,
+	// DeferredSpot with the spot light's shadow (Scene::initSpotShadows).
+	//   uses as DeferredSpot, and spotShadowX-W, spotShadowParams, spotShadowMap
+	DeferredSpotShadow,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

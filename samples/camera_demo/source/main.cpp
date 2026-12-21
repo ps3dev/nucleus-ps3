@@ -3,7 +3,8 @@
 //   field of cubes, lit by a directional light, twelve point lights and four spot lights (one
 //   additive pass each, multi-pass forward): three coloured lights circle the row (small unlit
 //   spheres show where they are), one sits in the sun, eight hover over the field of cubes, and
-//   the spot lights hang over the row, sweeping the floor and the fence.
+//   the spot lights hang over the row, sweeping the floor and the fence, casting shadows
+//   (Circle: the directional light with shadows, without, off; the spots' shadows follow).
 //   The floor has a checker and the six primitives a grid texture (D-pad right: off/on), lit
 //   in the base pass and every point light pass.
 //   Transparency: an alpha-tested, double-sided fence behind the row (lit, point lights
@@ -29,6 +30,9 @@
 //   dump. Then it quits.
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
+//   --no-spot-shadows: the spot lights without their shadows.
+//   --spot-maps <n>: spot shadow maps (1-8, default 4): with fewer, the spots largest on screen
+//   keep their shadows.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -116,6 +120,13 @@ public:
 	}
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
 	void setNoSpots() { noSpots_ = true; }
+	void setNoSpotShadows() { noSpotShadows_ = true; }
+	void setSpotMaps(u32 maps) { spotMaps_ = maps; }
+	void setSpotShadows(bool on)
+	{
+		for (u32 i = 0; i < kSpotLights; ++i)
+			scene_.lighting().points[kFirstSpotLight + i].castShadows = on;
+	}
 	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
 
 protected:
@@ -164,6 +175,8 @@ protected:
 			r = scene_.initDeferred(renderer(), jobs_.ready() ? &jobs_ : nullptr);
 		if (ok(r))
 			r = scene_.initShadows(renderer());
+		if (ok(r))
+			r = scene_.initSpotShadows(renderer(), 512, spotMaps_);
 		if (!ok(r))
 			return r;
 		scene_.lighting().directional.castShadows = true;
@@ -370,7 +383,7 @@ protected:
 			applyTextures();
 		}
 		if (in.pressed(BtnCircle)) {
-			// directional light with shadows -> without -> off
+			// directional light with shadows -> without -> off; the spot lights' shadows follow
 			DirectionalLight &d = scene_.lighting().directional;
 			if (d.enabled && d.castShadows) {
 				d.castShadows = false;
@@ -380,6 +393,7 @@ protected:
 				d.enabled = true;
 				d.castShadows = true;
 			}
+			setSpotShadows(d.castShadows && !noSpotShadows_);
 		}
 		if (in.pressed(BtnCross)) {
 			// the twelve -> with the swarm -> none
@@ -546,11 +560,12 @@ protected:
 		const f32 n = static_cast<f32>(perf_.frames);
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
-		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters)"
+		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
+			   "%u spot maps, %u casters)"
 			   " | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
-			   perf_.shadow / n, st.shadowCasters, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
+			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
 			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
@@ -577,7 +592,9 @@ protected:
 					 st.nodes, st.candidates, st.culled, st.drawn, st.dropped);
 #endif
 		y = t.printf(0, y, "directional %s  point lights %s  shininess %.0f  textures %s",
-					 scene_.lighting().directional.enabled ? "on" : "off",
+					 !scene_.lighting().directional.enabled		 ? "off"
+					 : scene_.lighting().directional.castShadows ? "on, shadows"
+																 : "on",
 					 !pointLightsOn_ ? "off"
 					 : swarmOn_		 ? (noSpots_ ? "112" : "112 + 4 spots")
 									 : (noSpots_ ? "12" : "12 + 4 spots"),
@@ -787,6 +804,7 @@ private:
 			p.spotAngle = degToRad(22.0f);
 			p.spotSoftness = 0.3f;
 			p.enabled = !noSpots_;
+			p.castShadows = !noSpotShadows_;
 		}
 		placeLights();
 
@@ -892,6 +910,8 @@ private:
 	u32 benchStop_ = 0;
 	bool benchShot_ = false;
 	bool noSpots_ = false;
+	bool noSpotShadows_ = false;
+	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
@@ -916,6 +936,10 @@ int main(int argc, const char **argv)
 			demo.setCompressed();
 		else if (strcmp(argv[i], "--no-spots") == 0)
 			demo.setNoSpots();
+		else if (strcmp(argv[i], "--no-spot-shadows") == 0)
+			demo.setNoSpotShadows();
+		else if (strcmp(argv[i], "--spot-maps") == 0 && i + 1 < argc)
+			demo.setSpotMaps(static_cast<u32>(atoi(argv[++i])));
 		else
 			demo.setDumpDir(argv[i]);
 	}

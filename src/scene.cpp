@@ -290,6 +290,7 @@ void Scene::release()
 	flat_.release();
 	releaseDeferred();
 	releaseShadows();
+	releaseSpotShadows();
 	casters_ = nullptr;
 	casterCount_ = 0;
 	lightingMode_ = LightingMode::Forward;
@@ -404,8 +405,9 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 			layer = LayerOpaque;
 			break;
 		}
-		const bool caster = lightFrustum && mat->castShadows && layer != LayerBlended && casterCount_ < maxDraws_ &&
-							lightFrustum->intersectsSphere(centre, radius);
+		const bool caster = mat->castShadows && layer != LayerBlended && casterCount_ < maxDraws_ &&
+							((lightFrustum && lightFrustum->intersectsSphere(centre, radius)) ||
+							 spotCaster(centre, radius));
 		// Written once per frame for a skinned draw, also when it only casts a shadow.
 		s32 palette = -1;
 		auto writeSkin = [&]() -> bool {
@@ -533,6 +535,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	const Frustum frustum(camera.projection() * view);
 	prepareLights(camera, view);
 	shadowFrame_ = prepareShadows(camera, view);
+	prepareSpotShadows(view, frustum);
 	spuFrame_ = lightingMode_ == LightingMode::DeferredSpu && deferred_.spuReady && beginSpuFrame(renderer);
 	deferredFrame_ = (lightingMode_ == LightingMode::Deferred && deferred_.ready) || spuFrame_;
 
@@ -551,6 +554,13 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	bool split = false;
 	lastSpuFrame_ = spuFrame_;
 	lastSpuLit_ = false;
+	// Deferred: the light pass reads the spot shadow maps, so they come first (their time counts
+	// into the G-buffer's). Otherwise only the forward passes read them, after the base pass
+	// (DeferredSpu: shadowed spots are forward passes; adding them into the SPUs' light buffer in
+	// main memory was slower).
+	const bool spotMapsFirst = deferredFrame_ && !spuFrame_ && spotShadows_.count;
+	if (spotMapsFirst)
+		drawSpotShadowMaps(renderer);
 	if (deferredFrame_) {
 		drawGBuffer(renderer, camera);
 		renderer.gpuMark(kGpuMarkGBuffer);
@@ -580,10 +590,13 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 			rsxSetDepthFunc(renderer.context(), GCM_LEQUAL);
 	}
 	// Here, not earlier: a split frame's base pass reads it after the next frame's first part.
-	if (shadowFrame_) {
+	if (shadowFrame_)
 		drawShadowMap(renderer);
+	const bool spotMapsHere = spotShadows_.count && !spotMapsFirst;
+	if (spotMapsHere)
+		drawSpotShadowMaps(renderer);
+	if (shadowFrame_ || spotMapsHere)
 		renderer.gpuMark(kGpuMarkShadows);
-	}
 	drawQueue(renderer, camera);
 	if (deferredFrame_ && !split)
 		rsxSetDepthFunc(renderer.context(), GCM_LESS);
@@ -617,6 +630,7 @@ Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[7], BuiltinShaders::Id::GBufferAlphaSkinnedNormalMap);
 	if (ok(r)) r = BuiltinShaders::load(d.lightShader, BuiltinShaders::Id::DeferredLight);
 	if (ok(r)) r = BuiltinShaders::load(d.spotShader, BuiltinShaders::Id::DeferredSpot);
+	if (ok(r)) r = BuiltinShaders::load(d.spotShadowShader, BuiltinShaders::Id::DeferredSpotShadow);
 	if (ok(r)) {
 		Vertex v[4] = {};
 		const f32 corners[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
@@ -630,9 +644,12 @@ Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 	if (ok(r)) {
 		d.normalUnit = d.lightShader.textureUnit("normalBuffer");
 		d.depthUnit = d.lightShader.textureUnit("depthBuffer");
-		if (d.normalUnit < 0 || d.depthUnit < 0 || d.spotShader.textureUnit("normalBuffer") != d.normalUnit ||
-			d.spotShader.textureUnit("depthBuffer") != d.depthUnit)
+		d.spotShadowUnit = d.spotShadowShader.textureUnit("spotShadowMap");
+		if (d.normalUnit < 0 || d.depthUnit < 0 || d.spotShadowUnit < 0)
 			r = Result::ErrInvalidData;
+		for (const ShaderProgram *s : { &d.spotShader, &d.spotShadowShader })
+			if (s->textureUnit("normalBuffer") != d.normalUnit || s->textureUnit("depthBuffer") != d.depthUnit)
+				r = Result::ErrInvalidData;
 	}
 	if (!ok(r)) {
 		releaseDeferred();
@@ -770,6 +787,8 @@ void Scene::releaseDeferred()
 		s.release();
 	d.lightShader.release();
 	d.spotShader.release();
+	d.spotShadowShader.release();
+	d.spotShadowUnit = -1;
 	d.quad.release();
 	d.normalUnit = d.depthUnit = -1;
 	d.ready = false;
@@ -927,8 +946,8 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	for (u32 li = 0; li < kMaxPointLights; ++li) {
 		const PointLight &light = lighting_.points[li];
 		ViewLight v;
-		if (!viewLight(light, view, frustum, v))
-			continue;
+		if (spotShadowSlot_[li] >= 0 || !viewLight(light, view, frustum, v))
+			continue;	// shadowed spots: forward passes
 		NucleusLight &l = list[count++];
 		memcpy(l.position, v.position, sizeof(l.position));
 		memcpy(l.spot, v.spot, sizeof(l.spot));
@@ -1048,11 +1067,12 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 		if (f) {
 			fprintf(f, "%u %u %.9g %.9g %.9g\n", w, h, d.lastP00, d.lastP11, d.lastZFar);
 			const NucleusLight *list = d.lightLists + d.lastSet * NUCLEUS_LIGHT_MAX;
-			for (u32 i = 0; i < d.lastLightCount; ++i)
-				fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", list[i].position[0],
-						list[i].position[1], list[i].position[2], list[i].position[3], list[i].color[0], list[i].color[1],
-						list[i].color[2], list[i].color[3], list[i].spot[0], list[i].spot[1], list[i].spot[2],
-						list[i].spot[3]);
+			for (u32 i = 0; i < d.lastLightCount; ++i) {
+				const NucleusLight &l = list[i];
+				fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", l.position[0],
+						l.position[1], l.position[2], l.position[3], l.color[0], l.color[1], l.color[2], l.color[3],
+						l.spot[0], l.spot[1], l.spot[2], l.spot[3]);
+			}
 			written = fclose(f) == 0;
 		}
 	}
@@ -1120,16 +1140,21 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	rsxSetCullFaceEnable(ctx, GCM_FALSE);
 
 	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
-	// The point lights, then the spot lights with their shader (same texture units).
-	for (u32 pass = 0; pass < 2; ++pass) {
-		ShaderProgram &shader = pass == 0 ? (spuFrame_ ? d.lightPackedShader : d.lightShader)
-										  : (spuFrame_ ? d.spotPackedShader : d.spotShader);
+	// The point lights, then the spot lights with their shader (same texture units), then the
+	// shadowed spot lights (not in DeferredSpu: there they are forward passes).
+	for (u32 pass = 0; pass < 3; ++pass) {
+		if (pass == 2 && (spuFrame_ || !spotShadows_.count))
+			break;
+		ShaderProgram &shader = pass == 0	? (spuFrame_ ? d.lightPackedShader : d.lightShader)
+								: pass == 1 ? (spuFrame_ ? d.spotPackedShader : d.spotShader)
+											: d.spotShadowShader;
 		const ShaderProgram::StandardParams &p = shader.standardParams();
 		bool bound = false;
 		for (u32 li = 0; li < kMaxPointLights; ++li) {
 			const PointLight &light = lighting_.points[li];
 			ViewLight v;
-			if (!viewLight(light, view, frustum, v) || v.isSpot != (pass == 1))
+			const s32 slot = spotShadowSlot_[li];
+			if ((slot >= 0) != (pass == 2) || !viewLight(light, view, frustum, v) || (pass < 2 && v.isSpot != (pass == 1)))
 				continue;
 			ScissorRect rect;
 			if (!lightScissor(v.boundView, v.boundRadius, projection, camera.zNear(), renderer.width(),
@@ -1145,7 +1170,14 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 					d.normal.bind(renderer, static_cast<u32>(d.normalUnit));
 					renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
 				}
+				if (pass == 2)
+					spotShadows_.map.bind(renderer, static_cast<u32>(d.spotShadowUnit));
 				bound = true;
+			}
+			if (pass == 2) {
+				for (u32 r = 0; r < 4; ++r)
+					shader.setVertexConst(ctx, p.spotShadow[r], spotShadows_.rows[slot][r]);
+				shader.setVertexConst(ctx, p.spotShadowParams, spotShadows_.params[slot]);
 			}
 			f32 color[4];
 			setColor(color, light.color, light.intensity);
@@ -1365,6 +1397,168 @@ void Scene::drawShadowMap(Renderer &renderer)
 	renderer.invalidateTextureCache();
 }
 
+Result Scene::initSpotShadows(Renderer &renderer, u32 size, u32 maps)
+{
+	if (!nodes_ || !renderer.initialized())
+		return Result::ErrNotInitialized;
+	if (spotShadows_.ready)
+		return Result::Ok;
+	if (size < 64 || maps < 1 || maps > kMaxSpotShadows || size * maps > Texture::kMaxSize)
+		return Result::ErrInvalidArgument;
+	const u32 width = size * maps;
+	u32 pitch = gcmGetTiledPitchSize(width * 4);
+	if (pitch < width * 4)
+		pitch = (width * 4 + 63) & ~63u;
+	Result r = spotShadows_.map.createRenderTarget(width, size, pitch, true, 2, TextureFormat::Depth24);
+	if (ok(r)) r = BuiltinShaders::load(spotShadows_.caster[0], BuiltinShaders::Id::Unlit);
+	if (ok(r)) r = BuiltinShaders::load(spotShadows_.caster[1], BuiltinShaders::Id::UnlitSkinned);
+	if (!ok(r)) {
+		releaseSpotShadows();
+		return r;
+	}
+	spotShadows_.map.sampler().filter = TextureFilter::Bilinear;	// 4 compares blended: soft edges
+	spotShadows_.size = size;
+	spotShadows_.maps = maps;
+	spotShadows_.ready = true;
+	printf("nucleus: spot shadows, %u maps of %u x %u, %s\n", maps, size, size,
+		   spotShadows_.map.tiled() ? "tiled" : "linear");
+	return Result::Ok;
+}
+
+void Scene::releaseSpotShadows()
+{
+	spotShadows_.map.release();
+	for (ShaderProgram &s : spotShadows_.caster)
+		s.release();
+	spotShadows_.ready = false;
+	spotShadows_.count = 0;
+}
+
+// Gives the shadow-casting spot lights in view that cover the most of the screen a map each
+// (by the sphere around the cone: its radius over its distance from the camera; a camera
+// inside it first). The map: a perspective view down the cone (a little wider than it, so the soft edge of the lookup stays inside), from 1 % of the
+// range to the range. The receivers get the rows from view space into their map in the atlas
+// (projective) and the normal offset per unit of distance (about a texel's size there).
+void Scene::prepareSpotShadows(const Matrix4 &view, const Frustum &frustum)
+{
+	memset(spotShadowSlot_, -1, sizeof(spotShadowSlot_));
+	SpotShadows &s = spotShadows_;
+	s.count = 0;
+	if (!s.ready)
+		return;
+	const Matrix4 invView = orthoInverse(view);
+	const f32 inv = 1.0f / static_cast<f32>(s.maps);
+	// The candidates and their size on screen; the largest s.maps of them.
+	struct Candidate {
+		u16 light;
+		f32 size;
+	};
+	Candidate candidates[kMaxPointLights];
+	u32 found = 0;
+	for (u32 li = 0; li < kMaxPointLights; ++li) {
+		const PointLight &light = lighting_.points[li];
+		if (!light.castShadows || light.spotAngle <= 0.0f || light.spotAngle > degToRad(80.0f))
+			continue;
+		ViewLight v;
+		if (!viewLight(light, view, frustum, v) || !v.isSpot)
+			continue;
+		const f32 gap = length(v.boundView) - v.boundRadius;	// < 0: the camera is inside
+		candidates[found++] = { static_cast<u16>(li), gap <= 0.0f ? 1e30f : v.boundRadius / gap };
+	}
+	const u32 chosen = std::min(found, s.maps);
+	std::partial_sort(candidates, candidates + chosen, candidates + found,
+					  [](const Candidate &a, const Candidate &b) { return a.size > b.size; });
+	for (u32 c = 0; c < chosen; ++c) {
+		const u32 li = candidates[c].light;
+		const PointLight &light = lighting_.points[li];
+		ViewLight v;
+		viewLight(light, view, frustum, v);
+		Vector3 axis = light.direction;
+		if (light.node)
+			axis = (light.node->worldMatrix() * Vector4(axis, 0.0f)).getXYZ();
+		axis = normalize(axis);
+		const u32 k = s.count++;
+		spotShadowSlot_[li] = static_cast<s8>(k);
+		const f32 fovy = 2.0f * light.spotAngle + degToRad(4.0f);
+		const Vector3 up = fabsf(axis.getY()) < 0.99f ? Vector3::yAxis() : Vector3::xAxis();
+		s.view[k] = Matrix4::lookAt(v.world, v.world + axis, up);
+		s.projection[k] = Matrix4::perspective(fovy, 1.0f, light.range * 0.01f, light.range);
+		s.centre[k][0] = v.boundWorld.getX();
+		s.centre[k][1] = v.boundWorld.getY();
+		s.centre[k][2] = v.boundWorld.getZ();
+		s.centre[k][3] = v.boundRadius;
+		// Clip -> the map: u = (k + 0.5 x / w + 0.5) / maps, v = 0.5 - 0.5 y / w, depth
+		// 0.5 z / w + 0.5, each times w.
+		const Matrix4 m = s.projection[k] * s.view[k] * invView;
+		for (u32 c = 0; c < 4; ++c) {
+			const Vector4 col = m.getCol(c);
+			const f32 x = col.getX(), y = col.getY(), z = col.getZ(), w = col.getW();
+			s.rows[k][0][c] = 0.5f * inv * x + (static_cast<f32>(k) + 0.5f) * inv * w;
+			s.rows[k][1][c] = -0.5f * y + 0.5f * w;
+			s.rows[k][2][c] = 0.5f * z + 0.5f * w;
+			s.rows[k][3][c] = w;
+		}
+		s.params[k][0] = kShadowNormalOffset * 2.0f * tanf(0.5f * fovy) / static_cast<f32>(s.size);
+		s.params[k][1] = s.params[k][2] = s.params[k][3] = 0.0f;
+	}
+	NUCLEUS_STAT(stats_.spotShadows = s.count);
+}
+
+bool Scene::spotCaster(const Point3 &centre, f32 radius) const
+{
+	for (u32 k = 0; k < spotShadows_.count; ++k) {
+		const f32 *c = spotShadows_.centre[k];
+		const f32 dx = centre.getX() - c[0], dy = centre.getY() - c[1], dz = centre.getZ() - c[2];
+		const f32 reach = c[3] + radius;
+		if (dx * dx + dy * dy + dz * dz < reach * reach)
+			return true;
+	}
+	return false;
+}
+
+// As drawShadowMap, one map per shadowed spot light.
+void Scene::drawSpotShadowMaps(Renderer &renderer)
+{
+	gcmContextData *ctx = renderer.context();
+	const u64 frame = renderer.frameIndex();
+	SpotShadows &s = spotShadows_;
+	renderer.setDepthTarget(s.map);
+	renderer.clearDepth();
+	rsxSetPolygonOffsetFillEnable(ctx, GCM_TRUE);
+	rsxSetPolygonOffset(ctx, kShadowSlope, kShadowUnits);
+
+	const ShaderProgram *boundShader = nullptr;
+	const Material *boundMaterial = nullptr;
+	MaterialState state;
+	u32 drawn = 0;
+	for (u32 k = 0; k < s.count; ++k) {
+		renderer.setViewport(k * s.size, 0, s.size, s.size);
+		const Frustum frustum(s.projection[k] * s.view[k]);
+		for (u32 i = 0; i < casterCount_; ++i) {
+			const DrawItem &item = casters_[i];
+			if (!frustum.intersectsSphere(Point3(item.centre[0], item.centre[1], item.centre[2]), item.radius))
+				continue;
+			const Material &mat = *item.node->material_;
+			ShaderProgram *shader = &s.caster[item.jointCount ? 1 : 0];
+			applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+			applyCulling(renderer, mat.doubleSided, state);
+			if (shader != boundShader) {
+				shader->setFrame(frame);
+				shader->bind(ctx);
+				boundShader = shader;
+				boundMaterial = nullptr;
+			}
+			drawItem(ctx, *shader, item, s.view[k], s.projection[k], boundMaterial, renderer);
+			++drawn;
+		}
+	}
+	resetMaterialState(renderer, state);
+	rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
+	NUCLEUS_STAT(stats_.spotShadowCasters = drawn);
+	renderer.setBackBufferTarget();
+	renderer.invalidateTextureCache();
+}
+
 void Scene::prepareLights(const Camera &camera, const Matrix4 &view)
 {
 	FrameLights &f = frameLights_;
@@ -1577,6 +1771,13 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		f32 color[4];
 		setColor(color, light.color, light.intensity);
 		const f32 lx = v.boundWorld.getX(), ly = v.boundWorld.getY(), lz = v.boundWorld.getZ();
+		// A shadowed spot: its map, and in DeferredSpu it lights the deferred objects too. Other
+		// spots look up a white texture at (0, 0, 0, 1).
+		const s32 slot = spotShadowSlot_[li];
+		static const f32 kNoShadow[4][4] = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 1 } };
+		const f32(*shadowRows)[4] = slot >= 0 ? spotShadows_.rows[slot] : kNoShadow;
+		const f32 *shadowParams = slot >= 0 ? spotShadows_.params[slot] : kNoShadow[0];
+		const Texture &shadowMap = slot >= 0 ? spotShadows_.map : white_;
 
 		const ShaderProgram *boundShader = nullptr;
 		const Material *boundMaterial = nullptr;
@@ -1585,8 +1786,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 			const DrawItem &item = draws_[i];
 			if (item.layer == LayerBlended)
 				break;	// sorted last; blended objects get no point light passes
-			if (item.deferred)
-				continue;	// lit from the light buffer
+			if (item.deferred && !(slot >= 0 && spuFrame_))
+				continue;	// lit from the light buffer (DeferredSpu: shadowed spots not)
 			const Material &material = *item.node->material_;
 			ShaderProgram *shader = v.isSpot && material.spotShader ? material.spotShader : material.lightShader;
 			if (!shader || !shader->valid() || !shader->standardParams().usesPointLight())
@@ -1617,6 +1818,11 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 				shader->setVertexConst(ctx, p.lightPosition, v.position);
 				shader->setVertexConst(ctx, p.lightColor, color);
 				shader->setVertexConst(ctx, p.lightSpot, v.spot);
+				for (u32 r = 0; r < 4; ++r)
+					shader->setVertexConst(ctx, p.spotShadow[r], shadowRows[r]);
+				shader->setVertexConst(ctx, p.spotShadowParams, shadowParams);
+				if (p.spotShadowMap >= 0)
+					shadowMap.bind(renderer, static_cast<u32>(p.spotShadowMap));
 				boundShader = shader;
 				boundMaterial = nullptr;
 			}

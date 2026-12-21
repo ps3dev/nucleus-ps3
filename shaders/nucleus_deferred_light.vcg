@@ -1,6 +1,8 @@
 // Deferred lighting, light pass: a full-screen quad (positions already in clip space), cut to
 // the light's screen rectangle by the scissor. The light arrives as vertex constants and is
 // passed on unchanged, as in nucleus_lit.vcg.
+// NUCLEUS_SPOT_SHADOW (nucleus_deferred_light_shadow.vcg): also a spot light's shadow, the rows
+// spotShadowX-W (view space -> the map) as TEXCOORD5-8 and spotShadowParams as TEXCOORD1.
 
 void main(float3 position : POSITION,
 		  uniform float4 lightPosition,
@@ -10,6 +12,18 @@ void main(float3 position : POSITION,
 		  out float2 oNdc : TEXCOORD0,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
+#ifdef NUCLEUS_SPOT_SHADOW
+		  uniform float4 spotShadowX,
+		  uniform float4 spotShadowY,
+		  uniform float4 spotShadowZ,
+		  uniform float4 spotShadowW,
+		  uniform float4 spotShadowParams,
+		  out float4 oShadowX : TEXCOORD5,
+		  out float4 oShadowY : TEXCOORD6,
+		  out float4 oShadowZ : TEXCOORD7,
+		  out float4 oShadowW : TEXCOORD8,
+		  out float4 oShadowParams : TEXCOORD1,
+#endif
 		  out float4 oLightSpot : TEXCOORD2)
 {
 	oPosition = float4(position.xy, 0.0f, 1.0f);
@@ -17,4 +31,11 @@ void main(float3 position : POSITION,
 	oLightPosition = lightPosition;
 	oLightColor = lightColor;
 	oLightSpot = lightSpot;
+#ifdef NUCLEUS_SPOT_SHADOW
+	oShadowX = spotShadowX;
+	oShadowY = spotShadowY;
+	oShadowZ = spotShadowZ;
+	oShadowW = spotShadowW;
+	oShadowParams = spotShadowParams;
+#endif
 }

@@ -9,7 +9,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - glTF 2.0 models with node animation and skinning, converted offline;
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
-  lights: forward, deferred on the GPU, or deferred on the SPUs;
+  lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
 - SPU jobs on a libspumars job queue, synchronized with the GPU.
 
 The library is plain C++17 without exceptions or RTTI.
@@ -323,22 +323,33 @@ then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
   variants). The shadow darkens the directional light, not ambient or point lights.
 - One depth texture with the cascades side by side: 12 MB for 3 at 1024.
 
+**Spot light shadows** (`initSpotShadows(renderer, size = 512, maps = 4)` first, then the
+light's `castShadows`; cones up to 80°): one perspective map per spot, up to 8 side by side in
+one depth texture (1 MB each at 512). Each frame the shadow-casting spots in view that cover the
+most of the screen get the maps; the others light unshadowed. Casters are as above. Receivers:
+the built-in `LitSpot` family, and Deferred's light pass (its own shader for shadowed spots).
+DeferredSpu draws a shadowed spot as a forward pass over every lit object, as Forward does: about
+1–2 ms each in camera_demo, so keep `maps` low there. Point lights cast no shadows.
+
 camera_demo `--bench` (debug builds) tours four views with every light on (112 point lights,
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
-1024). GPU time per frame:
+1024). GPU time per frame, with the spot shadows (4 maps of 512) and without
+(`--no-spot-shadows`):
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 16.5 ms | 8.8 ms | 5.6 ms |
-| row (the start view) | 22.2 ms | 13.7 ms | 7.0 ms |
-| fence (low, under the spots) | 22.8 ms | 17.2 ms | 6.7 ms |
-| overview (from high above) | 12.8 ms | 11.5 ms | 7.6 ms |
+| field (43 lights in view) | 17.4 / 16.5 ms | 9.7 / 8.8 ms | 9.6 / 5.6 ms |
+| row (the start view) | 23.1 / 22.2 ms | 14.7 / 13.7 ms | 13.0 / 7.0 ms |
+| fence (low, under the spots) | 23.6 / 22.8 ms | 18.6 / 17.2 ms | 14.1 / 6.7 ms |
+| overview (from high above) | 13.7 / 12.8 ms | 12.3 / 11.5 ms | 9.2 / 7.6 ms |
 
-In the field view, Deferred is G-buffer 0.8 + lights 5.3 + base 2.7 ms, and DeferredSpu
-G-buffer and copy 2.9 + base 2.7 ms, with 23 ms on 5 SPUs. Shadow maps take 0.8 ms in each.
-The four spot lights cost up to 6.5 ms in Forward and 5 ms in Deferred (fence view), and
-nothing measurable in DeferredSpu (`--no-spots` leaves them out).
+Without spot shadows, in the field view, Deferred is G-buffer 0.8 + lights 5.3 + base 2.7 ms,
+and DeferredSpu G-buffer and copy 2.9 + base 2.7 ms, with 23 ms on 5 SPUs. The directional
+shadow maps take 0.8 ms in each, the spot maps 0.4 ms. The four spot lights cost up to 6.5 ms
+in Forward and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu
+(`--no-spots` leaves them out); their shadows add about 1 ms in Forward and Deferred, and in
+DeferredSpu 1.6–7.4 ms (2 maps: 0.8–3.7 ms, `--spot-maps 2`).
 
 ### Models
 
@@ -406,4 +417,4 @@ fence.wait();
 - MRT: the fragment program must declare a register for every target (targets 1-3 come from
   R2-R4; for a program that writes fewer outputs, `rsx-cgc -regcount n` with n = targets + 1),
   and the alpha test must be off. Otherwise the RSX faults on the first draw.
-- Not done yet: morph targets, point and spot light shadows, audio.
+- Not done yet: morph targets, point light shadows, audio.

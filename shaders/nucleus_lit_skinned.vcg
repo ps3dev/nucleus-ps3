@@ -8,6 +8,7 @@
 // the address register (ARL) drops the fraction. jointWeight sums to 1 (bytes summing to 255).
 // The normal is skinned with the same blended matrix (joints without non-uniform scale).
 // NUCLEUS_NORMAL_MAP (nucleus_lit_skinned_nm.vcg): the tangent too, as in nucleus_lit.vcg.
+// NUCLEUS_SPOT (nucleus_lit_skinned_spot.vcg): the spot light pass's outputs, as in nucleus_lit.vcg.
 #define MAX_JOINTS 128
 
 void main(float3 position : POSITION,
@@ -29,12 +30,20 @@ void main(float3 position : POSITION,
 		  uniform float4 materialSpecular,
 		  uniform float4 lightPosition,
 		  uniform float4 lightColor,
+#ifdef NUCLEUS_SPOT
 		  uniform float4 lightSpot,
+		  uniform float4 spotShadowX,
+		  uniform float4 spotShadowY,
+		  uniform float4 spotShadowZ,
+		  uniform float4 spotShadowW,
+		  uniform float4 spotShadowParams,
+		  out float4 oLightSpot : TEXCOORD2,
+		  out float4 oShadow : TEXCOORD8,
+#endif
 		  uniform float4 uvTransform,
 		  out float4 oPosition : POSITION,
 		  out float3 oViewPos : TEXCOORD0,
 		  out float3 oNormal : TEXCOORD1,
-		  out float4 oLightSpot : TEXCOORD2,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
 		  out float3 oUv : TEXCOORD5,
@@ -67,6 +76,13 @@ void main(float3 position : POSITION,
 	oSpecular = materialSpecular;	// rgb; COLOR1 clamps to 0..1
 	oLightPosition = lightPosition;
 	oLightColor = lightColor;
+#ifdef NUCLEUS_SPOT
 	oLightSpot = lightSpot;
+	// The spot shadow map's coordinate (projective), from the position moved along the normal
+	// by about a texel at its distance from the light.
+	float4 q = float4(oViewPos + normalize(oNormal) * (length(lightPosition.xyz - oViewPos) * spotShadowParams.x),
+					  1.0f);
+	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
+#endif
 	oUv = float3(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w);
 }
