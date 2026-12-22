@@ -1,0 +1,22 @@
+// Post-processing, tone mapping: the scene target (linear light, values above 1 kept) times the
+// exposure, then a tone curve that leaves values up to the knee as they are and bends the rest
+// smoothly towards 1, reached at knee + 8 * (1 - knee): knee + s * (1 - (1 - t)^8), t the
+// distance past the knee in units of 8 s, s = 1 - knee (slope 1 at the knee, 0 at the white
+// point). Each channel on its own, so bright colours run to white. No division: three squarings.
+// Alpha gets the luma for FXAA.
+//   postParams (TEXCOORD2): x exposure, y knee, z s, w exposure / (8 s)
+//   postParams2 (TEXCOORD4): x 1 + knee / (8 s)
+
+void main(float2 uv : TEXCOORD0,
+		  float4 params : TEXCOORD2,
+		  float4 params2 : TEXCOORD4,
+		  uniform sampler2D sceneBuffer,
+		  out float4 oColor : COLOR0)
+{
+	const float3 c = tex2D(sceneBuffer, uv).rgb;
+	const float3 u = saturate(params2.x - c * params.w);	// 1 - t, 1 below the knee
+	const float3 u2 = u * u;
+	const float3 u4 = u2 * u2;
+	const float3 mapped = min(c * params.x, params.y) + params.z - params.z * (u4 * u4);
+	oColor = float4(mapped, dot(mapped, float3(0.299f, 0.587f, 0.114f)));
+}

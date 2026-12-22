@@ -1,0 +1,8 @@
+// Post-processing: fills the target with postParams (nucleus_post.vcg), e.g. clearing a float
+// target, which the clear command cannot.
+
+void main(float4 params : TEXCOORD2,
+		  out float4 oColor : COLOR0)
+{
+	oColor = params;
+}

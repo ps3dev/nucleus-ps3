@@ -89,9 +89,10 @@ public:
 	// N + 1 while the SPUs work for frame N; frame N reaches the screen a frame later. The
 	// second part records into a side command buffer (host memory, kSideBufferSize, allocated at
 	// the first split; it holds one frame's rest: commands past it are dropped and logged). It
-	// starts with the default state and the back buffer as target, with depth cleared: the next
-	// frame's first part draws into the depth buffer before it runs. False, and nothing changes,
-	// outside a frame, when already split or without host memory for the side buffers.
+	// starts with the default state and the main target (setMainTarget), with depth cleared:
+	// the next frame's first part draws into the depth buffer before it runs. False, and
+	// nothing changes, outside a frame, when already split or without host memory for the side
+	// buffers.
 	bool splitFrame();
 	bool frameSplit() const { return split_; }
 	static constexpr u32 kSideBufferSize = 1024 * 1024;
@@ -141,6 +142,7 @@ public:
 
 	void setClearColor(f32 r, f32 g, f32 b, f32 a = 1.0f);
 	void setClearColor(const Color &c) { clearColor_ = c.toARGB32(); }
+	u32 clearColor() const { return clearColor_; }	// 0xAARRGGBB
 
 	// Takes effect at the next vblank.
 	void setPresentMode(PresentMode mode);
@@ -174,6 +176,22 @@ public:
 	static constexpr u32 kMaxRenderTargets = 4;
 	void setRenderTargets(const class Texture *const *targets, u32 count);
 	void setBackBufferTarget();
+	// Scene target (post-processing, PostProcess): a render target of the frame's size
+	// (Texture::createRenderTarget, Argb8 or Half4) that takes the frame's drawing in place of the
+	// back buffer. While one is set, beginFrame() and a split frame's second part bind it and
+	// clear only depth and stencil: its owner clears it (a Half4 target cannot be cleared with
+	// the clear command) and resolves it into the back buffer (setBackBufferTarget()) before
+	// endFrame(), or the screen shows whatever the back buffer held. nullptr: none. Outside a
+	// frame. Dithering follows the target: off on a Half4 target (it does not apply), on
+	// otherwise.
+	void setSceneTarget(const class Texture *target);
+	const class Texture *sceneTarget() const { return sceneTarget_; }
+	// The frame's main target: the scene target when one is set, else the back buffer. What
+	// draws into other targets (G-buffer, shadow maps) returns here.
+	void setMainTarget();
+	// Whether the current colour target holds half floats (the alpha test's reference is then
+	// a half float too).
+	bool floatTarget() const { return floatTarget_; }
 	// Draws depth only, into a Depth24 render target of any size (a shadow map): no colour is
 	// written, the viewport and scissor cover the target, Zcull is off. Any other target, or
 	// setBackBufferTarget(), returns to the frame's size and depth buffer.
@@ -199,13 +217,13 @@ public:
 	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
 	// work (after waiting for the back buffer, before the flip); a split frame (splitFrame) also
 	// gets kGpuMarkSplit at the end of its first part and kGpuMarkResume at the start of its
-	// second. Marks 1-6 and 10-11 are free to use (Scene uses 1-6 and 10). Between marks of the
-	// two parts of a split frame lies the next frame's first part. gpuFrameMs() is the frame's
-	// own work, split or not; gpuIdleMs() the time the GPU had nothing to do before it began
-	// (from the end of the work before: waiting for the back buffer to leave the screen, or for
-	// commands).
+	// second. Marks 1-6 and 10-13 are free to use (Scene uses 1-6 and 10, PostProcess 12 and
+	// 13). Between marks of the two parts of a split frame lies the next frame's first part.
+	// gpuFrameMs() is the frame's own work, split or not; gpuIdleMs() the time the GPU had
+	// nothing to do before it began (from the end of the work before: waiting for the back
+	// buffer to leave the screen, or for commands).
 	// NUCLEUS_DEBUG builds only: otherwise gpuMark does nothing and gpuMs returns -1.
-	static constexpr u32 kGpuMarks = 12;
+	static constexpr u32 kGpuMarks = 14;
 	static constexpr u32 kGpuMarkFrameStart = 0;
 	static constexpr u32 kGpuMarkSplit = 7;
 	static constexpr u32 kGpuMarkResume = 8;
@@ -328,6 +346,9 @@ private:
 	bool stalled_ = false;
 	u32 mrtCount_ = 1;	// targets of the current surface (their colour mask is set)
 	bool depthOnly_ = false;	// setDepthTarget: colour masked, Zcull off
+	bool dither_ = true;		// dithering on (the default state's); off on float targets
+	bool floatTarget_ = false;	// the colour target holds half floats
+	const class Texture *sceneTarget_ = nullptr;
 	bool viewportSet_ = false;	// setViewport since the last target change (or the frame's start)
 	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;

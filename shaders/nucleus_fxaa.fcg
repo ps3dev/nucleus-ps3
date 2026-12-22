@@ -1,0 +1,41 @@
+// Post-processing, FXAA: smooths edges of the tone-mapped image (luma in alpha), after Timothy
+// Lottes' FXAA 3.11 console variant. The luma of four bilinear taps at the pixel's corners gives
+// the local contrast and the edge's direction; pixels on an edge take the average of two or four
+// taps along it, the four reaching two texels out unless that leaves the corners' luma range.
+// Pixels below the contrast threshold keep their colour. ldrBuffer: bilinear, clamped.
+//   TEXCOORD0 the pixel's centre, TEXCOORD1 its corners, TEXCOORD3 the steps (nucleus_post.vcg)
+
+void main(float2 uv : TEXCOORD0,
+		  float4 corners : TEXCOORD1,
+		  float4 steps : TEXCOORD3,
+		  uniform sampler2D ldrBuffer,
+		  out half4 oColor : COLOR0)
+{
+	const float kSharpness = 8.0f;		// how far the four-tap average reaches along steep edges
+	const float kThreshold = 0.125f;	// contrast needed, relative to the brightest corner
+	const float kThresholdMin = 0.05f;	// ... and at least this (dark areas)
+
+	const half lumaNw = h4tex2D(ldrBuffer, corners.xy).w;
+	const half lumaSw = h4tex2D(ldrBuffer, corners.xw).w;
+	const half lumaNe = h4tex2D(ldrBuffer, corners.zy).w + 1.0f / 384.0f;	// never a zero direction
+	const half lumaSe = h4tex2D(ldrBuffer, corners.zw).w;
+	const half4 rgbyM = h4tex2D(ldrBuffer, uv);
+
+	const half lumaMax = max(max(lumaNw, lumaSw), max(lumaNe, lumaSe));
+	const half lumaMin = min(min(lumaNw, lumaSw), min(lumaNe, lumaSe));
+	const half range = max(lumaMax, rgbyM.w) - min(lumaMin, rgbyM.w);
+
+	const half swMinusNe = lumaSw - lumaNe;
+	const half seMinusNw = lumaSe - lumaNw;
+	const float2 dir1 = normalize(float2(swMinusNe + seMinusNw, swMinusNe - seMinusNw));
+	const half4 rgbyN1 = h4tex2D(ldrBuffer, uv - dir1 * steps.xy);
+	const half4 rgbyP1 = h4tex2D(ldrBuffer, uv + dir1 * steps.xy);
+	const float2 dir2 = clamp(dir1 / (min(abs(dir1.x), abs(dir1.y)) * kSharpness), -2.0f, 2.0f);
+	const half4 rgbyN2 = h4tex2D(ldrBuffer, uv - dir2 * steps.zw);
+	const half4 rgbyP2 = h4tex2D(ldrBuffer, uv + dir2 * steps.zw);
+
+	const half4 rgbyA = rgbyN1 + rgbyP1;
+	const half4 rgbyB = (rgbyN2 + rgbyP2 + rgbyA) * 0.25f;
+	const half3 edge = (rgbyB.w < lumaMin || rgbyB.w > lumaMax) ? rgbyA.rgb * 0.5f : rgbyB.rgb;
+	oColor = half4(range < max(kThresholdMin, lumaMax * kThreshold) ? rgbyM.rgb : edge, 1.0f);
+}

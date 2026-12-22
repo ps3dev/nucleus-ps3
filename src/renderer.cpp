@@ -455,6 +455,13 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, cons
 	sf.y = 0;
 
 	rsxSetSurface(context_, &sf);
+	// The RSX does not dither float targets: dithering must be off while drawing into one.
+	floatTarget_ = colorFormat == GCM_SURFACE_F_W16Z16Y16X16;
+	const bool dither = !floatTarget_;
+	if (dither != dither_) {
+		rsxSetDitherEnable(context_, dither ? GCM_TRUE : GCM_FALSE);
+		dither_ = dither;
+	}
 	if (viewportSet_) {
 		setViewport(0, 0, width_, height_);
 		viewportSet_ = false;
@@ -519,6 +526,7 @@ void Renderer::setDepthTarget(const Texture &depth)
 	mrtCount_ = 1;
 	setViewport(0, 0, depth.width(), depth.height());
 	depthOnly_ = true;
+	floatTarget_ = false;
 }
 
 void Renderer::clearDepth()
@@ -554,6 +562,26 @@ void Renderer::setRenderTargets(const Texture *const *targets, u32 count)
 void Renderer::setBackBufferTarget()
 {
 	if (context_ && inFrame_)
+		setRenderTarget(backBuffer_);
+}
+
+void Renderer::setSceneTarget(const Texture *target)
+{
+	if (inFrame_)
+		return;
+	if (target && (!target->valid() || target->width() != width_ || target->height() != height_ ||
+				   (target->format() != TextureFormat::Argb8 && target->format() != TextureFormat::Half4)))
+		return;
+	sceneTarget_ = target;
+}
+
+void Renderer::setMainTarget()
+{
+	if (!context_ || !inFrame_)
+		return;
+	if (sceneTarget_)
+		setRenderTarget(*sceneTarget_);
+	else
 		setRenderTarget(backBuffer_);
 }
 
@@ -701,6 +729,9 @@ void Renderer::beginFrame()
 	setRenderTarget(backBuffer_);
 	rsxSetCallCommand(context_, stateBufferOffset_);
 	mrtCount_ = 1;	// the default state masks targets 1-3
+	dither_ = true;	// ... and dithers
+	if (sceneTarget_)
+		setMainTarget();
 	applyCullMode();
 
 	// Mesh and texture data is written by the PPU between frames; drop stale cache lines once
@@ -708,10 +739,14 @@ void Renderer::beginFrame()
 	rsxInvalidateVertexCache(context_);
 	rsxInvalidateTextureCache(context_, GCM_INVALIDATE_TEXTURE);
 
-	rsxSetClearColor(context_, clearColor_);
 	rsxSetClearDepthStencil(context_, 0xffffff00);
-	rsxClearSurface(context_, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A |
-							  GCM_CLEAR_S | GCM_CLEAR_Z);
+	if (sceneTarget_) {
+		rsxClearSurface(context_, GCM_CLEAR_S | GCM_CLEAR_Z);	// the scene target's owner clears it
+	} else {
+		rsxSetClearColor(context_, clearColor_);
+		rsxClearSurface(context_, GCM_CLEAR_R | GCM_CLEAR_G | GCM_CLEAR_B | GCM_CLEAR_A |
+								  GCM_CLEAR_S | GCM_CLEAR_Z);
+	}
 }
 
 bool Renderer::splitFrame()
@@ -743,15 +778,16 @@ bool Renderer::splitFrame()
 	context_->callback = reinterpret_cast<gcmContextCallback>(static_cast<uintptr_t>(__get_opd32(sideBufferFull)));
 	split_ = true;
 
-	// The default state inline (the side buffer is called, and calls do not nest), the back
-	// buffer, and nothing assumed about what the GPU ran before.
+	// The default state inline (the side buffer is called, and calls do not nest), the main
+	// target, and nothing assumed about what the GPU ran before.
 	for (u32 i = 0; i < stateWords_; ++i)
 		side[i] = stateBuffer_[i];
 	context_->current = side + stateWords_;
 	depthOnly_ = false;
 	viewportSet_ = false;
-	setRenderTarget(backBuffer_);
+	dither_ = true;
 	mrtCount_ = 1;
+	setMainTarget();
 	applyCullMode();
 	invalidateVertexBindings();
 	invalidateTextureBindings();

@@ -324,7 +324,7 @@ private:
 	void endSpotMask(Renderer &renderer);
 	static void applyBlend(gcmContextData *context, BlendMode blend);
 	// cutoff < 0: alpha test off.
-	static void applyAlphaTest(gcmContextData *context, f32 cutoff, MaterialState &state);
+	static void applyAlphaTest(Renderer &renderer, f32 cutoff, MaterialState &state);
 	static void applyCulling(Renderer &renderer, bool doubleSided, MaterialState &state);
 	static f32 alphaTestCutoff(const Material &material)
 	{

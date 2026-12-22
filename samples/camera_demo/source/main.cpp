@@ -40,10 +40,14 @@
 //   voices, synthesized at start; they stop with their lights), mixed on the sixth SPU beside
 //   the light jobs' five. --music <path>: streams a WAV or VAG file as music, looped.
 //   --no-audio: without sound.
+//   Post-processing (PostProcess): the frame is drawn in half floats and tone mapped. Select +
+//   D-pad right cycles tone mapping, tone mapping + FXAA, off (straight into the back buffer);
+//   Select + D-pad up/down changes the exposure. --no-post: starts off; --fxaa: starts with FXAA.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
+//   Select + D-pad right: post-processing (tone mapping / + FXAA / off)   Select + D-pad up/down: exposure
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -138,6 +142,7 @@ public:
 	}
 	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
 	void setNoAudio() { audioOn_ = false; }
+	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping, 1: tone mapping + FXAA, 2: off
 	void setMusic(const char *path) { musicPath_ = path; }
 
 protected:
@@ -190,6 +195,11 @@ protected:
 			r = scene_.initSpotShadows(renderer(), 512, spotMaps_);
 		if (!ok(r))
 			return r;
+		// Post-processing: without it the frame goes straight into the back buffer.
+		if (ok(post_.init(renderer())))
+			applyPostMode();
+		else
+			printf("camera_demo: no post-processing\n");
 		if (audioOn_)
 			initAudio();	// without it the demo runs silent
 		scene_.lighting().directional.castShadows = true;
@@ -257,6 +267,12 @@ protected:
 		return Result::Ok;
 	}
 
+	void applyPostMode()
+	{
+		post_.setEnabled(postMode_ < 2);
+		post_.setFxaa(postMode_ == 1);
+	}
+
 	// The point lights: the twelve set up in init, the swarm.
 	void setPointLights(bool on, bool swarm)
 	{
@@ -317,11 +333,11 @@ protected:
 		benchStep_ = step;
 		benchLines_ = 0;
 	}
-	void benchLine(f32 gpuMs)
+	void benchLine(f32 gpuMs, f32 postMs)
 	{
 		if (!bench_ || benchStep_ >= kBenchModes || ++benchLines_ < kBenchLines)
 			return;
-		printf("bench: %s %s gpu %.2f\n", benchStop(benchStop_).name, modeName(), gpuMs);
+		printf("bench: %s %s gpu %.2f post %.2f\n", benchStop(benchStop_).name, modeName(), gpuMs, postMs);
 		benchShot_ = true;	// onUpdate takes the screenshot (not inside a frame), then benchNext()
 	}
 	void benchNext()
@@ -352,6 +368,7 @@ protected:
 
 	void onShutdown() override
 	{
+		post_.release();
 		music_.close();
 		audio_.release();	// before the scene (its voices follow nodes) and the sounds
 		hum_.release();
@@ -407,7 +424,10 @@ protected:
 				scene_.setLightingMode(LightingMode::Forward);
 			}
 		}
-		if (in.pressed(BtnRight)) {
+		if (in.pressed(BtnRight) && in.held(BtnSelect)) {
+			postMode_ = (postMode_ + 1) % 3;
+			applyPostMode();
+		} else if (in.pressed(BtnRight)) {
 			textures_ = (textures_ + 1) % 3;
 			applyTextures();
 		}
@@ -429,10 +449,17 @@ protected:
 			const bool swarm = pointLightsOn_ && !swarmOn_;
 			setPointLights(!pointLightsOn_ || swarm, swarm);
 		}
-		if (in.held(BtnUp))
-			shininess_ *= 1.0f + 1.5f * dt;
-		if (in.held(BtnDown))
-			shininess_ /= 1.0f + 1.5f * dt;
+		if (in.held(BtnSelect)) {
+			if (in.held(BtnUp))
+				post_.setExposure(post_.exposure() * (1.0f + 1.0f * dt));
+			if (in.held(BtnDown))
+				post_.setExposure(post_.exposure() / (1.0f + 1.0f * dt));
+		} else {
+			if (in.held(BtnUp))
+				shininess_ *= 1.0f + 1.5f * dt;
+			if (in.held(BtnDown))
+				shininess_ /= 1.0f + 1.5f * dt;
+		}
 		shininess_ = shininess_ < 2.0f ? 2.0f : shininess_ > 256.0f ? 256.0f : shininess_;
 		shapeMat_.shininess = shininess_;
 		if (in.pressed(BtnTriangle)) {
@@ -587,6 +614,7 @@ protected:
 		add(perf_.passes, st.gpuLightPassesMs);
 		add(perf_.gpuFrame, renderer().gpuFrameMs());
 		add(perf_.gpuIdle, renderer().gpuIdleMs());
+		add(perf_.post, post_.gpuMs(renderer()));
 		perf_.cpu += cpuMs();
 		perf_.frame += frameMs();
 		if (++perf_.frames < kPerfFrames)
@@ -596,11 +624,11 @@ protected:
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
 			   "%u spot maps, %u casters; light passes %.2f) | gpu frame %.2f idle %.2f"
-			   " | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
+			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
 			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
-			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
+			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
 			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
@@ -609,13 +637,15 @@ protected:
 			printf("perf: audio voices %u underruns %u mix %.0f us (max %.0f) per 5333 us block\n", audioStats_.voicesPlaying,
 				   audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs);
 		const f32 gpuMs = perf_.total / n;
+		const f32 postMs = perf_.post / n;
 		perf_ = Perf{};
-		benchLine(gpuMs);
+		benchLine(gpuMs, postMs);
 	}
 
 	void onRender(f32) override
 	{
 		scene_.render(renderer(), camera_);
+		post_.apply(renderer());	// the overlay below goes on top, untouched
 		// The mixer's stats over 120 frames (stats() averages since its last call).
 		if (audio_.ready() && ++audioFrames_ >= 120) {
 			audioStats_ = audio_.stats();
@@ -681,6 +711,10 @@ protected:
 		y = t.printf(0, y, "speed %.1f  cull %s%s%s", static_cast<f32>(length(fly_.linearVelocity())),
 					 cullModeName(renderer().cullMode()), fly_.settings().invertY ? "  [invert Y]" : "",
 					 paused_ ? "  [paused]" : "");
+		if (post_.ready())
+			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms",
+						 !post_.enabled() ? "off" : post_.fxaa() ? "tone mapping + fxaa" : "tone mapping",
+						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f);
 		if (audio_.ready())
 			y = t.printf(0, y, "audio: %u voices  underruns %u  mix %.0f us (max %.0f) per 5333 us%s", audioStats_.voicesPlaying,
 						 audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs,
@@ -688,6 +722,7 @@ protected:
 		t.setColor(0.7f, 0.7f, 0.7f);
 		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost/dump  R3: reset");
 		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: fwd/deferred  RIGHT: textures");
+		y = t.print(0, y, "SELECT+RIGHT: post-processing  SELECT+UP/DOWN: exposure");
 		t.print(0, y, "TRI: cull  SQ: pause  START: quit");
 	}
 
@@ -1028,7 +1063,7 @@ private:
 	f32 shininess_ = 32.0f;
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
-		f32 passes = 0, gpuFrame = 0, gpuIdle = 0;
+		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1047,6 +1082,8 @@ private:
 	bool noSpotShadows_ = false;
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
+	PostProcess post_;
+	u32 postMode_ = 0;	// 0: tone mapping, 1: tone mapping + FXAA, 2: off
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
 	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping
@@ -1080,6 +1117,10 @@ int main(int argc, const char **argv)
 			demo.setSpotMaps(static_cast<u32>(atoi(argv[++i])));
 		else if (strcmp(argv[i], "--no-audio") == 0)
 			demo.setNoAudio();
+		else if (strcmp(argv[i], "--no-post") == 0)
+			demo.setPostMode(2);
+		else if (strcmp(argv[i], "--fxaa") == 0)
+			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)
 			demo.setMusic(argv[++i]);
 		else

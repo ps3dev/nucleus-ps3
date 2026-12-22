@@ -8,6 +8,7 @@
 #include "nucleus_deferred_light_vpo.h"
 #include "nucleus_deferred_spot_shadow_fpo.h"
 #include "nucleus_deferred_spot_fpo.h"
+#include "nucleus_fxaa_fpo.h"
 #include "nucleus_gbuffer_alpha_fpo.h"
 #include "nucleus_gbuffer_alpha_nm_fpo.h"
 #include "nucleus_gbuffer_fpo.h"
@@ -33,6 +34,9 @@
 #include "nucleus_lit_vpo.h"
 #include "nucleus_normals_fpo.h"
 #include "nucleus_normals_vpo.h"
+#include "nucleus_post_fill_fpo.h"
+#include "nucleus_post_vpo.h"
+#include "nucleus_tonemap_fpo.h"
 #include "nucleus_unlit_fpo.h"
 #include "nucleus_unlit_skinned_vpo.h"
 #include "nucleus_unlit_vpo.h"
@@ -132,6 +136,12 @@ Result load(ShaderProgram &program, Id id)
 #else
 		return Result::ErrNotInBuild;
 #endif
+	case Id::PostToneMap:
+		return program.load("post_tonemap", nucleus_post_vpo, nucleus_tonemap_fpo);
+	case Id::PostFxaa:
+		return program.load("post_fxaa", nucleus_post_vpo, nucleus_fxaa_fpo);
+	case Id::PostFill:
+		return program.load("post_fill", nucleus_post_vpo, nucleus_post_fill_fpo);
 	}
 	return Result::ErrInvalidArgument;
 }

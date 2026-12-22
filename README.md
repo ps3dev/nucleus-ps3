@@ -10,6 +10,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
   lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
+- post-processing: the frame drawn in half floats, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
   a file, mixed on an SPU by PSL1GHT's libaudiomix.
@@ -26,7 +27,7 @@ tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        a benchmark tour; 3D hums at the lights
+                        tone mapping, a benchmark tour; 3D hums at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
@@ -198,7 +199,12 @@ Each frame, `run()`:
     a heap (`allocHostMemory()`) for data the PPU or SPUs write.
 - **Render targets.** `Texture::createRenderTarget()` makes a target, tiled for speed.
   - Draw into it with `setRenderTarget()`, or `setRenderTargets()` for up to 4 (MRT); return
-    with `setBackBufferTarget()`. Call `invalidateTextureCache()` before sampling a target.
+    with `setMainTarget()`: the back buffer, or the scene target when one is set
+    (`setSceneTarget()`, see Post-processing). Call `invalidateTextureCache()` before sampling
+    a target.
+  - `TextureFormat::Half4` targets hold 4 half floats. The RSX cannot clear them with the
+    clear command (draw a quad) and does not dither them; the renderer turns dithering off for
+    them, and `floatTarget()` tells the alpha test to compare against a half float.
   - `bindDepthTexture(unit)` reads the depth buffer.
   - `setDepthTarget(texture)` draws depth only into a `TextureFormat::Depth24` target (a shadow
     map); `clearDepth()` clears it. Sampled with `tex2Dproj` it compares in hardware: 1 where
@@ -209,8 +215,8 @@ Each frame, `run()`:
   overlaps work it would otherwise wait for (see DeferredSpu).
 - **GPU timing.** `gpuMark(m)` / `gpuMs(from, to)` time parts of the frame the GPU finished two
   frames ago, `gpuFrameMs()` the whole frame, `gpuIdleMs()` how long the GPU waited before it
-  (for the back buffer). Marks 0 and 7-9 belong to the renderer, 1-6 and 10 to `Scene`, 11 is
-  free.
+  (for the back buffer). Marks 0 and 7-9 belong to the renderer, 1-6 and 10 to `Scene`, 12
+  and 13 to `PostProcess`; 11 is free.
 - **GPU faults.** On a graphics exception or a GPU wait over 3 s the renderer logs
   `nucleus: GPU stalled ...` and the application quits instead of hanging. Exception `0x105` is
   the RSX refusing a state. Under ps3run with output to a file, use `stdbuf -oL ps3run ...`.
@@ -347,18 +353,18 @@ each in camera_demo. Point lights cast no shadows.
 camera_demo `--bench` (debug builds) tours five views with every light on (112 point lights,
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
-1024) and spot shadows (4 maps of 512). GPU time per frame, shaders compiled with the rsx-cgc
-of PSL1GHT 5b0223a:
+1024) and spot shadows (4 maps of 512). GPU time of the scene per frame, shaders compiled with
+the rsx-cgc of PSL1GHT 4c139d9; post-processing (tone mapping) adds 1.3 ms in every view:
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 14.3 ms | 8.9 ms | 6.7 ms |
-| row (the start view) | 17.9 ms | 13.4 ms | 8.1 ms |
-| fence (low, under the spots) | 18.2 ms | 16.9 ms | 9.0 ms |
-| overview (from high above) | 12.5 ms | 11.1 ms | 8.0 ms |
-| close (low over the floor, in the cones) | 26.4 ms | 23.0 ms | 11.9 ms |
+| field (43 lights in view) | 13.5 ms | 8.7 ms | 6.7 ms |
+| row (the start view) | 16.8 ms | 13.0 ms | 8.1 ms |
+| fence (low, under the spots) | 17.2 ms | 16.7 ms | 9.1 ms |
+| overview (from high above) | 11.8 ms | 10.7 ms | 7.9 ms |
+| close (low over the floor, in the cones) | 24.6 ms | 22.4 ms | 11.8 ms |
 
-In the field view, Deferred is G-buffer 1.2 + lights 5.2 + shading 2.6 ms, and DeferredSpu
+In the field view, Deferred is G-buffer 1.2 + lights 5.0 + shading 2.6 ms, and DeferredSpu
 G-buffer and copy 2.7 (the copy 1.4) + shading 4.0 ms, with the lights on 5 SPUs; shading
 includes the shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
 spots' passes. The four spot lights cost about 2.3 ms in Forward (6.5 ms before the stencil
@@ -366,6 +372,34 @@ masks) and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu 
 leaves them out); their shadows add about 0.5 ms in Forward, 0.8–1.8 ms in Deferred and 0.9–4.6
 ms in DeferredSpu. Before the masks, the close view's shadowed spots took DeferredSpu to 19 ms,
 past a 60 Hz frame (`--no-spot-masks` compares).
+
+### Post-processing
+
+`PostProcess::init(renderer)` creates a scene target of half floats (9 MB at 960x1080) and makes
+it the renderer's scene target: the frame draws into it instead of the back buffer, so light adds
+up beyond 1 without clipping. After the scene, `apply(renderer)` resolves it into the back buffer
+and leaves that bound for overlays such as `DebugText`:
+
+```cpp
+scene_.render(renderer(), camera_);
+post_.apply(renderer());	// then the overlay, untouched by it
+```
+
+- **Tone mapping**: the scene times `setExposure()` (1 by default), then a curve that keeps
+  values up to `setKnee()` (0.8) and bends brighter ones smoothly to white, which they reach at
+  2.4 times full light; each channel on its own, so bright colours run to white. Dithered to 8
+  bits. In camera_demo's close view the channels burned out at 255 drop from 17% to 2%; the
+  rest of the image is unchanged.
+- **FXAA** (`setFxaa(true)`, off by default): smooths edges in the tone-mapped image, one more
+  full-screen pass through an 8-bit target of its own (4 MB). About 2.4 ms: rsx-cgc schedules
+  it in 24 cycles a pixel, sce-cgc in 19.
+- After the resolve the scene target is cleared with a quad to the renderer's clear colour, so it
+  is clear when the next frame draws into it, a split frame's second part included.
+- `setEnabled(false)` returns to drawing into the back buffer. `gpuMs(renderer)` times
+  `apply()`: 1.3 ms with tone mapping alone, in every view.
+
+camera_demo: Select + D-pad right cycles tone mapping, tone mapping + FXAA, off; Select + D-pad
+up/down changes the exposure. `--no-post` and `--fxaa` set how it starts.
 
 ### Models
 

@@ -1,0 +1,28 @@
+// Post-processing (PostProcess): a full-screen quad, positions already in clip space. Everything
+// the fragment programs need comes as constant interpolants, so no fragment constant is patched:
+//   TEXCOORD0  the texture coordinate (0..1, top down) at the pixel's centre
+//   TEXCOORD1  FXAA's four corner taps: xy half a texel up and left, zw half a texel down and right
+//   TEXCOORD2  postParams, unchanged (the tone curve, or the fill colour)
+//   TEXCOORD3  FXAA's steps: xy half a texel, zw two texels
+//   TEXCOORD4  postParams2, unchanged
+// texelSize: 1 / width, 1 / height of the texture the pass reads.
+
+void main(float3 position : POSITION,
+		  uniform float4 texelSize,
+		  uniform float4 postParams,
+		  uniform float4 postParams2,
+		  out float4 oPosition : POSITION,
+		  out float2 oUv : TEXCOORD0,
+		  out float4 oCorners : TEXCOORD1,
+		  out float4 oParams : TEXCOORD2,
+		  out float4 oSteps : TEXCOORD3,
+		  out float4 oParams2 : TEXCOORD4)
+{
+	oPosition = float4(position.xy, 0.0f, 1.0f);
+	const float2 uv = position.xy * float2(0.5f, -0.5f) + 0.5f;
+	oUv = uv;
+	oCorners = float4(uv - 0.5f * texelSize.xy, uv + 0.5f * texelSize.xy);
+	oParams = postParams;
+	oParams2 = postParams2;
+	oSteps = float4(0.5f * texelSize.xy, 2.0f * texelSize.xy);
+}

@@ -26,6 +26,16 @@ namespace nucleus {
 
 namespace {
 
+// A float in 0..1 as a half float's bits (rounded to nearest; denormals flushed to 0).
+u32 halfBits(f32 v)
+{
+	union { f32 f; u32 u; } x = { v };
+	const s32 e = static_cast<s32>((x.u >> 23) & 0xff) - 127 + 15;
+	if (v <= 0.0f || e <= 0)
+		return 0;
+	return (static_cast<u32>(e) << 10) + (((x.u & 0x7fffff) + 0x1000) >> 13);	// a carry rounds into the exponent
+}
+
 // Renderer GPU marks of render()'s passes (see SceneStats::gpu*).
 constexpr u32 kGpuMarkScene = 1;
 constexpr u32 kGpuMarkGBuffer = 2;
@@ -839,10 +849,9 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 	if (spuFrame_) {
 		// Local and tiled: drawing into main memory directly is several times slower, and so is
 		// drawing into two targets at once. Every half 1: no surface, drawn (the RSX cannot clear
-		// a float target), with depth writes off. No dithering on a float target.
+		// a float target), with depth writes off (the renderer turns dithering off for it).
 		Deferred &d = deferred_;
 		renderer.setRenderTarget(d.packed);
-		rsxSetDitherEnable(ctx, GCM_FALSE);
 		rsxSetDepthFunc(ctx, GCM_ALWAYS);
 		rsxSetDepthWriteEnable(ctx, GCM_FALSE);
 		rsxSetCullFaceEnable(ctx, GCM_FALSE);
@@ -875,7 +884,7 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 		// discards below alpha 0.5, the alpha scaled so that is below the material's cutoff.
 		const f32 cutoff = alphaTestCutoff(mat);
 		const f32 alphaScale = spuFrame_ && cutoff > 0.0f ? 0.5f / cutoff : 1.0f;
-		applyAlphaTest(ctx, spuFrame_ ? -1.0f : cutoff, state);
+		applyAlphaTest(renderer, spuFrame_ ? -1.0f : cutoff, state);
 		applyCulling(renderer, mat.doubleSided, state);
 		if (shader != boundShader) {
 			shader->setFrame(frame);
@@ -888,9 +897,7 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 		++stats_.gbufferDraws;	// always: decides whether the light pass runs
 	}
 	resetMaterialState(renderer, state);
-	renderer.setBackBufferTarget();
-	if (spuFrame_)
-		rsxSetDitherEnable(ctx, GCM_TRUE);
+	renderer.setMainTarget();
 
 	if (spuFrame_) {
 		// Into main memory, linear, for the SPUs: the RSX's ROP copies it once it is drawn (its
@@ -1230,7 +1237,7 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	rsxSetDepthFunc(ctx, GCM_LESS);
 	renderer.setCullMode(renderer.cullMode());
 	renderer.resetScissor();
-	renderer.setBackBufferTarget();
+	renderer.setMainTarget();
 	renderer.invalidateTextureCache();	// the light buffer was just drawn
 }
 
@@ -1405,7 +1412,7 @@ void Scene::drawShadowMap(Renderer &renderer)
 				continue;
 			const Material &mat = *item.node->material_;
 			ShaderProgram *shader = &shadows_.caster[item.jointCount ? 1 : 0];
-			applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+			applyAlphaTest(renderer, alphaTestCutoff(mat), state);
 			applyCulling(renderer, mat.doubleSided, state);
 			if (shader != boundShader) {
 				shader->setFrame(frame);
@@ -1420,7 +1427,7 @@ void Scene::drawShadowMap(Renderer &renderer)
 	resetMaterialState(renderer, state);
 	rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
 	NUCLEUS_STAT(stats_.shadowCasters = drawn);
-	renderer.setBackBufferTarget();
+	renderer.setMainTarget();
 	renderer.invalidateTextureCache();
 }
 
@@ -1567,7 +1574,7 @@ void Scene::drawSpotShadowMaps(Renderer &renderer)
 				continue;
 			const Material &mat = *item.node->material_;
 			ShaderProgram *shader = &s.caster[item.jointCount ? 1 : 0];
-			applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+			applyAlphaTest(renderer, alphaTestCutoff(mat), state);
 			applyCulling(renderer, mat.doubleSided, state);
 			if (shader != boundShader) {
 				shader->setFrame(frame);
@@ -1582,7 +1589,7 @@ void Scene::drawSpotShadowMaps(Renderer &renderer)
 	resetMaterialState(renderer, state);
 	rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
 	NUCLEUS_STAT(stats_.spotShadowCasters = drawn);
-	renderer.setBackBufferTarget();
+	renderer.setMainTarget();
 	renderer.invalidateTextureCache();
 }
 
@@ -1695,7 +1702,7 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 			applyBlend(ctx, mat.blend);
 			state.blend = mat.blend;
 		}
-		applyAlphaTest(ctx, alphaTestCutoff(mat), state);
+		applyAlphaTest(renderer, alphaTestCutoff(mat), state);
 		applyCulling(renderer, mat.doubleSided, state);
 
 		// Draws are sorted by shader, so each shader is bound once per frame: patch its
@@ -1736,19 +1743,23 @@ void Scene::applyBlend(gcmContextData *ctx, BlendMode blend)
 }
 
 // Fixed-function alpha test on the fragment program's output alpha: no shader variants.
-void Scene::applyAlphaTest(gcmContextData *ctx, f32 cutoff, MaterialState &state)
+// The reference value is in the target's format: 8 bits, or a half float on a float target (the
+// RSX compares the fragment's alpha as the target stores it; 8 bits there let nearly every
+// fragment through).
+void Scene::applyAlphaTest(Renderer &renderer, f32 cutoff, MaterialState &state)
 {
-	u32 ref = 0;	// 0: test off
+	gcmContextData *ctx = renderer.context();
+	u32 ref = 0;	// the reference + 1, and bit 16 on a float target; 0: test off
 	if (cutoff >= 0.0f) {
 		const f32 c = cutoff > 1.0f ? 1.0f : cutoff;
-		ref = static_cast<u32>(c * 255.0f + 0.5f) + 1;	// + 1: 0 stays "off"
+		ref = renderer.floatTarget() ? (halfBits(c) | 0x10000u) + 1 : static_cast<u32>(c * 255.0f + 0.5f) + 1;
 	}
 	if (ref == state.alphaRef)
 		return;
 	if (ref == 0) {
 		rsxSetAlphaTestEnable(ctx, GCM_FALSE);
 	} else {
-		rsxSetAlphaFunc(ctx, GCM_GEQUAL, ref - 1);
+		rsxSetAlphaFunc(ctx, GCM_GEQUAL, (ref - 1) & 0xffffu);
 		if (state.alphaRef == 0)
 			rsxSetAlphaTestEnable(ctx, GCM_TRUE);
 	}
@@ -1771,7 +1782,7 @@ void Scene::resetMaterialState(Renderer &renderer, MaterialState &state)
 	gcmContextData *ctx = renderer.context();
 	if (state.blend != BlendMode::Opaque && state.blend != BlendMode::AlphaTest)
 		applyBlend(ctx, BlendMode::Opaque);
-	applyAlphaTest(ctx, -1.0f, state);
+	applyAlphaTest(renderer, -1.0f, state);
 	applyCulling(renderer, false, state);
 	state.blend = BlendMode::Opaque;
 }
@@ -1844,7 +1855,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 					boundMaterial = nullptr;
 				}
 			}
-			applyAlphaTest(ctx, alphaTestCutoff(*item.node->material_), state);
+			applyAlphaTest(renderer, alphaTestCutoff(*item.node->material_), state);
 			applyCulling(renderer, item.node->material_->doubleSided, state);
 			if (shader != boundShader) {
 				// Constant registers are per program layout: set the light after each load.
@@ -1873,7 +1884,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 	}
 
 	if (passState) {
-		applyAlphaTest(ctx, -1.0f, state);
+		applyAlphaTest(renderer, -1.0f, state);
 		applyCulling(renderer, false, state);
 		rsxSetBlendEnable(ctx, GCM_FALSE);
 		rsxSetDepthWriteEnable(ctx, GCM_TRUE);
@@ -1907,7 +1918,7 @@ void Scene::beginSpotMask(Renderer &renderer, const Matrix4 &viewProj, const Poi
 	// Z-fail, both sides: behind a visible surface, back faces count up and front faces down;
 	// what is left non-zero has the surface between them, inside the cone. Without depth cull,
 	// which would drop the fragments that count.
-	applyAlphaTest(ctx, -1.0f, state);
+	applyAlphaTest(renderer, -1.0f, state);
 	applyCulling(renderer, true, state);
 	rsxSetColorMask(ctx, 0);
 	rsxSetDepthFunc(ctx, GCM_LESS);

@@ -109,7 +109,7 @@ public:
 	// top, each row ceil(w / 4) blocks, without padding. Layout as createWithLevels.
 	Result createCompressed(TextureFormat format, const void *const *levels, u32 levelCount, u32 width, u32 height,
 							TextureLayout layout = TextureLayout::Auto, const Sampler &sampler = Sampler());
-	// A render target: width x height, linear, one level, contents undefined until rendered.
+	// A render target: width x height, linear, one level, all zero until rendered.
 	// Renderer::setRenderTarget draws into it; bind() samples it (default sampler: nearest,
 	// clamped). The width and height must be the renderer's, the pitch its surfacePitch().
 	// tiled: in a tile region of its own (memory bank 0-3), which the RSX draws into and reads

@@ -107,6 +107,14 @@ enum class Id {
 	// DeferredSpot with the spot light's shadow (Scene::initSpotShadows).
 	//   uses as DeferredSpot, and spotShadowX-W, spotShadowParams, spotShadowMap
 	DeferredSpotShadow,
+	// Post-processing, used by PostProcess: full-screen quads (vertex positions in clip space)
+	// with nucleus_post.vcg, which passes texelSize and postParams on as interpolants.
+	// PostToneMap: sceneBuffer times the exposure through the tone curve, luma in alpha.
+	// PostFxaa: FXAA on ldrBuffer (luma in alpha). PostFill: postParams as the colour.
+	//   uses texelSize, postParams, and sceneBuffer or ldrBuffer
+	PostToneMap,
+	PostFxaa,
+	PostFill,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).
