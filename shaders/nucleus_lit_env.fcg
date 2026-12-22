@@ -1,0 +1,3 @@
+// nucleus_lit.fcg with ambient light from the sky and the environment's reflection.
+#define NUCLEUS_ENV
+#include "nucleus_lit.fcg"

@@ -262,6 +262,17 @@ public:
 	void setSky(const Texture *cubeMap, f32 intensity = 1.0f);
 	const Texture *sky() const { return sky_; }
 
+	// The environment reflected by materials with an envShader (drawn instead of their shader
+	// while one is set; BuiltinShaders LitEnv and its twins): a cube map in world space (usually
+	// the sky's, in 8 bits: half-float taps cost four times as much), looked up along each
+	// pixel's mirror direction, times the material's specular colour and strength, blurred by
+	// shininess (the mip level whose texels are about as wide as the highlight; at most 2 x 2
+	// texels a face). Those shaders also take the ambient light from above and below
+	// (Lighting::ambientGround). nullptr (the default): no reflection, and every material draws
+	// with its shader. The texture stays the caller's: keep it while it is set.
+	void setEnvironment(const Texture *cubeMap, f32 strength = 1.0f);
+	const Texture *environment() const { return env_; }
+
 	// Lights for every lit shader the scene draws; change them freely between frames.
 	Lighting &lighting() { return lighting_; }
 	const Lighting &lighting() const { return lighting_; }
@@ -345,7 +356,10 @@ private:
 	// Ambient and directional light in view space for the current frame, as the base pass
 	// fragment constants take them.
 	struct FrameLights {
-		f32 ambient[4];
+		f32 ambient[4];		// Lighting::ambient
+		f32 ambientMean[4];	// the mean of ambient and ambientGround (shaders taking ambientUp)
+		f32 ambientUp[4];	// half their difference
+		f32 env[3][4];		// view space -> world space rows; env[0][3]: reflection strength
 		f32 dirDirection[4];
 		f32 dirColor[4];
 		f32 deferredParams[4];	// P00, P11, (P22 - 1) / 2, P23 / 2
@@ -424,6 +438,14 @@ private:
 	bool skyReady_ = false;
 	const Texture *sky_ = nullptr;
 	f32 skyIntensity_ = 1.0f;
+	const Texture *env_ = nullptr;
+	f32 envStrength_ = 1.0f;
+	Texture blackCube_;	// bound as envMap without an environment
+	f32 envLod(f32 shininess) const;
+	ShaderProgram *baseShader(const Material &material) const
+	{
+		return env_ && material.envShader && material.envShader->valid() ? material.envShader : material.shader;
+	}
 	bool maskReady_ = false;
 	bool spotMasks_ = true;
 	Texture black_;		// 1 x 1, all zero: the light buffer in forward lighting

@@ -37,6 +37,9 @@ enum class BlendMode : u8 {
 // cone: BuiltinShaders LitSpot and its twins); nullptr: with lightShader, which lights them
 // as point lights unless it applies lightSpot itself.
 // AlphaBlend and Additive materials get no point light passes.
+// envShader: drawn instead of shader while the scene has an environment (Scene::setEnvironment):
+// BuiltinShaders LitEnv and its twins, the same with ambient light from above and below and the
+// environment's reflection. nullptr: shader, always (no reflection, flat ambient light).
 // blend: see BlendMode. Blended materials are drawn back to front by bounding sphere centre,
 // after every opaque and alpha-tested one; overlapping blended objects can still sort wrong.
 // doubleSided: drawn without face culling (the renderer's cull mode is ignored for it).
@@ -49,6 +52,7 @@ public:
 	ShaderProgram *shader = nullptr;
 	ShaderProgram *lightShader = nullptr;
 	ShaderProgram *spotShader = nullptr;
+	ShaderProgram *envShader = nullptr;
 	const Texture *diffuseMap = nullptr;	// not owned
 	const Texture *normalMap = nullptr;		// not owned
 	Color diffuse = Colors::White;

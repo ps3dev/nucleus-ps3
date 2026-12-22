@@ -268,10 +268,16 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 		r = black_.create(&black, 1, 1, whiteOptions);
 	if (ok(r))
 		r = flat_.create(&flat, 1, 1, whiteOptions);
+	if (ok(r)) {
+		static const u32 blackFace[4 * 4] = {};
+		const u32 *const faces[6] = { blackFace, blackFace, blackFace, blackFace, blackFace, blackFace };
+		r = blackCube_.createCube(faces, 4, whiteOptions);
+	}
 	if (!ok(r)) {
 		white_.release();
 		black_.release();
 		flat_.release();
+		blackCube_.release();
 		free(nodes_);
 		free(draws_);
 		free(casters_);
@@ -343,6 +349,8 @@ void Scene::release()
 	white_.release();
 	black_.release();
 	flat_.release();
+	blackCube_.release();
+	env_ = nullptr;
 	maskCone_.release();
 	maskShader_.release();
 	maskReady_ = false;
@@ -445,7 +453,8 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 	const Material *mat = node->material_;
 	if (mesh && mesh->valid() && mat && mat->shader && mat->shader->valid()) {
 		NUCLEUS_STAT(++stats_.candidates);
-		const bool skinned = mesh->skinned() && mat->shader->standardParams().skins();
+		const ShaderProgram *base = baseShader(*mat);
+		const bool skinned = mesh->skinned() && base->standardParams().skins();
 		const u32 rows = skinned ? mesh->jointCount() * 3 : 0;
 		Point3 centre;
 		f32 radius;
@@ -494,7 +503,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 			DrawItem &d = draws_[drawCount_++];
 			d.layer = layer;
 			d.key = d.layer == LayerBlended ? makeBackToFrontKey(depth)
-											: makeKey(mat->shader->id(), mat->id(), depth);
+											: makeKey(base->id(), mat->id(), depth);
 			d.node = node;
 			d.centre[0] = centre.getX();
 			d.centre[1] = centre.getY();
@@ -502,7 +511,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 			d.radius = radius;
 			d.palette = palette < 0 ? 0 : static_cast<u32>(palette);
 			d.jointCount = rows / 3;
-			d.deferred = deferredFrame_ && d.layer != LayerBlended && mat->shader->standardParams().readsLightBuffer();
+			d.deferred = deferredFrame_ && d.layer != LayerBlended && base->standardParams().readsLightBuffer();
 			if (skinned)
 				NUCLEUS_STAT(++stats_.skinned; stats_.joints += d.jointCount);
 		}
@@ -909,7 +918,8 @@ void Scene::drawGBuffer(Renderer &renderer, const Camera &camera)
 			continue;
 		const Material &mat = *item.node->material_;
 		// Normal-mapped when the material's own shader is (the same normal in every mode).
-		const bool normalMapped = mat.shader && mat.shader->standardParams().normalMap >= 0;
+		const ShaderProgram *base = mat.shader ? baseShader(mat) : nullptr;
+		const bool normalMapped = base && base->standardParams().normalMap >= 0;
 		const u32 variant = (item.layer == LayerAlphaTest ? 1 : 0) + (item.jointCount ? 2 : 0) + (normalMapped ? 4 : 0);
 		ShaderProgram *shader = spuFrame_ ? &deferred_.gbufferPacked[variant] : &deferred_.gbuffer[variant];
 		// The packed target's alpha holds shininess, which rules out the alpha test: its shader
@@ -1635,7 +1645,17 @@ void Scene::prepareLights(const Camera &camera, const Matrix4 &view)
 	f.deferredParams[1] = projection.getCol1().getY();
 	f.deferredParams[2] = (projection.getCol2().getZ() - 1.0f) * 0.5f;
 	f.deferredParams[3] = projection.getCol3().getZ() * 0.5f;
-	setColor(f.ambient, lighting_.ambient, 1.0f);
+	const Color &above = lighting_.ambient, &below = lighting_.ambientGround;
+	setColor(f.ambient, above, 1.0f);
+	setColor(f.ambientMean, Color((above.r + below.r) * 0.5f, (above.g + below.g) * 0.5f, (above.b + below.b) * 0.5f),
+			 1.0f);
+	setColor(f.ambientUp, Color((above.r - below.r) * 0.5f, (above.g - below.g) * 0.5f, (above.b - below.b) * 0.5f),
+			 1.0f);
+	// Rows from view space into world space: the columns of the view's rotation.
+	const Matrix3 rotation = view.getUpper3x3();
+	setVector(f.env[0], rotation.getCol0(), env_ ? envStrength_ : 0.0f);
+	setVector(f.env[1], rotation.getCol1(), 0.0f);
+	setVector(f.env[2], rotation.getCol2(), 0.0f);
 
 	// Shaders want the direction towards the light; a zero direction would make NaNs.
 	const DirectionalLight &d = lighting_.directional;
@@ -1653,7 +1673,10 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 {
 	const ShaderProgram::StandardParams &p = shader.standardParams();
 	const FrameLights &f = frameLights_;
-	shader.setFragmentConst(ctx, p.ambientColor, f.ambient);
+	shader.setFragmentConst(ctx, p.ambientColor, p.ambientUp ? f.ambientMean : f.ambient);
+	shader.setFragmentConst(ctx, p.ambientUp, f.ambientUp);
+	for (u32 i = 0; i < 3; ++i)
+		shader.setFragmentConst(ctx, p.env[i], f.env[i]);
 	shader.setFragmentConst(ctx, p.dirLightDirection, f.dirDirection);
 	shader.setFragmentConst(ctx, p.dirLightColor, f.dirColor);
 	shader.setFragmentConst(ctx, p.deferredParams, f.deferredParams);
@@ -1695,6 +1718,10 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 															: deferred_.lightBuffer)
 						   : black_)
 				.bind(renderer, static_cast<u32>(p.lightBuffer));
+		if (p.envMap >= 0)
+			(env_ ? *env_ : blackCube_).bind(renderer, static_cast<u32>(p.envMap));
+		if (p.envLod)
+			shader.setVertexConst(ctx, p.envLod, Vector4(envLod(mat->shininess), 0.0f, 0.0f, 0.0f));
 		boundMaterial = mat;
 	}
 	if (item.jointCount)
@@ -1729,7 +1756,7 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 	bool background = false;
 	for (u32 i = 0; i < drawCount_; ++i) {
 		const Material &mat = *draws_[i].node->material_;
-		ShaderProgram *shader = mat.shader;
+		ShaderProgram *shader = baseShader(mat);
 
 		if (!background && draws_[i].layer == LayerBlended) {
 			drawBackground(renderer, state, view, projection);	// blended objects go over it
@@ -1765,6 +1792,29 @@ void Scene::setSky(const Texture *cubeMap, f32 intensity)
 {
 	sky_ = cubeMap && cubeMap->cube() ? cubeMap : nullptr;
 	skyIntensity_ = intensity > 0.0f ? intensity : 0.0f;
+}
+
+void Scene::setEnvironment(const Texture *cubeMap, f32 strength)
+{
+	env_ = cubeMap && cubeMap->cube() ? cubeMap : nullptr;
+	envStrength_ = strength > 0.0f ? strength : 0.0f;
+}
+
+// A Blinn-Phong highlight of exponent s is about sqrt(2 / s) radians wide; a level-0 texel of a
+// cube map size texels wide spans about (pi / 2) / size. The level whose texels match:
+// log2(size * sqrt(2 / s) * 2 / pi) = log2(size) - 0.15 - log2(s) / 2, no blurrier than 2 x 2
+// texels a face (1 x 1 would make each face one flat colour).
+f32 Scene::envLod(f32 shininess) const
+{
+	if (!env_)
+		return 0.0f;
+	const f32 size = static_cast<f32>(env_->width());
+	f32 maxLod = log2f(size) - 1.0f;
+	if (maxLod > static_cast<f32>(env_->levels() - 1))
+		maxLod = static_cast<f32>(env_->levels() - 1);
+	f32 lod = log2f(size) - 0.15f - 0.5f * log2f(shininess > 1.0f ? shininess : 1.0f);
+	lod = lod > maxLod ? maxLod : lod;
+	return lod > 0.0f ? lod : 0.0f;
 }
 
 // Where nothing was drawn the depth buffer still holds the far plane: a quad there, depth test

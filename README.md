@@ -27,7 +27,8 @@ tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        a sky, bloom and tone mapping, a benchmark tour; 3D hums at the lights
+                        a sky it reflects, bloom and tone mapping, a benchmark tour; 3D hums
+                        at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
@@ -237,8 +238,9 @@ Each frame, `run()`:
     with tangents.
 - `ShaderProgram` is a Cg vertex and fragment pair.
   - `BuiltinShaders::load()` loads the built-ins: `Unlit`, `Normals`, `Lit` (ambient +
-    directional), `LitPoint` (one point light), `LitSpot` (one spot light), `LitNormalMap`,
-    `LitPointNormalMap` and `LitSpotNormalMap` (with a tangent-space normal map), and their
+    directional), `LitEnv` (+ sky ambient and the environment's reflection), `LitPoint` (one
+    point light), `LitSpot` (one spot light), `LitNormalMap`, `LitPointNormalMap`,
+    `LitSpotNormalMap` and `LitEnvNormalMap` (with a tangent-space normal map), and their
     `*Skinned` variants.
   - `load(name, vpo, fpo)` loads programs compiled with `rsx-cgc -bin`; `compile()` compiles Cg
     source on the console.
@@ -270,9 +272,14 @@ The scene fills these constants when a program declares them, matched by name:
 | `normalMap` (`sampler2D`) | fragment | per material, else flat; bound biased, reads -1..1 |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; w = 1 / range² |
 | `lightSpot` | vertex | per spot light pass: the cone, xyz = direction · a, w = b |
-| `ambientColor`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
+| `ambientColor`, `ambientUp`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |
+| `envX`-`envZ`, `envMap` (`samplerCUBE`) | fragment | per frame: view → world rows, x.w = strength |
+| `envLod` | vertex | per material: the environment's mip level |
 | `lightBuffer` (`sampler2D`), `deferredParams` | fragment | deferred: the point light sum |
 | `joints[384]` (`float4`) | vertex | per skinned draw: a 3x4 matrix per joint |
+
+With `ambientUp`, `ambientColor` is the mean of `Lighting::ambient` and `ambientGround` and
+`ambientUp` half their difference.
 
 Meshes bind `POSITION`, `NORMAL`, `COLOR0`, `TEXCOORD0`, and `TANGENT` when they have tangents;
 skinned ones also `BLENDWEIGHT` and `BLENDINDICES`. Fragment constants are patched into the
@@ -297,13 +304,24 @@ ucode once per frame: keep per-object data in vertex constants.
   after the opaque objects fills only the pixels nothing covers, 2 cycles each (in camera_demo's
   field view, mostly sky above, 0.03 ms more than the clear colour). `Textures::createSky()`
   generates one: a gradient from the ground through the horizon to the zenith, and a sun whose
-  disc is bright enough (16 by default) to bloom.
+  disc is bright enough (16 by default) to bloom; mipmapped, in half floats or (`halfFloat`
+  false) 8 bits.
+- `Scene::setEnvironment(cubeMap, strength)` gives the scene an environment: materials with an
+  `envShader` (`LitEnv` and its twins) draw with it instead of `shader`, reflecting the cube map
+  times their specular colour and `strength`, blurred by shininess (the mip level as wide as
+  the highlight), and taking ambient light from above and below. Use an 8-bit copy: half-float
+  taps cost four times as much. The environment shaders cost 4 more cycles (5 with a normal
+  map): 0.56 ms in camera_demo's close view, with a 128 x 128 8-bit sky on the shapes and the
+  fence (the floor keeps `Lit`). Without an environment, or without an `envShader`, nothing
+  changes and nothing is paid.
 
 ### Lighting
 
-`Scene::lighting()` holds `ambient`, one `directional` light and up to `kMaxPointLights` (256)
-point lights. A point light has a position, colour, intensity and range, and can follow a node.
-Its falloff `(1 - (d / range)²)²` reaches zero at the range.
+`Scene::lighting()` holds `ambient` and `ambientGround` (the light from above and from below,
+blended by how far a surface faces up in the environment shaders; the others take `ambient`),
+one `directional` light and up to `kMaxPointLights` (256) point lights. A point light has a
+position, colour, intensity and range, and can follow a node. Its falloff `(1 - (d / range)²)²`
+reaches zero at the range.
 
 A point light with `spotAngle` > 0 is a spot light: it shines along `direction` (turned with its
 node), fully inside `spotAngle · (1 - spotSoftness)` of the axis and fading to nothing at
@@ -418,8 +436,9 @@ post_.apply(renderer());	// then the overlay, untouched by it
   `apply()`: 1.8 ms with bloom, 0.8 ms with tone mapping alone, in every view.
 
 camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, tone mapping alone, off;
-Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky. `--no-post`,
-`--no-bloom`, `--fxaa` and `--no-sky` set how it starts.
+Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky, its
+reflection and its ambient light. `--no-post`, `--no-bloom`, `--fxaa` and `--no-sky` set how it
+starts.
 
 ### Models
 

@@ -65,7 +65,12 @@ struct PointLight {
 // into the base pass shader once per frame, each point light gets its own pass (see Scene and
 // ShaderProgram::StandardParams).
 struct Lighting {
+	// Ambient light from above and from below: a surface drawn with an environment shader
+	// (Material::envShader, while the scene has an environment) gets a blend by how far its
+	// normal faces up (world y), as under a sky; other shaders take ambient alone. The same
+	// colour in both: flat ambient light.
 	Color ambient = Color(0.08f, 0.08f, 0.1f);
+	Color ambientGround = Color(0.08f, 0.08f, 0.1f);
 	DirectionalLight directional;
 	PointLight points[kMaxPointLights];
 };

@@ -43,12 +43,13 @@ void main(float3 position : POSITION,
 		  out float3 oScreen : TEXCOORD2,
 #endif
 		  uniform float4 uvTransform,
+		  uniform float4 envLod,
 		  out float4 oPosition : POSITION,
 		  out float3 oViewPos : TEXCOORD0,
 		  out float3 oNormal : TEXCOORD1,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
-		  out float3 oUv : TEXCOORD5,
+		  out float4 oUv : TEXCOORD5,
 		  out float4 oDiffuse : COLOR0,
 		  out float4 oSpecular : COLOR1)
 {
@@ -86,7 +87,7 @@ void main(float3 position : POSITION,
 					  1.0f);
 	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
 #endif
-	oUv = float3(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w);
+	oUv = float4(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w, envLod.x);
 #ifndef NUCLEUS_SPOT
 	oScreen = float3((oPosition.w + oPosition.x) * 0.5f, (oPosition.w - oPosition.y) * 0.5f, oPosition.w);
 #endif

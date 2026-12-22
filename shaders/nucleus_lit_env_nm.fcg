@@ -1,0 +1,4 @@
+// nucleus_lit_env.fcg with a normal map (nucleus_normal_map.cgh).
+#define NUCLEUS_ENV
+#define NUCLEUS_NORMAL_MAP
+#include "nucleus_lit.fcg"

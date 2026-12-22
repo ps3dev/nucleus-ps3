@@ -59,6 +59,15 @@ enum class Id {
 	LitSpotSkinned,
 	LitSpotNormalMap,
 	LitSpotNormalMapSkinned,
+	// Environment variants (Material::envShader) of Lit, LitSkinned, LitNormalMap and
+	// LitNormalMapSkinned, drawn instead of them while the scene has an environment
+	// (Scene::setEnvironment): ambient light from above and from below (Lighting::ambientGround)
+	// and the environment's reflection. 4 more fragment cycles (5 with a normal map).
+	//   uses as their twins, and envLod, ambientUp, envX-Z, envMap
+	LitEnv,
+	LitEnvSkinned,
+	LitEnvNormalMap,
+	LitEnvNormalMapSkinned,
 	// Deferred lighting, used by the scene renderer itself (Scene::initDeferred loads them).
 	// G-buffer pass: the Lit vertex programs with a fragment program writing normal and
 	// shininess (depth goes to the depth buffer); the Alpha variants also write the surface

@@ -59,7 +59,10 @@ public:
 
 		// Fragment program, per frame, view space (see Lighting). Colours are premultiplied
 		// by intensity; a disabled light has colour 0.
-		rsxProgramConst *ambientColor = nullptr;		// float4: rgb
+		// float4: rgb, the mean of the ambient light from above and from below; ambientUp: half
+		// the difference (above minus below), by the normal's world up (envY, below).
+		rsxProgramConst *ambientColor = nullptr;
+		rsxProgramConst *ambientUp = nullptr;
 		rsxProgramConst *dirLightDirection = nullptr;	// float4: xyz unit vector towards the light
 		rsxProgramConst *dirLightColor = nullptr;		// float4: rgb
 		// Fragment program, per frame: P00, P11 (the projection's x and y scale), (P22 - 1) / 2,
@@ -89,9 +92,20 @@ public:
 		rsxProgramConst *spotShadow[4] = {};
 		rsxProgramConst *spotShadowParams = nullptr;
 		s32 spotShadowMap = -1;
+		// The environment's reflection (Scene::setEnvironment). Fragment program, per frame: the
+		// rows from view space into world space (envY.xyz: world up in view space, also for the
+		// ambient light), envX.w the strength (0 without an environment). Fragment texture
+		// unit of samplerCUBE envMap: the environment, a black cube without one; -1 when absent.
+		// Vertex program, per material: envLod.x, the mip level for the material's shininess.
+		rsxProgramConst *env[3] = {};
+		s32 envMap = -1;
+		rsxProgramConst *envLod = nullptr;
 
 		// Takes the ambient and directional light (fragment constants, patched once per frame).
-		bool usesLighting() const { return ambientColor || dirLightDirection || dirLightColor || deferredParams; }
+		bool usesLighting() const
+		{
+			return ambientColor || ambientUp || dirLightDirection || dirLightColor || deferredParams || env[0];
+		}
 		// Takes deferred point lighting from the light buffer: such a material's opaque and
 		// alpha-tested draws go through the G-buffer in deferred lighting.
 		bool readsLightBuffer() const { return lightBuffer >= 0; }

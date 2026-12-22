@@ -232,8 +232,9 @@ Result load(Texture &texture, const void *data, u32 size, const TextureOptions &
 // The same from a file, e.g. "/dev_hdd0/game/<id>/USRDIR/stone.dds": PNG, JPEG or DDS (up to
 // 64 MB), told by its first bytes.
 Result loadFile(Texture &texture, const char *path, const TextureOptions &options = TextureOptions());
-// A sky cube map (Texture::createCubeHalf, Scene::setSky): a gradient from the horizon to the
-// zenith above, to the ground below, and a sun with a glow around it.
+// A sky cube map (Texture::createCubeHalf, mipmapped; Scene::setSky, Scene::setEnvironment): a
+// gradient from the horizon to the zenith above, to the ground below, and a sun with a glow
+// around it.
 struct SkyDesc {
 	Color zenith = Color(0.10f, 0.22f, 0.55f);
 	Color horizon = Color(0.62f, 0.70f, 0.82f);
@@ -244,6 +245,9 @@ struct SkyDesc {
 	f32 sunRadius = 1.5f;		// degrees
 	f32 glow = 0.4f;			// the glow around the sun, at its edge
 	f32 glowFalloff = 24.0f;	// how quickly the glow fades with the angle (larger: smaller)
+	// Half floats: the sun stays brighter than 1 and blooms. false: A8R8G8B8, everything clamped
+	// to 1, for reflections (Scene::setEnvironment): a quarter of the cost per texel fetched.
+	bool halfFloat = true;
 };
 Result createSky(Texture &texture, u32 size, const SkyDesc &desc = SkyDesc());
 // width x height with every mip level a different solid colour: red, orange, yellow, green,

@@ -15,6 +15,13 @@
 // themselves); shadowCascade1-3 are each the change to the next. shadowFade: distance fade,
 // saturate(d * x + y). tex2Dproj on the depth texture compares: 1 lit, 0 in shadow. Without
 // shadows all of it is zero and shadowMap is a white texture: 1.
+// NUCLEUS_ENV (nucleus_lit_env.fcg, Scene::setEnvironment): ambient light from the sky and the
+// environment's reflection. ambientColor is then the mean of the light from above and from below,
+// ambientUp half their difference, so a normal facing up (envY.xyz, world up in view space) gets
+// the light from above and one facing down the light from below. envMap is a cube map in world
+// space, envX, envY and envZ.xyz the rows from view space into world space, envX.w the strength;
+// the mirror direction looks it up at the mip level uvs.w (from the shininess, nucleus_lit.vcg),
+// times the material's specular colour.
 // NUCLEUS_NORMAL_MAP (nucleus_lit_nm.fcg): the normal from the normal map; the shadow lookup
 // keeps the interpolated one (nucleus_normal_map.cgh).
 
@@ -22,7 +29,7 @@
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
-		  float3 uvs : TEXCOORD5,	// uv, shininess
+		  float4 uvs : TEXCOORD5,	// uv, shininess, environment mip level
 		  float4 materialDiffuse : COLOR0,
 		  float4 materialSpecular : COLOR1,
 		  float3 screen : TEXCOORD2,
@@ -34,6 +41,13 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D lightBuffer,
 		  uniform float4 ambientColor,
+#ifdef NUCLEUS_ENV
+		  uniform float4 ambientUp,
+		  uniform float4 envX,
+		  uniform float4 envY,
+		  uniform float4 envZ,
+		  uniform samplerCUBE envMap,
+#endif
 		  uniform float4 dirLightDirection,
 		  uniform float4 dirLightColor,
 		  uniform sampler2D shadowMap,
@@ -74,7 +88,17 @@ void main(float3 viewPos : TEXCOORD0,
 	float4 points = tex2Dproj(lightBuffer, screen);	// halved
 
 	float4 albedo = materialDiffuse * tex2D(diffuseMap, uv);
+#ifdef NUCLEUS_ENV
+	float3 ambient = ambientColor.rgb + dot(n, envY.xyz) * ambientUp.rgb;
+	float3 diffuse = points.rgb * 2.0f + ambient + k.y * dirLightColor.rgb;
+	// The mirror direction (any length will do for a cube map), into world space.
+	float3 r = dot(n, v) * 2.0f * n - v;
+	float3 rw = float3(dot(r, envX.xyz), dot(r, envY.xyz), dot(r, envZ.xyz));
+	float3 env = texCUBElod(envMap, float4(rw, uvs.w)).rgb;
+	float3 specular = k.z * dirLightColor.rgb + points.a * 2.0f + env * envX.w;
+#else
 	float3 diffuse = points.rgb * 2.0f + ambientColor.rgb + k.y * dirLightColor.rgb;
 	float3 specular = k.z * dirLightColor.rgb + points.a * 2.0f;
+#endif
 	oColor = float4(albedo.rgb * diffuse + materialSpecular.rgb * specular, albedo.a);
 }

@@ -45,8 +45,9 @@
 //   into the back buffer); Select + D-pad up/down changes the exposure. --no-post: starts off;
 //   --no-bloom: with tone mapping alone; --fxaa: with FXAA.
 //   Sky (Scene::setSky): a generated sky cube map with the sun where the directional light comes
-//   from, bright enough to bloom. Select + D-pad left toggles it (off: the clear colour);
-//   --no-sky starts without it.
+//   from, bright enough to bloom; the scene reflects it (Scene::setEnvironment) and takes its
+//   ambient light from it (bluish from above, the ground's colour from below). Select + D-pad
+//   left toggles all of it (off: the clear colour, flat ambient light); --no-sky starts without it.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -151,6 +152,18 @@ public:
 	void setMusic(const char *path) { musicPath_ = path; }
 	void setNoSky() { skyOn_ = false; }
 
+	// The sky behind the scene, reflected by it, and its ambient light: bluish from above, the
+	// ground's colour from below. Off: the clear colour, no reflection, flat ambient light.
+	void applySky()
+	{
+		const bool on = skyOn_ && skyTex_.valid();
+		scene_.setSky(on ? &skyTex_ : nullptr);
+		scene_.setEnvironment(on && envTex_.valid() ? &envTex_ : nullptr, kReflection);
+		Lighting &lighting = scene_.lighting();
+		lighting.ambient = on ? Color(0.05f, 0.06f, 0.09f) : Color(0.06f, 0.06f, 0.08f);
+		lighting.ambientGround = on ? Color(0.05f, 0.045f, 0.04f) : lighting.ambient;
+	}
+
 protected:
 	Result onInit() override
 	{
@@ -170,6 +183,10 @@ protected:
 			r = BuiltinShaders::load(litSpot_, BuiltinShaders::Id::LitSpot);
 		if (ok(r))
 			r = BuiltinShaders::load(litSpotNormalMap_, BuiltinShaders::Id::LitSpotNormalMap);
+		if (ok(r))
+			r = BuiltinShaders::load(litEnv_, BuiltinShaders::Id::LitEnv);
+		if (ok(r))
+			r = BuiltinShaders::load(litEnvNormalMap_, BuiltinShaders::Id::LitEnvNormalMap);
 		if (ok(r))
 			r = createMeshes();
 		if (ok(r))
@@ -201,18 +218,6 @@ protected:
 			r = scene_.initSpotShadows(renderer(), 512, spotMaps_);
 		if (!ok(r))
 			return r;
-		// The sky, its sun where the directional light comes from.
-		{
-			Textures::SkyDesc sky;
-			const Vector3 toSun = -normalize(scene_.lighting().directional.direction);
-			sky.sunDirection[0] = toSun.getX();
-			sky.sunDirection[1] = toSun.getY();
-			sky.sunDirection[2] = toSun.getZ();
-			if (ok(Textures::createSky(skyTex_, 256, sky)))
-				scene_.setSky(skyOn_ ? &skyTex_ : nullptr);
-			else
-				printf("camera_demo: no sky\n");
-		}
 		// Post-processing: without it the frame goes straight into the back buffer.
 		if (ok(post_.init(renderer())))
 			applyPostMode();
@@ -234,8 +239,10 @@ protected:
 		shapeMat_.specular = Color(0.9f, 0.9f, 0.9f);
 		shapeMat_.shininess = shininess_;
 		warmMat_.shader = &lit_;
+		warmMat_.envShader = &litEnv_;
 		warmMat_.diffuse = Color(1.0f, 0.75f, 0.45f);
 		coolMat_.shader = &lit_;
+		coolMat_.envShader = &litEnv_;
 		coolMat_.diffuse = Color(0.55f, 0.75f, 1.0f);
 		// Point and spot lights: each lit material draws one additive pass per light that reaches it.
 		for (Material *m : { &floorMat_, &shapeMat_, &warmMat_, &coolMat_, &fenceMat_ }) {
@@ -243,6 +250,7 @@ protected:
 			m->spotShader = &litSpot_;
 		}
 		fenceMat_.shader = &lit_;
+		fenceMat_.envShader = &litEnv_;
 		fenceMat_.diffuseMap = &fenceTex_;
 		fenceMat_.uvTransform = Vector4(8.0f, 1.25f, 0.0f, 0.0f);	// 32 x 5 cells
 		fenceMat_.blend = BlendMode::AlphaTest;
@@ -271,6 +279,20 @@ protected:
 		r = buildScene();
 		if (!ok(r))
 			return r;
+		// The sky, its sun where the directional light (set by buildScene) comes from.
+		{
+			Textures::SkyDesc sky;
+			const Vector3 toSun = -normalize(scene_.lighting().directional.direction);
+			sky.sunDirection[0] = toSun.getX();
+			sky.sunDirection[1] = toSun.getY();
+			sky.sunDirection[2] = toSun.getZ();
+			if (!ok(Textures::createSky(skyTex_, 256, sky)))
+				printf("camera_demo: no sky\n");
+			sky.halfFloat = false;	// the reflected copy: 8 bits fetch faster
+			if (!ok(Textures::createSky(envTex_, 128, sky)))
+				printf("camera_demo: no environment\n");
+			applySky();
+		}
 		startHums();
 
 		camera_.setPerspective(degToRad(60.0f), renderer().aspectRatio(), 0.1f, 200.0f);
@@ -399,9 +421,12 @@ protected:
 		floorTex_.release();
 		floorNormalTex_.release();
 		skyTex_.release();
+		envTex_.release();
 		for (Mesh &m : meshes_)
 			m.release();
 		litPointNormalMap_.release();
+		litEnvNormalMap_.release();
+		litEnv_.release();
 		litSpotNormalMap_.release();
 		litSpot_.release();
 		litNormalMap_.release();
@@ -431,7 +456,7 @@ protected:
 			continueDump();
 		if (in.pressed(BtnLeft) && in.held(BtnSelect)) {
 			skyOn_ = !skyOn_;
-			scene_.setSky(skyOn_ && skyTex_.valid() ? &skyTex_ : nullptr);
+			applySky();
 		} else if (in.pressed(BtnLeft) && dumpStep_ < 0) {
 			// forward -> deferred -> deferred-spu lit by the GPU (the packed G-buffer, for comparing;
 			// debug builds) -> deferred-spu (when available)
@@ -838,6 +863,9 @@ private:
 			m->lightShader = normalMaps ? &litPointNormalMap_ : &litPoint_;
 			m->spotShader = normalMaps ? &litSpotNormalMap_ : &litSpot_;
 		}
+		// The sky's reflection on the shapes, not on the floor: it fills most of the screen up
+		// close, and its dull specular would show next to nothing of it (flat ambient light).
+		shapeMat_.envShader = normalMaps ? &litEnvNormalMap_ : &litEnv_;
 		floorMat_.normalMap = &floorNormalTex_;
 		shapeMat_.normalMap = &gridNormalTex_;
 	}
@@ -935,7 +963,8 @@ private:
 
 		// Lights. The directional light comes from above, slightly from the front left.
 		Lighting &lighting = scene_.lighting();
-		lighting.ambient = Color(0.06f, 0.06f, 0.08f);
+		lighting.ambient = Color(0.06f, 0.06f, 0.08f);	// applySky() sets it with the sky
+		lighting.ambientGround = lighting.ambient;
 		lighting.directional.direction = Vector3(0.35f, -1.0f, -0.45f);
 		lighting.directional.color = Color(1.0f, 0.95f, 0.85f);
 		lighting.directional.intensity = 0.6f;
@@ -1049,9 +1078,13 @@ private:
 	ShaderProgram litPointNormalMap_;
 	ShaderProgram litSpot_;
 	ShaderProgram litSpotNormalMap_;
+	ShaderProgram litEnv_;			// with the sky: its reflection and ambient light
+	ShaderProgram litEnvNormalMap_;
 	Mesh meshes_[MeshCount];
 	Texture floorTex_;
 	Texture skyTex_;
+	Texture envTex_;	// the sky for reflections: 8 bits, 128 x 128
+	static constexpr f32 kReflection = 0.15f;
 	bool skyOn_ = true;
 	Texture gridTex_;
 	Texture gridNormalTex_;

@@ -159,6 +159,7 @@ Result ShaderProgram::finishSetup()
 	standard_.lightSpot = vertexConst("lightSpot");
 	standard_.viewScale = vertexConst("viewScale");
 	standard_.ambientColor = fragmentConst("ambientColor");
+	standard_.ambientUp = fragmentConst("ambientUp");
 	standard_.dirLightDirection = fragmentConst("dirLightDirection");
 	standard_.dirLightColor = fragmentConst("dirLightColor");
 	standard_.deferredParams = fragmentConst("deferredParams");
@@ -179,6 +180,11 @@ Result ShaderProgram::finishSetup()
 	standard_.spotShadow[3] = vertexConst("spotShadowW");
 	standard_.spotShadowParams = vertexConst("spotShadowParams");
 	standard_.spotShadowMap = textureUnit("spotShadowMap");
+	standard_.env[0] = fragmentConst("envX");
+	standard_.env[1] = fragmentConst("envY");
+	standard_.env[2] = fragmentConst("envZ");
+	standard_.envMap = textureUnit("envMap");
+	standard_.envLod = vertexConst("envLod");
 
 	static u16 nextId = 1;
 	id_ = nextId++;

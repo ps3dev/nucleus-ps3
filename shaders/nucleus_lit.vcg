@@ -11,6 +11,8 @@
 // divided by w): not in the spot light pass, which has the cone there. The material's specular colour goes out as COLOR1, its
 // shininess as TEXCOORD5.z beside the uv (the normal-map variants use every TEXCOORD).
 // uvTransform scales (xy) and offsets (zw) the mesh UVs for the diffuse map, as in Unlit.
+// envLod.x: the mip level of the environment's reflection for the material's shininess, passed on
+// as TEXCOORD5.w (the scene computes it per material).
 // NUCLEUS_NORMAL_MAP (nucleus_lit_nm.vcg): also the view-space tangent and bitangent as
 // TEXCOORD6 and TEXCOORD7, and the normal normalized (nucleus_normal_map.cgh).
 // NUCLEUS_SPOT (nucleus_lit_spot.vcg, for the spot light pass): also the cone (lightSpot) as
@@ -46,12 +48,13 @@ void main(float3 position : POSITION,
 		  out float3 oScreen : TEXCOORD2,
 #endif
 		  uniform float4 uvTransform,
+		  uniform float4 envLod,
 		  out float4 oPosition : POSITION,
 		  out float3 oViewPos : TEXCOORD0,
 		  out float3 oNormal : TEXCOORD1,
 		  out float4 oLightPosition : TEXCOORD3,
 		  out float4 oLightColor : TEXCOORD4,
-		  out float3 oUv : TEXCOORD5,
+		  out float4 oUv : TEXCOORD5,
 		  out float4 oDiffuse : COLOR0,
 		  out float4 oSpecular : COLOR1)
 {
@@ -76,7 +79,7 @@ void main(float3 position : POSITION,
 					  1.0f);
 	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
 #endif
-	oUv = float3(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w);
+	oUv = float4(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w, envLod.x);
 #ifndef NUCLEUS_SPOT
 	oScreen = float3((oPosition.w + oPosition.x) * 0.5f, (oPosition.w - oPosition.y) * 0.5f, oPosition.w);
 #endif

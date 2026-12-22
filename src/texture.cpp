@@ -1063,9 +1063,26 @@ Result createSky(Texture &texture, u32 size, const SkyDesc &desc)
 				out[2] = c[2];
 				out[3] = 1.0f;
 			}
-	Sampler sampler;
-	sampler.filter = TextureFilter::Bilinear;
-	const Result r = texture.createCubeHalf(faces, size, false, sampler);
+	// Mipmapped for reflections (Scene::setEnvironment): blurrier levels for duller surfaces.
+	Result r;
+	if (desc.halfFloat) {
+		r = texture.createCubeHalf(faces, size, true, Sampler());
+	} else {
+		// A8R8G8B8 in place: each texel's four floats become one u32 at the front of its face.
+		u32 *argb[6];
+		for (u32 f = 0; f < 6; ++f) {
+			argb[f] = reinterpret_cast<u32 *>(faces[f]);
+			for (u32 i = 0; i < size * size; ++i) {
+				u32 c[3];
+				for (u32 k = 0; k < 3; ++k) {
+					const f32 x = faces[f][i * 4 + k];
+					c[k] = x >= 1.0f ? 255u : x <= 0.0f ? 0u : static_cast<u32>(x * 255.0f + 0.5f);
+				}
+				argb[f][i] = 0xff000000u | (c[0] << 16) | (c[1] << 8) | c[2];
+			}
+		}
+		r = texture.createCube(argb, size);
+	}
 	free(all);
 	return r;
 }

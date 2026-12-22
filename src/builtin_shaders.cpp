@@ -20,6 +20,8 @@
 #include "nucleus_gbuffer_packed_clear_fpo.h"
 #include "nucleus_gbuffer_packed_fpo.h"
 #include "nucleus_gbuffer_packed_nm_fpo.h"
+#include "nucleus_lit_env_fpo.h"
+#include "nucleus_lit_env_nm_fpo.h"
 #include "nucleus_lit_fpo.h"
 #include "nucleus_lit_nm_fpo.h"
 #include "nucleus_lit_nm_vpo.h"
@@ -87,6 +89,14 @@ Result load(ShaderProgram &program, Id id)
 		return program.load("lit_spot_nm", nucleus_lit_spot_nm_vpo, nucleus_lit_spot_nm_fpo);
 	case Id::LitSpotNormalMapSkinned:
 		return program.load("lit_spot_nm_skinned", nucleus_lit_skinned_spot_nm_vpo, nucleus_lit_spot_nm_fpo);
+	case Id::LitEnv:
+		return program.load("lit_env", nucleus_lit_vpo, nucleus_lit_env_fpo);
+	case Id::LitEnvSkinned:
+		return program.load("lit_env_skinned", nucleus_lit_skinned_vpo, nucleus_lit_env_fpo);
+	case Id::LitEnvNormalMap:
+		return program.load("lit_env_nm", nucleus_lit_nm_vpo, nucleus_lit_env_nm_fpo);
+	case Id::LitEnvNormalMapSkinned:
+		return program.load("lit_env_nm_skinned", nucleus_lit_skinned_nm_vpo, nucleus_lit_env_nm_fpo);
 	case Id::GBuffer:
 		return program.load("gbuffer", nucleus_lit_vpo, nucleus_gbuffer_fpo);
 	case Id::GBufferAlpha:
