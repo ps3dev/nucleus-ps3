@@ -415,16 +415,16 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
 scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 57d5fc4; post-processing (bloom,
-tone mapping and fog) adds 2.55 ms in every view. The table was measured without ambient
-occlusion, which adds 0.1–0.3 ms:
+tone mapping and fog) adds 2.55 ms in every view. With ambient occlusion in DeferredSpu (Forward
+and Deferred read its white texture):
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 13.7 ms | 8.8 ms | 7.2 ms |
-| row (the start view) | 16.7 ms | 12.7 ms | 8.4 ms |
-| fence (low, under the spots) | 17.4 ms | 16.6 ms | 9.7 ms |
-| overview (from high above) | 11.8 ms | 10.3 ms | 8.1 ms |
-| close (low over the floor, in the cones) | 24.7 ms | 22.0 ms | 12.2 ms |
+| field (43 lights in view) | 13.8 ms | 8.8 ms | 7.3 ms |
+| row (the start view) | 16.8 ms | 12.8 ms | 8.5 ms |
+| fence (low, under the spots) | 17.8 ms | 16.7 ms | 9.9 ms |
+| overview (from high above) | 11.8 ms | 10.4 ms | 8.2 ms |
+| close (low over the floor, in the cones) | 24.8 ms | 22.1 ms | 12.3 ms |
 
 DeferredSpu holds 60 Hz in every view, post-processing included. In the field view, Deferred
 is G-buffer 1.0 + lights 4.8 + shading 3.0 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
