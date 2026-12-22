@@ -21,6 +21,7 @@ namespace nucleus {
 class Camera;
 class Material;
 class Mesh;
+class ParticleSystem;
 class Renderer;
 class ShaderProgram;
 
@@ -118,6 +119,7 @@ struct SceneStats {
 	u32 spuTimeouts = 0;		// jobs that gave up waiting for the GPU
 	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
 	f32 spuWaitMs = -1.0f;		// time the jobs waited for the G-buffer, summed (about)
+	f32 gpuParticlesMs = -1.0f;	// GPU time of the particle systems' quads (part of the total)
 	f32 spuAoMs = -1.0f;		// SPU time of the AO jobs (setAmbientOcclusion), summed; -1: none ran
 };
 
@@ -293,6 +295,13 @@ public:
 	void setAmbientOcclusion(const AmbientOcclusion *ao);
 	bool ambientOcclusion() const { return aoOn_; }
 
+	// Particle systems the scene steps (their SPU jobs, submitted at the start of render) and
+	// draws (after the blended objects, in the order added), up to kMaxParticleSystems. Not
+	// owned: remove a system before releasing it. False when full or already added.
+	static constexpr u32 kMaxParticleSystems = 8;
+	bool addParticles(ParticleSystem *system);
+	void removeParticles(ParticleSystem *system);
+
 	// Lights for every lit shader the scene draws; change them freely between frames.
 	Lighting &lighting() { return lighting_; }
 	const Lighting &lighting() const { return lighting_; }
@@ -451,6 +460,7 @@ private:
 	bool backgroundReady_ = false;
 	u32 baseDepthFunc_ = GCM_LESS;		// the base pass's depth test (LEQUAL after a G-buffer)
 	void drawBackground(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
+	void drawParticles(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
 	ShaderProgram skyShader_;	// Sky
 	rsxProgramConst *skyMatrix_ = nullptr;
 	rsxProgramConst *skyParams_ = nullptr;
@@ -530,6 +540,8 @@ private:
 	bool spuLightsOnGpu_ = false;	// DeferredSpu lit by the GPU (setSpuLightsOnGpu)
 	AmbientOcclusion ao_;
 	bool aoOn_ = false;
+	ParticleSystem *particles_[kMaxParticleSystems] = {};
+	u32 particleCount_ = 0;
 	bool aoFrame_ = false;			// this frame's AO jobs were queued
 	bool lastAo_ = false;			// ... the last rendered frame's (dumpLighting)
 	// The last frame's light buffer, and whether it was a DeferredSpu frame lit by the SPUs

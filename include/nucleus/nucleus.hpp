@@ -23,6 +23,7 @@
 #include <nucleus/light.hpp>
 #include <nucleus/material.hpp>
 #include <nucleus/scene.hpp>
+#include <nucleus/particles.hpp>
 #include <nucleus/post_process.hpp>
 #include <nucleus/debug_text.hpp>
 #include <nucleus/spu_jobs.hpp>

@@ -11,6 +11,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
   lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
 - ambient occlusion on the SPUs, in the deferred-on-the-SPUs mode;
+- particle systems simulated on the SPUs, drawn as camera-facing quads;
 - post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
@@ -28,8 +29,8 @@ tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        a sky it reflects, bloom and tone mapping, a benchmark tour; 3D hums
-                        at the lights
+                        a sky it reflects, bloom and tone mapping, sparks and smoke, a
+                        benchmark tour; 3D hums at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
@@ -483,6 +484,55 @@ camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, tone ma
 Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky, its
 reflection, its ambient light and the fog. `--no-post`, `--no-bloom`, `--fxaa`, `--no-sky` and
 `--no-fog` set how it starts.
+
+### Particles
+
+`ParticleSystem` simulates particles on the SPUs: they move, die and are born there, and the
+jobs write each living one as a camera-facing quad straight into a vertex buffer in main memory
+that the GPU draws. Up to 16384 particles per system, 8 systems.
+
+```cpp
+Texture sprite;  Textures::createParticle(sprite, 64, 0.3f);   // a soft white disc
+Material sparkMat;
+sparkMat.shader = &unlit;                  // the quads carry position, uv and colour
+sparkMat.diffuseMap = &sprite;
+sparkMat.diffuse = Color(4, 4, 4, 1);      // brighter than white: it blooms
+sparkMat.blend = BlendMode::Additive;      // or AlphaBlend
+sparkMat.doubleSided = true;
+
+ParticleSystem sparks;
+sparks.init(renderer, jobs, 4096, &sparkMat);
+ParticleSystem::Emitter &e = sparks.emitter();   // read by every frame's jobs
+e.position = Point3(0, 0, 0);  e.radius = 0.05f;
+e.direction = Vector3(0, 1, 0); e.spread = 0.35f;
+e.speedMin = 4;  e.speedMax = 6;  e.rate = 1500;  // per second
+e.lifeMin = 1;   e.lifeMax = 1.6f;  e.drag = 0.3f; // gravity defaults to -9.81 in y
+e.sizeStart = 0.035f;  e.sizeEnd = 0.015f;
+e.colorStart = Color(1, 0.85f, 0.45f, 1);  e.colorEnd = Color(1, 0.3f, 0.05f, 0);
+scene.addParticles(&sparks);
+
+sparks.update(dt);   // each update; the scene steps them by the time gathered when it renders
+```
+
+- `Scene::render` submits the systems' jobs first, and draws the quads after the blended
+  objects, with the material's blend mode and texture; the GPU waits on a label per frame in
+  flight for the jobs to finish. `clear()` kills every particle, `alive()` and `spuMs()` report
+  the last finished frame. Remove a system from the scene before releasing it, and release it
+  before the `SpuJobs`.
+- Jobs of 512 particles; new ones (`rate * dt`, the remainder carried over) are shared among
+  them and take free slots. The random numbers are seeded per frame, so a fixed step gives the
+  same particles every run (camera_demo's bench steps by 1/60 s).
+- Not sorted: additive particles look right in any order, alpha-blended ones overlap in slot
+  order. No soft edges where they cut into geometry. Every slot is drawn, dead ones as empty
+  quads.
+- Memory: 32 bytes of state per particle and 3 vertex buffers of 144 bytes per particle in
+  RSX-visible main memory: 7.4 MB for 16384.
+
+camera_demo's sparks (4096 slots) and smoke (512) keep about 2,300 alive: 0.2–0.3 ms SPU time
+and, depending on how much of them is in view, 0.18 ms (overview) to 0.8 ms (fence) GPU time
+(`SceneStats::gpuParticlesMs`); the bench table above was measured without them
+(`--no-particles`). Fill rate is the cost: large alpha-blended quads overlapping each other into
+the half-float frame. The first smoke, twice as large, cost the fence view 3.9 ms.
 
 ### Models
 

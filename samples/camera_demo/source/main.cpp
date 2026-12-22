@@ -53,12 +53,15 @@
 //   Ambient occlusion (Scene::setAmbientOcclusion), in deferred-spu: the SPUs darken the ambient
 //   light and reflections where geometry closes in. Select + Triangle toggles it; --no-ao starts
 //   without it.
+//   Particles (ParticleSystem), simulated on the SPUs: a fountain of sparks between the row and
+//   the fence (additive, bright enough to bloom) and a column of smoke beside the row (alpha
+//   blended). Select + Square toggles them; --no-particles starts without them.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Select + D-pad right: post-processing (tone mapping + bloom / + FXAA / tone mapping / off)   Select + D-pad up/down: exposure
-//   Select + D-pad left: sky (on / off)   Select + Triangle: ambient occlusion (on / off)
+//   Select + D-pad left: sky (on / off)   Select + Triangle: ambient occlusion (on / off)   Select + Square: particles
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -158,6 +161,71 @@ public:
 	void setNoSky() { skyOn_ = false; }
 	void setNoFog() { fogOn_ = false; }
 	void setNoAo() { aoOn_ = false; }
+	void setNoParticles() { particlesOn_ = false; }
+
+	// The sparks and the smoke: in the scene while on.
+	void applyParticles()
+	{
+		for (ParticleSystem *ps : { &sparks_, &smoke_ }) {
+			scene_.removeParticles(ps);
+			if (particlesOn_ && ps->valid())
+				scene_.addParticles(ps);
+			else
+				ps->clear();
+		}
+	}
+
+	Result initParticles()
+	{
+		Result r = Textures::createParticle(particleTex_, 64, 0.3f);
+		// Sparks: tiny, fast, falling back; additive and 4 times as bright as white, so they bloom.
+		sparkMat_.shader = &unlit_;
+		sparkMat_.diffuse = Color(4.0f, 4.0f, 4.0f, 1.0f);
+		sparkMat_.diffuseMap = &particleTex_;
+		sparkMat_.blend = BlendMode::Additive;
+		sparkMat_.doubleSided = true;
+		sparkMat_.castShadows = false;
+		if (ok(r))
+			r = sparks_.init(renderer(), jobs_, 4096, &sparkMat_);
+		ParticleSystem::Emitter &e = sparks_.emitter();
+		e.position = Point3(0.0f, -0.95f, -1.8f);
+		e.radius = 0.05f;
+		e.direction = Vector3(0.0f, 1.0f, 0.0f);
+		e.spread = 0.35f;
+		e.speedMin = 4.0f;
+		e.speedMax = 6.0f;
+		e.rate = 1500.0f;
+		e.lifeMin = 1.0f;
+		e.lifeMax = 1.6f;
+		e.drag = 0.3f;
+		e.sizeStart = 0.035f;
+		e.sizeEnd = 0.015f;
+		e.colorStart = Color(1.0f, 0.85f, 0.45f, 1.0f);
+		e.colorEnd = Color(1.0f, 0.3f, 0.05f, 0.0f);
+		// Smoke: slow, rising, growing and fading; alpha blended, grey.
+		smokeMat_ = sparkMat_;
+		smokeMat_.diffuse = Colors::White;
+		smokeMat_.blend = BlendMode::AlphaBlend;
+		if (ok(r))
+			r = smoke_.init(renderer(), jobs_, 512, &smokeMat_);
+		ParticleSystem::Emitter &m = smoke_.emitter();
+		m.position = Point3(6.8f, -0.9f, -0.5f);
+		m.radius = 0.2f;
+		m.direction = Vector3(0.0f, 1.0f, 0.0f);
+		m.spread = 0.25f;
+		m.speedMin = 0.4f;
+		m.speedMax = 0.8f;
+		m.rate = 60.0f;
+		m.lifeMin = 4.0f;
+		m.lifeMax = 6.0f;
+		m.gravity = Vector3(0.15f, 0.25f, 0.0f);	// rising, drifting
+		m.drag = 0.3f;
+		m.sizeStart = 0.12f;
+		m.sizeEnd = 0.45f;
+		m.colorStart = Color(0.55f, 0.55f, 0.58f, 0.6f);
+		m.colorEnd = Color(0.7f, 0.7f, 0.72f, 0.0f);
+		return r;
+	}
 
 	// Ambient occlusion in deferred-spu: within 1.2 units (the shapes are about 1 across); the
 	// lamps get half of it (the sky's ambient light alone is too weak to show it).
@@ -320,6 +388,9 @@ protected:
 			applySky();
 		}
 		applyAo();
+		if (jobs_.ready() && !ok(initParticles()))
+			printf("camera_demo: no particles\n");
+		applyParticles();
 		startHums();
 
 		camera_.setPerspective(degToRad(60.0f), renderer().aspectRatio(), 0.1f, 200.0f);
@@ -441,6 +512,9 @@ protected:
 		audio_.release();	// before the scene (its voices follow nodes) and the sounds
 		hum_.release();
 		scene_.release();
+		sparks_.release();	// after the scene, before the job queue
+		smoke_.release();
+		particleTex_.release();
 		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
 		gridNormalTex_.release();
@@ -467,8 +541,12 @@ protected:
 		Input &in = input();
 		if (in.pressed(BtnStart))
 			quit();
-		if (in.pressed(BtnSquare) && dumpStep_ < 0)
+		if (in.pressed(BtnSquare) && in.held(BtnSelect)) {
+			particlesOn_ = !particlesOn_;
+			applyParticles();
+		} else if (in.pressed(BtnSquare) && dumpStep_ < 0) {
 			paused_ = !paused_;
+		}
 		if (in.pressed(BtnL3) && dumpStep_ < 0) {
 			if (in.held(BtnSelect)) {
 				if (scene_.deferredSpuReady())
@@ -551,6 +629,11 @@ protected:
 
 		if (!paused_)
 			animate(dt);
+		// The particles go on while the animation holds still: in the bench by a fixed step, so
+		// every run draws the same ones.
+		const f32 particleDt = bench_ ? 1.0f / 60.0f : paused_ && dumpStep_ >= 0 ? 0.0f : dt;
+		sparks_.update(particleDt);
+		smoke_.update(particleDt);
 		audio_.update(camera_);	// does nothing without init
 		music_.update(dt);
 	}
@@ -690,6 +773,8 @@ protected:
 		add(perf_.spu, st.spuMs);
 		add(perf_.spuWait, st.spuWaitMs);
 		add(perf_.ao, st.spuAoMs);
+		add(perf_.particles, sparks_.spuMs() + smoke_.spuMs());
+		add(perf_.particlesGpu, st.gpuParticlesMs);
 		add(perf_.passes, st.gpuLightPassesMs);
 		add(perf_.gpuFrame, renderer().gpuFrameMs());
 		add(perf_.gpuIdle, renderer().gpuIdleMs());
@@ -703,12 +788,12 @@ protected:
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
 			   "%u spot maps, %u casters; light passes %.2f) | gpu frame %.2f idle %.2f"
-			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f tiles %u/%u lights/tile %.1f timeouts %u"
+			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f particles %.2f gpu %.2f (%u) tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
 			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
 			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
-			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
+			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
 			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
@@ -778,6 +863,11 @@ protected:
 			y = t.printf(0, y, "FORWARD  light passes %u  light draws %u", st.lightPasses, st.lightDraws);
 			y = t.printf(0, y, "gpu scene %5.2f ms", st.gpuTotalMs);
 		}
+		if (particlesOn_ && sparks_.valid())
+			y = t.printf(0, y, "particles: %u alive, %.2f ms SPU time, %.2f ms GPU time", sparks_.alive() + smoke_.alive(),
+						 sparks_.spuMs() + smoke_.spuMs(), st.gpuParticlesMs > 0.0f ? st.gpuParticlesMs : 0.0f);
+		else
+			y = t.print(0, y, "particles: off");
 #else
 		// The stats and times are measured in debug builds only: just the mode.
 		y = t.print(0, y, scene_.lightingMode() == LightingMode::Forward	 ? "FORWARD"
@@ -1126,6 +1216,10 @@ private:
 	bool skyOn_ = true;
 	bool fogOn_ = true;
 	bool aoOn_ = true;
+	bool particlesOn_ = true;
+	Texture particleTex_;
+	Material sparkMat_;
+	Material smokeMat_;
 	Texture gridTex_;
 	Texture gridNormalTex_;
 	Texture floorNormalTex_;
@@ -1140,7 +1234,9 @@ private:
 	Material fenceMat_;
 	Material glassMat_[kGlassPanes];
 
-	SpuJobs jobs_;	// before scene_: destroyed after it
+	SpuJobs jobs_;	// before scene_ and the particles: destroyed after them
+	ParticleSystem sparks_;
+	ParticleSystem smoke_;
 	static constexpr u32 kHums = kOrbitLights + 1 + kSpotLights;	// orbit lights, sun, spots
 	static constexpr u32 kFirstSpotHum = kOrbitLights + 1;
 	Audio audio_;
@@ -1164,7 +1260,7 @@ private:
 	f32 shininess_ = 32.0f;
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
-		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0;
+		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1228,6 +1324,8 @@ int main(int argc, const char **argv)
 			demo.setNoFog();
 		else if (strcmp(argv[i], "--no-ao") == 0)
 			demo.setNoAo();
+		else if (strcmp(argv[i], "--no-particles") == 0)
+			demo.setNoParticles();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)

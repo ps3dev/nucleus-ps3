@@ -871,6 +871,23 @@ Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 line
 						[=](u32 x, u32 y) { return (x % spacing) < lineWidth || (y % spacing) < lineWidth ? fg : bg; });
 }
 
+Result createParticle(Texture &texture, u32 size, f32 hardness, const TextureOptions &options)
+{
+	if (!isPowerOfTwo(size) || size < 4)
+		return Result::ErrInvalidArgument;
+	const f32 h = hardness < 0.0f ? 0.0f : hardness > 0.95f ? 0.95f : hardness;
+	return createFilled(texture, size, size, options, [=](u32 x, u32 y) {
+		// distance from the centre, 0 to 1 at the edge; full alpha out to h, then (1 - t^2)^2
+		const f32 dx = (static_cast<f32>(x) + 0.5f) / static_cast<f32>(size) * 2.0f - 1.0f;
+		const f32 dy = (static_cast<f32>(y) + 0.5f) / static_cast<f32>(size) * 2.0f - 1.0f;
+		const f32 r = sqrtf(dx * dx + dy * dy);
+		f32 t = r <= h ? 0.0f : (r - h) / (1.0f - h);
+		t = t > 1.0f ? 1.0f : t;
+		const f32 a = (1.0f - t * t) * (1.0f - t * t);
+		return (static_cast<u32>(a * 255.0f + 0.5f) << 24) | 0x00ffffffu;
+	});
+}
+
 Result createNormalMap(Texture &texture, const f32 *heights, u32 width, u32 height, f32 strength,
 					   const TextureOptions &options)
 {

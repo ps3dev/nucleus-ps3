@@ -17,6 +17,7 @@
 #include <nucleus/frustum.hpp>
 #include <nucleus/material.hpp>
 #include <nucleus/mesh.hpp>
+#include <nucleus/particles.hpp>
 #include <nucleus/primitives.hpp>
 #include <nucleus/renderer.hpp>
 #include <nucleus/shader.hpp>
@@ -44,6 +45,7 @@ constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
 constexpr u32 kGpuMarkShadows = 6;	// the shadow map drawn
 constexpr u32 kGpuMarkBase = 10;	// the base pass drawn, the forward light passes start
+constexpr u32 kGpuMarkParticles = 11;	// the base pass's particles start (they end at kGpuMarkBase)
 
 // Against surfaces shadowing themselves: the receivers look up their position moved along the
 // normal by this many texels of their cascade, the casters draw with slope-scaled polygon offset.
@@ -341,6 +343,9 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 
 void Scene::release()
 {
+	particleCount_ = 0;
+	for (u32 i = 0; i < kMaxParticleSystems; ++i)
+		particles_[i] = nullptr;
 	if (!nodes_)
 		return;
 	for (u32 i = 0; i < capacity_; ++i)
@@ -605,11 +610,15 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	}
 	stats_.gpuCopyMs = renderer.gpuMs(kGpuMarkCopy, kGpuMarkGBuffer);
 	stats_.gpuLightPassesMs = renderer.gpuMs(kGpuMarkBase, kGpuMarkSceneEnd);
+	stats_.gpuParticlesMs = renderer.gpuMs(kGpuMarkParticles, kGpuMarkBase);
 #endif
 	renderer.gpuMark(kGpuMarkScene);
 
 	const Matrix4 view = camera.view();
 	const Frustum frustum(camera.projection() * view);
+	// The particles' jobs first: they are short, and done long before the GPU draws them.
+	for (u32 i = 0; i < particleCount_; ++i)
+		particles_[i]->submit(renderer, camera);
 	prepareLights(camera, view);
 	shadowFrame_ = prepareShadows(camera, view);
 	prepareSpotShadows(view, frustum);
@@ -1862,7 +1871,77 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 	}
 	if (!background)
 		drawBackground(renderer, state, view, projection);
+	renderer.gpuMark(kGpuMarkParticles);
+	if (particleCount_)
+		drawParticles(renderer, state, view, projection);
 	resetMaterialState(renderer, state);
+}
+
+void Scene::drawParticles(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection)
+{
+	gcmContextData *ctx = renderer.context();
+	const Matrix4 viewProj = projection * view;
+	for (u32 i = 0; i < particleCount_; ++i) {
+		const ParticleSystem &ps = *particles_[i];
+		const Material *mat = ps.material();
+		ShaderProgram *shader = mat ? baseShader(*mat) : nullptr;
+		if (!shader || !shader->valid())
+			continue;
+		if (mat->blend != state.blend) {
+			applyBlend(ctx, mat->blend);
+			state.blend = mat->blend;
+		}
+		applyAlphaTest(renderer, alphaTestCutoff(*mat), state);
+		applyCulling(renderer, mat->doubleSided, state);
+		shader->setFrame(renderer.frameIndex());
+		if (shader->standardParams().usesLighting())
+			uploadLights(ctx, *shader);
+		shader->bind(ctx);
+
+		// The quads are in world space: the identity model matrix.
+		const ShaderProgram::StandardParams &p = shader->standardParams();
+		const Color &d = mat->diffuse;
+		const Color &s = mat->specular;
+		shader->setVertexConst(ctx, p.materialDiffuse, Vector4(d.r, d.g, d.b, d.a));
+		shader->setVertexConst(ctx, p.materialSpecular, Vector4(s.r, s.g, s.b, mat->shininess));
+		if (p.uvTransform)
+			shader->setVertexConst(ctx, p.uvTransform, mat->uvTransform);
+		if (p.diffuseMap >= 0) {
+			const Texture *map = mat->diffuseMap && mat->diffuseMap->valid() ? mat->diffuseMap : &white_;
+			map->bind(renderer, static_cast<u32>(p.diffuseMap));
+		}
+		shader->setVertexConst(ctx, p.modelViewProj, viewProj);
+		if (p.modelView)
+			shader->setVertexConst(ctx, p.modelView, view);
+		if (p.model)
+			shader->setVertexConst(ctx, p.model, Matrix4::identity());
+		if (p.normalMatrix)
+			shader->setVertexConst(ctx, p.normalMatrix, Matrix4(view.getUpper3x3(), Vector3(0.0f)));
+		ps.draw(renderer);
+	}
+}
+
+bool Scene::addParticles(ParticleSystem *system)
+{
+	if (!system || particleCount_ == kMaxParticleSystems)
+		return false;
+	for (u32 i = 0; i < particleCount_; ++i)
+		if (particles_[i] == system)
+			return false;
+	particles_[particleCount_++] = system;
+	return true;
+}
+
+void Scene::removeParticles(ParticleSystem *system)
+{
+	for (u32 i = 0; i < particleCount_; ++i) {
+		if (particles_[i] == system) {
+			for (u32 k = i + 1; k < particleCount_; ++k)
+				particles_[k - 1] = particles_[k];
+			particles_[--particleCount_] = nullptr;
+			return;
+		}
+	}
 }
 
 void Scene::setSky(const Texture *cubeMap, f32 intensity)

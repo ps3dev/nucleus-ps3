@@ -1,0 +1,300 @@
+#include <nucleus/particles.hpp>
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <malloc.h>
+#include <math.h>
+
+#include <new>
+
+#include <rsx/rsx.h>
+
+#include <nucleus/builtin_jobs.hpp>
+#include <nucleus/camera.hpp>
+#include <nucleus/material.hpp>
+#include <nucleus/mesh.hpp>
+#include <nucleus/renderer.hpp>
+#include "particle_params.h"
+
+namespace nucleus {
+
+static_assert(sizeof(NucleusParticleFrame) % 16 == 0, "a job input is a multiple of 16 bytes");
+static_assert(sizeof(NucleusParticleCounters) == 128, "the counters fill one line");
+static_assert(sizeof(Vertex) == NUCLEUS_PARTICLE_VERTEX, "the job writes Vertex quads");
+static_assert(Renderer::kFramesInFlight == 3, "a set of jobs, quads and labels per frame in flight");
+
+namespace {
+
+// The engine labels after Scene's: kSets per system, for up to 8 systems.
+constexpr u32 kLabelFirst = Renderer::kEngineLabelFirst + 8;
+constexpr u32 kSystems = 8;
+u32 labelsUsed = 0;	// a bit per system slot
+
+constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
+constexpr f32 kMaxDt = 0.1f;
+
+} // namespace
+
+ParticleSystem::~ParticleSystem()
+{
+	release();
+}
+
+Result ParticleSystem::init(Renderer &renderer, SpuJobs &jobs, u32 capacity, const Material *material)
+{
+	release();
+	if (!jobs.ready() || !material || capacity == 0 || capacity > kMaxParticles)
+		return Result::ErrInvalidArgument;
+
+	u32 slot = 0;
+	while (slot < kSystems && (labelsUsed & (1u << slot)))
+		++slot;
+	if (slot == kSystems) {
+		printf("nucleus: ParticleSystem: more than %u systems\n", kSystems);
+		return Result::ErrInvalidArgument;
+	}
+
+	capacity_ = (capacity + 3) & ~3u;
+	material_ = material;
+	jobs_ = &jobs;
+	renderer_ = &renderer;
+
+	Result r = BuiltinJobs::load(program_, BuiltinJobs::Id::Particles);
+	for (u32 i = 0; ok(r) && i < kSets; ++i)
+		r = fences_[i].init();
+	if (!ok(r)) {
+		release();
+		return r;
+	}
+
+	state_ = memalign(128, capacity_ * 32);
+	const u32 jobs_n = jobCount();
+	const u32 jobBytes = kSets * jobs_n * sizeof(SpuJob);
+	const u32 frameBytes = (kSets * sizeof(NucleusParticleFrame) + 127) & ~127u;
+	jobMemory_ = memalign(128, jobBytes + frameBytes + kSets * sizeof(NucleusParticleCounters));
+	if (!state_ || !jobMemory_) {
+		release();
+		return Result::ErrOutOfMemory;
+	}
+	memset(state_, 0, capacity_ * 32);	// life 0: every slot dead
+	jobDescs_ = static_cast<SpuJob *>(jobMemory_);
+	for (u32 i = 0; i < kSets * jobs_n; ++i)
+		new (&jobDescs_[i]) SpuJob();
+	frames_ = static_cast<u8 *>(jobMemory_) + jobBytes;
+	counters_ = reinterpret_cast<NucleusParticleCounters *>(static_cast<u8 *>(frames_) + frameBytes);
+	memset(counters_, 0, kSets * sizeof(NucleusParticleCounters));
+
+	const u32 quadBytes = capacity_ * 4 * sizeof(Vertex);
+	for (u32 i = 0; i < kSets; ++i) {
+		vertices_[i] = renderer.allocHostMemory(quadBytes, 128);
+		if (!vertices_[i]) {
+			release();
+			return Result::ErrHostAlloc;
+		}
+		memset(vertices_[i], 0, quadBytes);
+		rsxAddressToOffset(vertices_[i], &vertexOffset_[i]);
+	}
+
+	labelsUsed |= 1u << slot;
+	labels_ = kLabelFirst + slot * kSets;
+	for (u32 i = 0; i < kSets; ++i)
+		*renderer.labelAddress(labels_ + i) = 0;
+	return Result::Ok;
+}
+
+void ParticleSystem::release()
+{
+	for (u32 i = 0; i < kSets; ++i) {
+		if (submitted_[i] && fences_[i].valid())
+			fences_[i].wait(1000000);
+		submitted_[i] = false;
+		fences_[i].release();
+	}
+	program_.release();
+	for (u32 i = 0; i < kSets; ++i) {
+		if (vertices_[i] && renderer_)
+			renderer_->freeHostMemory(vertices_[i]);
+		vertices_[i] = nullptr;
+	}
+	if (jobDescs_) {
+		for (u32 i = 0; i < kSets * jobCount(); ++i)
+			jobDescs_[i].~SpuJob();
+	}
+	free(jobMemory_);
+	jobMemory_ = nullptr;
+	jobDescs_ = nullptr;
+	frames_ = nullptr;
+	counters_ = nullptr;
+	free(state_);
+	state_ = nullptr;
+	if (labels_) {
+		labelsUsed &= ~(1u << ((labels_ - kLabelFirst) / kSets));
+		labels_ = 0;
+	}
+	capacity_ = 0;
+	lastSet_ = drawSet_ = -1;
+	pendingDt_ = spawnCarry_ = 0.0f;
+	alive_ = 0;
+	spuMs_ = 0.0f;
+}
+
+bool ParticleSystem::submit(Renderer &renderer, const Camera &camera)
+{
+	drawSet_ = -1;
+	if (!state_)
+		return false;
+
+	// The particles are stepped in place: the last frame's jobs come first. Normally long done.
+	if (lastSet_ >= 0 && submitted_[lastSet_]) {
+		if (!ok(fences_[lastSet_].wait(1000000))) {
+			printf("nucleus: particle jobs did not finish; the system stops\n");
+			submitted_[lastSet_] = false;
+			release();
+			return false;
+		}
+		submitted_[lastSet_] = false;
+		const NucleusParticleCounters &c = counters_[lastSet_];
+		alive_ = c.alive;
+		spuMs_ = static_cast<f32>(c.ticks) / kTicksPerMs;
+	}
+
+	const u32 set = static_cast<u32>(renderer.frameIndex() % kSets);
+	if (submitted_[set] && !ok(fences_[set].wait(1000000)))
+		return false;
+	submitted_[set] = false;
+
+	if (clear_) {
+		memset(state_, 0, capacity_ * 32);
+		clear_ = false;
+	}
+
+	f32 dt = pendingDt_ > kMaxDt ? kMaxDt : pendingDt_;
+	pendingDt_ = 0.0f;
+	const Emitter &e = emitter_;
+	f32 spawnF = (e.rate > 0.0f ? e.rate * dt : 0.0f) + spawnCarry_;
+	const u32 spawn = spawnF > static_cast<f32>(capacity_) ? capacity_ : static_cast<u32>(spawnF);
+	spawnCarry_ = spawnF - static_cast<f32>(spawn);
+	if (spawnCarry_ > 1.0f)
+		spawnCarry_ = 0.0f;	// more than fits: not owed later
+
+	NucleusParticleFrame &f = static_cast<NucleusParticleFrame *>(frames_)[set];
+	const Vector3 dir = lengthSqr(e.direction) > 0.0f ? normalize(e.direction) : Vector3(0.0f, 1.0f, 0.0f);
+	const Matrix4 view = camera.view();
+	const Vector3 right = view.getRow(0).getXYZ(), up = view.getRow(1).getXYZ();
+	const f32 drag = e.drag <= 0.0f ? 1.0f : e.drag >= 1.0f ? 0.0f : powf(1.0f - e.drag, dt);
+	f.position[0] = e.position.getX();
+	f.position[1] = e.position.getY();
+	f.position[2] = e.position.getZ();
+	f.position[3] = e.radius;
+	f.direction[0] = dir.getX();
+	f.direction[1] = dir.getY();
+	f.direction[2] = dir.getZ();
+	f.direction[3] = e.spread;
+	f.gravity[0] = e.gravity.getX();
+	f.gravity[1] = e.gravity.getY();
+	f.gravity[2] = e.gravity.getZ();
+	f.gravity[3] = drag;
+	f.speed[0] = e.speedMin;
+	f.speed[1] = e.speedMax;
+	f.life[0] = e.lifeMin > 0.0f ? e.lifeMin : 0.0f;
+	f.life[1] = e.lifeMax > f.life[0] ? e.lifeMax : f.life[0];
+	f.size[0] = e.sizeStart;
+	f.size[1] = e.sizeEnd;
+	f.dt = dt;
+	f.pad0 = 0.0f;
+	const Color *colors[2] = { &e.colorStart, &e.colorEnd };
+	for (u32 k = 0; k < 2; ++k) {
+		f32 *out = k ? f.color1 : f.color0;
+		out[0] = colors[k]->r;
+		out[1] = colors[k]->g;
+		out[2] = colors[k]->b;
+		out[3] = colors[k]->a;
+	}
+	f.right[0] = right.getX();
+	f.right[1] = right.getY();
+	f.right[2] = right.getZ();
+	f.right[3] = 0.0f;
+	f.up[0] = up.getX();
+	f.up[1] = up.getY();
+	f.up[2] = up.getZ();
+	f.up[3] = 0.0f;
+	memset(&counters_[set], 0, sizeof(NucleusParticleCounters));
+
+	// The frame's new particles, spread over the jobs (a job without dead slots drops its share).
+	const u32 jobs_n = jobCount();
+	const u32 value = static_cast<u32>(renderer.frameIndex()) + 1;
+	const SpuJob *batch[64];
+	u32 batched = 0;
+	for (u32 j = 0; j < jobs_n; ++j) {
+		SpuJob &job = jobDescs_[set * jobs_n + j];
+		const u32 first = j * kChunk;
+		const u32 count = capacity_ - first < kChunk ? capacity_ - first : kChunk;
+		job.reset(program_);
+		job.addInput(&f, sizeof(NucleusParticleFrame));
+		job.setScratchSize(NUCLEUS_PARTICLE_SCRATCH(count));
+		NucleusParticleJob *p = job.params<NucleusParticleJob>();
+		if (!p || !job.valid())
+			return false;
+		p->state_ea = reinterpret_cast<uintptr_t>(state_) + first * 32;
+		p->vertex_ea = reinterpret_cast<uintptr_t>(vertices_[set]) + first * 4 * sizeof(Vertex);
+		p->counters_ea = reinterpret_cast<uintptr_t>(&counters_[set]);
+		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(labels_ + set));
+		p->count = count;
+		p->spawn = spawn / jobs_n + (j < spawn % jobs_n ? 1u : 0u);
+		seed_ = seed_ * 1664525u + 1013904223u;
+		p->seed = seed_ | 1u;
+		p->jobs = jobs_n;
+		p->value = value;
+		p->pad = 0;
+		batch[batched++] = &job;
+		if (batched == 64 || j + 1 == jobs_n) {
+			const Result r = jobs_->submitList(batch, batched, fences_[set]);
+			if (!ok(r)) {
+				printf("nucleus: particle jobs not queued: %s\n", resultString(r));
+				// Jobs already queued finish and count; the GPU must not wait for the rest.
+				*renderer.labelAddress(labels_ + set) = value;
+				submitted_[set] = j + 1 > batched;
+				return false;
+			}
+			batched = 0;
+		}
+	}
+	submitted_[set] = true;
+	lastSet_ = static_cast<s32>(set);
+	drawSet_ = static_cast<s32>(set);
+	drawValue_ = value;
+	return true;
+}
+
+void ParticleSystem::draw(Renderer &renderer) const
+{
+	if (drawSet_ < 0 || !state_)
+		return;
+	gcmContextData *ctx = renderer.context();
+	const u32 set = static_cast<u32>(drawSet_);
+	renderer.gpuWaitLabel(labels_ + set, drawValue_);
+
+	const u32 base = vertexOffset_[set];
+	const u8 stride = sizeof(Vertex);
+	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, base + offsetof(Vertex, position), stride, 3,
+							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_NORMAL, 0, base + offsetof(Vertex, normal), stride, 3,
+							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_COLOR0, 0, base + offsetof(Vertex, color), stride, 4,
+							 GCM_VERTEX_DATA_TYPE_U8, GCM_LOCATION_CELL);
+	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, base + offsetof(Vertex, uv), stride, 2,
+							 GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_CELL);
+	// The skin and tangent slots off, as Mesh::draw leaves them without those streams.
+	rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_WEIGHT, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+	rsxBindVertexArrayAttrib(ctx, 7, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+	rsxBindVertexArrayAttrib(ctx, 14, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+	renderer.invalidateVertexBindings();
+	rsxInvalidateVertexCache(ctx);
+	rsxDrawVertexArray(ctx, GCM_TYPE_QUADS, 0, capacity_ * 4);
+	renderer.addDraw(capacity_ * 2);
+	renderer.labelDraw();
+}
+
+} // namespace nucleus

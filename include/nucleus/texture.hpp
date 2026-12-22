@@ -219,6 +219,10 @@ Result createChecker(Texture &texture, u32 size, u32 cells, const Color &a, cons
 // width x height, background with lines every spacing pixels, lineWidth wide.
 Result createGrid(Texture &texture, u32 width, u32 height, u32 spacing, u32 lineWidth, const Color &background,
 				  const Color &line, const TextureOptions &options = TextureOptions());
+// A particle sprite (ParticleSystem): size x size (power of two), white, its alpha 1 out to
+// hardness of the radius (0 to 0.95), then falling smoothly to 0 at the edge.
+Result createParticle(Texture &texture, u32 size, f32 hardness = 0.0f,
+					  const TextureOptions &options = TextureOptions());
 // A normal map (Material::normalMap: rgb = n * 0.5 + 0.5, green up the image) from a height
 // field: heights holds width x height values, row by row from the top, and wraps around at the
 // edges. strength: the slope of a height step of 1 between neighbouring pixels.

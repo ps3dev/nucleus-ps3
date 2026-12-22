@@ -23,6 +23,9 @@ enum class Id {
 	// Ambient occlusion for a band of rows at half resolution (Scene::setAmbientOcclusion):
 	// NucleusAoParams (src/light_params.h).
 	Ao,
+	// A frame's step of a run of particles and their quads (ParticleSystem): NucleusParticleJob
+	// (src/particle_params.h).
+	Particles,
 };
 
 Result load(SpuProgram &program, Id id);
