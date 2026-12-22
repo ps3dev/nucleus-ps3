@@ -8,6 +8,7 @@
 // A half keeps 11 significant bits: the normal to about 0.08 degrees, the depth to 1 / 2048 of
 // itself, shininess up to 2048 exactly.
 
+// n need not be normalized.
 float2 nucleusOctEncode(float3 n)
 {
 	float2 p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
@@ -28,11 +29,12 @@ float3 nucleusOctDecode(float2 p)
 	return normalize(n);
 }
 
-// The texel for a surface; viewDepth >= 0, n need not be normalized.
+// The texel for a surface; viewDepth >= 0, n need not be normalized: the encoding divides by
+// its length (as |x| + |y| + |z|), so normalizing first would change nothing.
 float4 nucleusPackGBuffer(float viewDepth, float zFar, float3 n, float shininess)
 {
 	// 0.9995: the largest half below 1 is 0.99951.
-	return float4(min(viewDepth / zFar, 0.9995f), nucleusOctEncode(normalize(n)), max(shininess, 1.0f));
+	return float4(min(viewDepth / zFar, 0.9995f), nucleusOctEncode(n), max(shininess, 1.0f));
 }
 
 // From a texel (read with nearest filtering): returns view depth / zFar, 1 or more where no

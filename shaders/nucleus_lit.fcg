@@ -4,8 +4,8 @@
 // Point lights: forward lighting adds them afterwards, one additive pass each
 // (nucleus_lit_point.fcg). Deferred lighting has summed them into the light buffer
 // (nucleus_deferred_light.fcg: diffuse / 2 in rgb, specular intensity / 2 in alpha), read here
-// at the pixel's own position; in forward lighting the scene binds a black texture instead.
-// deferredParams: P00, P11 (projection scale), depth parameters; patched once per frame.
+// at the pixel's own position (screen: projective, from nucleus_lit.vcg); in forward lighting
+// the scene binds a black texture instead.
 //
 // Shadows of the directional light, patched once per frame. shadowX, shadowY, shadowZ: the rows
 // from view space into light space: x (divided by the number of cascades: the maps lie side by
@@ -25,6 +25,7 @@ void main(float3 viewPos : TEXCOORD0,
 		  float3 uvs : TEXCOORD5,	// uv, shininess
 		  float4 materialDiffuse : COLOR0,
 		  float4 materialSpecular : COLOR1,
+		  float3 screen : TEXCOORD2,
 #ifdef NUCLEUS_NORMAL_MAP
 		  float3 tangent : TEXCOORD6,
 		  float3 bitangent : TEXCOORD7,
@@ -35,7 +36,6 @@ void main(float3 viewPos : TEXCOORD0,
 		  uniform float4 ambientColor,
 		  uniform float4 dirLightDirection,
 		  uniform float4 dirLightColor,
-		  uniform float4 deferredParams,
 		  uniform sampler2D shadowMap,
 		  uniform float4 shadowX,
 		  uniform float4 shadowY,
@@ -71,11 +71,10 @@ void main(float3 viewPos : TEXCOORD0,
 	s.xy = s.xy * c.x + c.yz;
 	k.yz *= lerp(1.0f, tex2Dproj(shadowMap, s).x, saturate(d * shadowFade.x + shadowFade.y));
 
-	float2 screen = viewPos.xy * deferredParams.xy / -viewPos.z * float2(0.5f, -0.5f) + 0.5f;
-	float4 points = tex2D(lightBuffer, screen) * 2.0f;
+	float4 points = tex2Dproj(lightBuffer, screen);	// halved
 
 	float4 albedo = materialDiffuse * tex2D(diffuseMap, uv);
-	float3 diffuse = ambientColor.rgb + k.y * dirLightColor.rgb + points.rgb;
-	float3 specular = k.z * dirLightColor.rgb + points.a;
+	float3 diffuse = points.rgb * 2.0f + ambientColor.rgb + k.y * dirLightColor.rgb;
+	float3 specular = k.z * dirLightColor.rgb + points.a * 2.0f;
 	oColor = float4(albedo.rgb * diffuse + materialSpecular.rgb * specular, albedo.a);
 }

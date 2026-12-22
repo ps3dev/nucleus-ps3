@@ -1,6 +1,6 @@
 // Point light pass: one point light's Blinn-Phong diffuse and specular, blended additively
 // (ONE, ONE) over the lit base pass. Runs with nucleus_lit.vcg, which passes the light in:
-//   lightPosition: view space xyz, w = 1 / range^2
+//   lightPosition: xyz the vector from the surface to the light (view space), w = 1 / range^2
 //   lightColor:    rgb, premultiplied by intensity
 //   lightSpot:     NUCLEUS_SPOT (nucleus_lit_spot.fcg) only: a spot light's cone, xyz = its
 //                  direction (view space, the way the light travels) * a, w = b; the cone
@@ -45,7 +45,7 @@ void main(float3 viewPos : TEXCOORD0,
 	float3 n = normalize(normal);
 #endif
 	float3 v = normalize(-viewPos);
-	float3 d = lightPosition.xyz - viewPos;
+	float3 d = lightPosition.xyz;
 	float3 l = normalize(d);
 	float3 h = normalize(l + v);
 	float4 k = lit(dot(n, l), dot(n, h), shininess);

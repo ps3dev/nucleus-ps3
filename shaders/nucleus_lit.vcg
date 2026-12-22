@@ -2,10 +2,13 @@
 // both passes run this same program, so they produce identical depth values and the light
 // pass can test with LEQUAL against the base pass depth.
 //
-// The point light arrives as vertex constants (lightPosition, lightColor) and is passed on
-// unchanged as TEXCOORD3 / TEXCOORD4: a constant interpolates to itself. Vertex constants are
-// registers, cheap to set per light; a fragment constant would mean patching fragment ucode.
-// The base pass ignores them. The material's specular colour goes out as COLOR1, its
+// The point light arrives as vertex constants (lightPosition, lightColor), passed on as
+// TEXCOORD3 / TEXCOORD4: the colour unchanged (a constant interpolates to itself), the position
+// as the vector from the vertex to the light, w unchanged (it interpolates exactly: linear in
+// the position). Vertex constants are registers, cheap to set per light; a fragment constant
+// would mean patching fragment ucode. The base pass ignores them. It reads the light buffer at
+// TEXCOORD2, the pixel's own position as a projective coordinate (x, y in 0..1, top down;
+// divided by w): not in the spot light pass, which has the cone there. The material's specular colour goes out as COLOR1, its
 // shininess as TEXCOORD5.z beside the uv (the normal-map variants use every TEXCOORD).
 // uvTransform scales (xy) and offsets (zw) the mesh UVs for the diffuse map, as in Unlit.
 // NUCLEUS_NORMAL_MAP (nucleus_lit_nm.vcg): also the view-space tangent and bitangent as
@@ -39,6 +42,8 @@ void main(float3 position : POSITION,
 		  uniform float4 spotShadowParams,
 		  out float4 oLightSpot : TEXCOORD2,
 		  out float4 oShadow : TEXCOORD8,
+#else
+		  out float3 oScreen : TEXCOORD2,
 #endif
 		  uniform float4 uvTransform,
 		  out float4 oPosition : POSITION,
@@ -61,7 +66,7 @@ void main(float3 position : POSITION,
 #endif
 	oDiffuse = color * materialDiffuse;
 	oSpecular = materialSpecular;	// rgb; COLOR1 clamps to 0..1
-	oLightPosition = lightPosition;
+	oLightPosition = float4(lightPosition.xyz - oViewPos, lightPosition.w);
 	oLightColor = lightColor;
 #ifdef NUCLEUS_SPOT
 	oLightSpot = lightSpot;
@@ -72,4 +77,7 @@ void main(float3 position : POSITION,
 	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
 #endif
 	oUv = float3(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w);
+#ifndef NUCLEUS_SPOT
+	oScreen = float3((oPosition.w + oPosition.x) * 0.5f, (oPosition.w - oPosition.y) * 0.5f, oPosition.w);
+#endif
 }

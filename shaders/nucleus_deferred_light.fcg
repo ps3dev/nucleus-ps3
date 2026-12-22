@@ -9,8 +9,9 @@
 //   (spotShadowMap; the rows and normal offset from nucleus_deferred_light_shadow.vcg)
 // depthBuffer: the Z24S8 depth buffer read as A8R8G8B8 (Renderer::bindDepthTexture).
 // deferredParams: P00, P11, (P22 - 1) / 2, P23 / 2: view distance = w / (depth + z).
+// (Only zw used: the view ray comes from the vertex program.)
 
-void main(float2 ndc : TEXCOORD0,
+void main(float4 screen : TEXCOORD0,	// G-buffer uv, view ray xy (nucleus_deferred_light.vcg)
 		  float4 lightPosition : TEXCOORD3,
 		  float4 lightColor : TEXCOORD4,
 #ifdef NUCLEUS_SPOT
@@ -31,13 +32,13 @@ void main(float2 ndc : TEXCOORD0,
 #endif
 		  out float4 oColor : COLOR0)
 {
-	float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
+	float2 uv = screen.xy;
 	float4 g = tex2D(normalBuffer, uv);
 	float4 z = tex2D(depthBuffer, uv);
 	float d = dot(z.arg, float3(65536.0f * 255.0f / 16777215.0f, 256.0f * 255.0f / 16777215.0f,
 							   255.0f / 16777215.0f));
 	float depth = deferredParams.w / (d + deferredParams.z);
-	float3 viewPos = float3(ndc * depth / deferredParams.xy, -depth);
+	float3 viewPos = float3(screen.zw, -1.0f) * depth;
 
 	float3 encoded = g.rgb * 2.0f - 1.0f;
 	float s = length(encoded);

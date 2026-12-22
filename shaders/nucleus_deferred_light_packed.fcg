@@ -4,7 +4,7 @@
 
 #include "nucleus_gbuffer_packed.cgh"
 
-void main(float2 ndc : TEXCOORD0,
+void main(float4 screen : TEXCOORD0,	// G-buffer uv, view ray xy (nucleus_deferred_light.vcg)
 		  float4 lightPosition : TEXCOORD3,
 		  float4 lightColor : TEXCOORD4,
 #ifdef NUCLEUS_SPOT
@@ -14,7 +14,7 @@ void main(float2 ndc : TEXCOORD0,
 		  uniform float4 deferredParams,
 		  out float4 oColor : COLOR0)
 {
-	float2 uv = ndc * float2(0.5f, -0.5f) + 0.5f;
+	float2 uv = screen.xy;
 	float3 n;
 	float shininess;
 	float t = nucleusUnpackGBuffer(tex2D(packedBuffer, uv), n, shininess);
@@ -22,7 +22,7 @@ void main(float2 ndc : TEXCOORD0,
 		discard;
 	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
 	float depth = t * zFar;
-	float3 viewPos = float3(ndc * depth / deferredParams.xy, -depth);
+	float3 viewPos = float3(screen.zw, -1.0f) * depth;
 
 	float3 v = normalize(-viewPos);
 	float3 dl = lightPosition.xyz - viewPos;

@@ -8,9 +8,16 @@
 // tangent (increasing u), y along the bitangent (up the image), z out of the surface. The scene
 // binds it biased (Texture::bind), so it reads n itself: no decoding here.
 
-// The surface normal at uv, normalized; the vectors as interpolated (about unit length).
-float3 nucleusMapNormal(float3 normal, float3 tangent, float3 bitangent, float2 uv, sampler2D normalMap)
+// The surface normal's direction at uv, not normalized; the vectors as interpolated (about unit
+// length).
+float3 nucleusMapDirection(float3 normal, float3 tangent, float3 bitangent, float2 uv, sampler2D normalMap)
 {
 	float3 m = tex2D(normalMap, uv).xyz;
-	return normalize(tangent * m.x + bitangent * m.y + normal * m.z);
+	return tangent * m.x + bitangent * m.y + normal * m.z;
+}
+
+// The surface normal at uv, normalized.
+float3 nucleusMapNormal(float3 normal, float3 tangent, float3 bitangent, float2 uv, sampler2D normalMap)
+{
+	return normalize(nucleusMapDirection(normal, tangent, bitangent, uv, normalMap));
 }

@@ -23,9 +23,9 @@ void main(float3 viewPos : TEXCOORD0,
 	float shininess = uvs.z;
 	float zFar = deferredParams.w / (deferredParams.z + 1.0f);
 #ifdef NUCLEUS_NORMAL_MAP
-	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
+	float3 n = nucleusMapDirection(normal, tangent, bitangent, uv, normalMap);
 #else
-	float3 n = normalize(normal);
+	float3 n = normal;	// the packing normalizes
 #endif
 	oColor = nucleusPackGBuffer(-viewPos.z, zFar, n, shininess);
 }

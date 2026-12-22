@@ -347,24 +347,25 @@ each in camera_demo. Point lights cast no shadows.
 camera_demo `--bench` (debug builds) tours five views with every light on (112 point lights,
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
-1024). GPU time per frame, with the spot shadows (4 maps of 512) and without
-(`--no-spot-shadows`):
+1024) and spot shadows (4 maps of 512). GPU time per frame, shaders compiled with the rsx-cgc
+of PSL1GHT 5b0223a:
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 14.9 / 14.3 ms | 9.7 / 8.8 ms | 7.1 / 5.6 ms |
-| row (the start view) | 18.8 / 18.2 ms | 14.8 / 13.7 ms | 8.7 / 7.0 ms |
-| fence (low, under the spots) | 19.1 / 18.6 ms | 18.7 / 17.2 ms | 9.5 / 6.7 ms |
-| overview (from high above) | 13.1 / 12.6 ms | 12.3 / 11.5 ms | 8.6 / 7.6 ms |
-| close (low over the floor, in the cones) | 27.9 / 27.4 ms | 25.5 / 23.7 ms | 12.8 / 8.2 ms |
+| field (43 lights in view) | 14.3 ms | 8.9 ms | 6.7 ms |
+| row (the start view) | 17.9 ms | 13.4 ms | 8.1 ms |
+| fence (low, under the spots) | 18.2 ms | 16.9 ms | 9.0 ms |
+| overview (from high above) | 12.5 ms | 11.1 ms | 8.0 ms |
+| close (low over the floor, in the cones) | 26.4 ms | 23.0 ms | 11.9 ms |
 
-Without spot shadows, in the field view, Deferred is G-buffer 0.8 + lights 5.3 + base 2.7 ms,
-and DeferredSpu G-buffer and copy 2.9 + base 2.7 ms, with 23 ms on 5 SPUs. The directional
-shadow maps take 0.8 ms in each, the spot maps 0.4 ms. The four spot lights cost about 2.3 ms in
-Forward (6.5 ms before the stencil masks) and 5 ms in Deferred (fence view), and nothing
-measurable in DeferredSpu (`--no-spots` leaves them out); their shadows add about 0.5 ms in
-Forward, 0.8–1.8 ms in Deferred and 0.9–4.6 ms in DeferredSpu. Before the masks, the close
-view's shadowed spots took DeferredSpu to 19 ms, past a 60 Hz frame (`--no-spot-masks` compares).
+In the field view, Deferred is G-buffer 1.2 + lights 5.2 + shading 2.6 ms, and DeferredSpu
+G-buffer and copy 2.7 (the copy 1.4) + shading 4.0 ms, with the lights on 5 SPUs; shading
+includes the shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
+spots' passes. The four spot lights cost about 2.3 ms in Forward (6.5 ms before the stencil
+masks) and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu (`--no-spots`
+leaves them out); their shadows add about 0.5 ms in Forward, 0.8–1.8 ms in Deferred and 0.9–4.6
+ms in DeferredSpu. Before the masks, the close view's shadowed spots took DeferredSpu to 19 ms,
+past a 60 Hz frame (`--no-spot-masks` compares).
 
 ### Models
 

@@ -157,6 +157,7 @@ Result ShaderProgram::finishSetup()
 	standard_.lightPosition = vertexConst("lightPosition");
 	standard_.lightColor = vertexConst("lightColor");
 	standard_.lightSpot = vertexConst("lightSpot");
+	standard_.viewScale = vertexConst("viewScale");
 	standard_.ambientColor = fragmentConst("ambientColor");
 	standard_.dirLightDirection = fragmentConst("dirLightDirection");
 	standard_.dirLightColor = fragmentConst("dirLightColor");

@@ -1165,6 +1165,7 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 	rsxSetCullFaceEnable(ctx, GCM_FALSE);
 
 	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
+	const f32 viewScale[4] = {1.0f / projection.getCol0().getX(), 1.0f / projection.getCol1().getY(), 0.0f, 0.0f};
 	// The point lights, then the spot lights with their shader (same texture units), then the
 	// shadowed spot lights (not in DeferredSpu: there they are forward passes).
 	for (u32 pass = 0; pass < 3; ++pass) {
@@ -1209,6 +1210,7 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 			shader.setVertexConst(ctx, p.lightPosition, v.position);
 			shader.setVertexConst(ctx, p.lightColor, color);
 			shader.setVertexConst(ctx, p.lightSpot, v.spot);
+			shader.setVertexConst(ctx, p.viewScale, viewScale);
 			// Depth buffer values of the bounding sphere's nearest and farthest view z (nearest
 			// clamped to the near plane): d(z) = 0.5 * (P22 * z + P23) / -z + 0.5.
 			const f32 zNear = fminf(v.boundView.getZ() + v.boundRadius, -camera.zNear());

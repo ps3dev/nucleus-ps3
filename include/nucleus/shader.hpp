@@ -53,6 +53,9 @@ public:
 		// saturate(w - dot(l, xyz))^2 with l the unit vector to the light; (0, 0, 0, 1) for a
 		// point light. Optional: a program without it lights spot lights as point lights.
 		rsxProgramConst *lightSpot = nullptr;
+		// Vertex program of the deferred light passes: float4 (1 / P00, 1 / P11, 0, 0), the view
+		// ray's slope (shaders/nucleus_deferred_light.vcg).
+		rsxProgramConst *viewScale = nullptr;
 
 		// Fragment program, per frame, view space (see Lighting). Colours are premultiplied
 		// by intensity; a disabled light has colour 0.
