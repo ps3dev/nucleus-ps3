@@ -1,0 +1,18 @@
+// Unlit for soft particles (BuiltinShaders::UnlitSoft): vertex colour times the diffuse map,
+// its alpha faded to 0 where the scene behind (the depth buffer, read as A8R8G8B8:
+// Renderer::bindDepthTexture) comes closer than the fade distance: no hard line where a
+// particle cuts into geometry. Inputs: nucleus_unlit_soft.vcg.
+void main(float4 color : COLOR0,
+		  float2 uv : TEXCOORD0,
+		  float3 screen : TEXCOORD1,
+		  float4 soft : TEXCOORD2,
+		  uniform sampler2D diffuseMap,
+		  uniform sampler2D depthBuffer,
+		  out float4 oColor : COLOR0)
+{
+	const float4 z = tex2Dproj(depthBuffer, screen);
+	const float d = dot(z.arg, float3(65536.0f * 255.0f / 16777215.0f, 256.0f * 255.0f / 16777215.0f,
+									 255.0f / 16777215.0f));
+	oColor = color * tex2D(diffuseMap, uv);
+	oColor.a *= saturate(soft.x / (d + soft.y) + soft.z);
+}

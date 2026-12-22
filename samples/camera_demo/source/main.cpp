@@ -55,7 +55,10 @@
 //   without it.
 //   Particles (ParticleSystem), simulated on the SPUs: a fountain of sparks between the row and
 //   the fence (additive, bright enough to bloom) and a column of smoke beside the row (alpha
-//   blended). Select + Square toggles them; --no-particles starts without them.
+//   blended, soft: it fades where it meets the floor), and mist lying on the floor in front of
+//   the row (alpha blended, soft). Select + Square toggles them;
+//   --no-particles starts without them, --hard-particles draws smoke and mist without the
+//   fade, --unlit-particles with Unlit (for measuring the soft shader's cost).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -162,11 +165,13 @@ public:
 	void setNoFog() { fogOn_ = false; }
 	void setNoAo() { aoOn_ = false; }
 	void setNoParticles() { particlesOn_ = false; }
+	void setHardParticles() { softParticles_ = false; }
+	void setUnlitParticles() { unlitParticles_ = true; }
 
 	// The sparks and the smoke: in the scene while on.
 	void applyParticles()
 	{
-		for (ParticleSystem *ps : { &sparks_, &smoke_ }) {
+		for (ParticleSystem *ps : { &sparks_, &smoke_, &mist_ }) {
 			scene_.removeParticles(ps);
 			if (particlesOn_ && ps->valid())
 				scene_.addParticles(ps);
@@ -202,14 +207,16 @@ public:
 		e.sizeEnd = 0.015f;
 		e.colorStart = Color(1.0f, 0.85f, 0.45f, 1.0f);
 		e.colorEnd = Color(1.0f, 0.3f, 0.05f, 0.0f);
-		// Smoke: slow, rising, growing and fading; alpha blended, grey.
+		// Smoke: slow, rising, growing and fading; alpha blended, grey; soft where it meets the floor.
 		smokeMat_ = sparkMat_;
+		smokeMat_.shader = unlitParticles_ ? &unlit_ : &unlitSoft_;
 		smokeMat_.diffuse = Colors::White;
 		smokeMat_.blend = BlendMode::AlphaBlend;
 		if (ok(r))
 			r = smoke_.init(renderer(), jobs_, 512, &smokeMat_);
+		smoke_.setSoftness(softParticles_ ? 0.3f : 0.0f);
 		ParticleSystem::Emitter &m = smoke_.emitter();
-		m.position = Point3(6.8f, -0.9f, -0.5f);
+		m.position = Point3(6.8f, -1.0f, -0.5f);	// on the floor: soft where it meets it
 		m.radius = 0.2f;
 		m.direction = Vector3(0.0f, 1.0f, 0.0f);
 		m.spread = 0.25f;
@@ -220,10 +227,31 @@ public:
 		m.lifeMax = 6.0f;
 		m.gravity = Vector3(0.15f, 0.25f, 0.0f);	// rising, drifting
 		m.drag = 0.3f;
-		m.sizeStart = 0.12f;
+		m.sizeStart = 0.25f;
 		m.sizeEnd = 0.45f;
 		m.colorStart = Color(0.55f, 0.55f, 0.58f, 0.6f);
 		m.colorEnd = Color(0.7f, 0.7f, 0.72f, 0.0f);
+		// Ground mist: large, faint, nearly still quads lying in the floor in front of the row; its
+		// lines through the floor show what the soft fade takes away (--hard-particles).
+		if (ok(r))
+			r = mist_.init(renderer(), jobs_, 256, &smokeMat_);
+		mist_.setSoftness(softParticles_ ? 0.3f : 0.0f);
+		ParticleSystem::Emitter &g = mist_.emitter();
+		g.position = Point3(3.5f, -0.85f, 1.5f);
+		g.radius = 1.2f;
+		g.direction = Vector3(1.0f, 0.0f, 0.0f);
+		g.spread = 1.0f;
+		g.speedMin = 0.05f;
+		g.speedMax = 0.15f;
+		g.rate = 15.0f;
+		g.lifeMin = 6.0f;
+		g.lifeMax = 10.0f;
+		g.gravity = Vector3(0.0f, 0.0f, 0.0f);
+		g.drag = 0.2f;
+		g.sizeStart = 0.6f;
+		g.sizeEnd = 0.6f;
+		g.colorStart = Color(0.8f, 0.82f, 0.86f, 0.22f);
+		g.colorEnd = Color(0.8f, 0.82f, 0.86f, 0.0f);
 		return r;
 	}
 
@@ -265,6 +293,8 @@ protected:
 
 		// Built-in shaders are compiled offline and linked into the library: no compile here.
 		Result r = BuiltinShaders::load(unlit_, BuiltinShaders::Id::Unlit);
+		if (ok(r))
+			r = BuiltinShaders::load(unlitSoft_, BuiltinShaders::Id::UnlitSoft);
 		if (ok(r))
 			r = BuiltinShaders::load(lit_, BuiltinShaders::Id::Lit);
 		if (ok(r))
@@ -514,6 +544,7 @@ protected:
 		scene_.release();
 		sparks_.release();	// after the scene, before the job queue
 		smoke_.release();
+		mist_.release();
 		particleTex_.release();
 		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
@@ -534,6 +565,7 @@ protected:
 		litPoint_.release();
 		lit_.release();
 		unlit_.release();
+		unlitSoft_.release();
 	}
 
 	void onUpdate(f32 dt) override
@@ -634,6 +666,7 @@ protected:
 		const f32 particleDt = bench_ ? 1.0f / 60.0f : paused_ && dumpStep_ >= 0 ? 0.0f : dt;
 		sparks_.update(particleDt);
 		smoke_.update(particleDt);
+		mist_.update(particleDt);
 		audio_.update(camera_);	// does nothing without init
 		music_.update(dt);
 	}
@@ -773,7 +806,7 @@ protected:
 		add(perf_.spu, st.spuMs);
 		add(perf_.spuWait, st.spuWaitMs);
 		add(perf_.ao, st.spuAoMs);
-		add(perf_.particles, sparks_.spuMs() + smoke_.spuMs());
+		add(perf_.particles, sparks_.spuMs() + smoke_.spuMs() + mist_.spuMs());
 		add(perf_.particlesGpu, st.gpuParticlesMs);
 		add(perf_.passes, st.gpuLightPassesMs);
 		add(perf_.gpuFrame, renderer().gpuFrameMs());
@@ -793,7 +826,7 @@ protected:
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
 			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
 			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
-			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
+			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive() + mist_.alive(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
 			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
@@ -864,8 +897,8 @@ protected:
 			y = t.printf(0, y, "gpu scene %5.2f ms", st.gpuTotalMs);
 		}
 		if (particlesOn_ && sparks_.valid())
-			y = t.printf(0, y, "particles: %u alive, %.2f ms SPU time, %.2f ms GPU time", sparks_.alive() + smoke_.alive(),
-						 sparks_.spuMs() + smoke_.spuMs(), st.gpuParticlesMs > 0.0f ? st.gpuParticlesMs : 0.0f);
+			y = t.printf(0, y, "particles: %u alive, %.2f ms SPU time, %.2f ms GPU time", sparks_.alive() + smoke_.alive() + mist_.alive(),
+						 sparks_.spuMs() + smoke_.spuMs() + mist_.spuMs(), st.gpuParticlesMs > 0.0f ? st.gpuParticlesMs : 0.0f);
 		else
 			y = t.print(0, y, "particles: off");
 #else
@@ -1200,6 +1233,7 @@ private:
 	}
 
 	ShaderProgram unlit_;
+	ShaderProgram unlitSoft_;	// the smoke
 	ShaderProgram lit_;
 	ShaderProgram litPoint_;
 	ShaderProgram litNormalMap_;
@@ -1217,6 +1251,8 @@ private:
 	bool fogOn_ = true;
 	bool aoOn_ = true;
 	bool particlesOn_ = true;
+	bool softParticles_ = true;
+	bool unlitParticles_ = false;	// measuring: smoke and mist on Unlit
 	Texture particleTex_;
 	Material sparkMat_;
 	Material smokeMat_;
@@ -1237,6 +1273,7 @@ private:
 	SpuJobs jobs_;	// before scene_ and the particles: destroyed after them
 	ParticleSystem sparks_;
 	ParticleSystem smoke_;
+	ParticleSystem mist_;
 	static constexpr u32 kHums = kOrbitLights + 1 + kSpotLights;	// orbit lights, sun, spots
 	static constexpr u32 kFirstSpotHum = kOrbitLights + 1;
 	Audio audio_;
@@ -1326,6 +1363,10 @@ int main(int argc, const char **argv)
 			demo.setNoAo();
 		else if (strcmp(argv[i], "--no-particles") == 0)
 			demo.setNoParticles();
+		else if (strcmp(argv[i], "--hard-particles") == 0)
+			demo.setHardParticles();
+		else if (strcmp(argv[i], "--unlit-particles") == 0)
+			demo.setUnlitParticles();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)

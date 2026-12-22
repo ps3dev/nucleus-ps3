@@ -140,6 +140,11 @@ enum class Id {
 	// along each pixel's direction times skyParams.x.
 	//   uses skyMatrix (inverse projection x view without the camera's position), skyParams, skyMap
 	Sky,
+	// Unlit for soft particles (ParticleSystem::setSoftness): alpha fades out where the scene
+	// behind comes closer than the fade distance. Scene binds depthBuffer
+	// (Renderer::bindDepthTexture) and softParams for a particle system's material.
+	//   uses as Unlit, and softParams, depthBuffer
+	UnlitSoft,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

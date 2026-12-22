@@ -1881,6 +1881,10 @@ void Scene::drawParticles(Renderer &renderer, MaterialState &state, const Matrix
 {
 	gcmContextData *ctx = renderer.context();
 	const Matrix4 viewProj = projection * view;
+	// Soft particles: view distance = w / (depth + z), as the fog's (PostProcess).
+	const f32 depthZ = (projection.getCol2().getZ() - 1.0f) * 0.5f;
+	const f32 depthW = projection.getCol3().getZ() * 0.5f;
+	bool depthFresh = false;
 	for (u32 i = 0; i < particleCount_; ++i) {
 		const ParticleSystem &ps = *particles_[i];
 		const Material *mat = ps.material();
@@ -1917,6 +1921,18 @@ void Scene::drawParticles(Renderer &renderer, MaterialState &state, const Matrix
 			shader->setVertexConst(ctx, p.model, Matrix4::identity());
 		if (p.normalMatrix)
 			shader->setVertexConst(ctx, p.normalMatrix, Matrix4(view.getUpper3x3(), Vector3(0.0f)));
+		rsxProgramConst *softParams = shader->vertexConst("softParams");
+		const s32 depthUnit = shader->textureUnit("depthBuffer");
+		if (softParams && depthUnit >= 0) {
+			if (!depthFresh) {
+				renderer.invalidateTextureCache();	// the depth buffer was just drawn
+				depthFresh = true;
+			}
+			renderer.bindDepthTexture(static_cast<u32>(depthUnit));
+			const bool soft = ps.softness() > 0.0f;
+			shader->setVertexConst(ctx, softParams,
+								   Vector4(soft ? 1.0f / ps.softness() : 0.0f, soft ? 0.0f : 1.0f, depthZ, depthW));
+		}
 		ps.draw(renderer);
 	}
 }

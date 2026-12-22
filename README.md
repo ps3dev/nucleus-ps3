@@ -29,7 +29,7 @@ tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        a sky it reflects, bloom and tone mapping, sparks and smoke, a
+                        a sky it reflects, bloom and tone mapping, sparks, smoke and mist, a
                         benchmark tour; 3D hums at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
@@ -522,17 +522,25 @@ sparks.update(dt);   // each update; the scene steps them by the time gathered w
 - Jobs of 512 particles; new ones (`rate * dt`, the remainder carried over) are shared among
   them and take free slots. The random numbers are seeded per frame, so a fixed step gives the
   same particles every run (camera_demo's bench steps by 1/60 s).
+- Soft particles: with `BuiltinShaders::UnlitSoft` as the material's shader, a particle fades
+  out where the scene behind it comes closer than `setSoftness(distance)` (0.3 units unless set;
+  0: hard), so large ones lying in the floor or against a wall show no straight cut. Scene binds
+  the depth buffer for it (`Renderer::bindDepthTexture`, as the fog reads it), for any shader with
+  a `softParams` constant and a `depthBuffer` sampler. 5 fragment cycles against Unlit's 1, but
+  particles are bound by blending, not the shader: 2–7% more particle GPU time in camera_demo.
 - Not sorted: additive particles look right in any order, alpha-blended ones overlap in slot
-  order. No soft edges where they cut into geometry. Every slot is drawn, dead ones as empty
-  quads.
+  order. Every slot is drawn, dead ones as empty quads.
 - Memory: 32 bytes of state per particle and 3 vertex buffers of 144 bytes per particle in
   RSX-visible main memory: 7.4 MB for 16384.
 
-camera_demo's sparks (4096 slots) and smoke (512) keep about 2,300 alive: 0.2–0.3 ms SPU time
-and, depending on how much of them is in view, 0.18 ms (overview) to 0.8 ms (fence) GPU time
-(`SceneStats::gpuParticlesMs`); the bench table above was measured without them
-(`--no-particles`). Fill rate is the cost: large alpha-blended quads overlapping each other into
-the half-float frame. The first smoke, twice as large, cost the fence view 3.9 ms.
+camera_demo's sparks (4096 slots, additive), smoke (512, soft) and ground mist (256, soft) keep
+about 2,400 alive: 0.2–0.35 ms SPU time and, in the row view, 0.45 ms (Forward) to 0.93 ms
+(DeferredSpu) GPU time (`SceneStats::gpuParticlesMs`); the bench table above was measured
+without them (`--no-particles`). `--hard-particles` draws smoke and mist without the fade,
+`--unlit-particles` with Unlit. Fill rate is the cost: large alpha-blended quads overlapping each
+other into the half-float frame. A first smoke, twice as large, cost the fence view 3.9 ms; a
+first mist, with two thirds more particles a third larger, cost the row view 1 ms instead of
+the mist's 0.3 ms now.
 
 ### Models
 

@@ -1,0 +1,29 @@
+// Unlit for soft particles (BuiltinShaders::UnlitSoft): as nucleus_unlit.vcg, and for the
+// fragment program, as linear interpolants,
+//   TEXCOORD1  the pixel's place in the depth buffer, projective: (x * 0.5 + w * 0.5,
+//              -y * 0.5 + w * 0.5, w) of the clip position, so xy / z is the texture coordinate
+//              and z the view distance (w of a perspective projection)
+//   TEXCOORD2  the fade: alpha *= saturate(x / (depth + y) + z), from softParams (x 1 / the
+//              fade distance k, y 0 (1: no fade), z, w (P22 - 1) / 2 and P23 / 2: view
+//              distance = w / (depth + z)) as (k w, z, y - k * the vertex's view distance)
+//              (view distance = w / (depth + z))
+void main(float3 position : POSITION,
+		  float4 color : COLOR0,
+		  float2 uv : TEXCOORD0,
+		  uniform float4x4 modelViewProj,
+		  uniform float4 materialDiffuse,
+		  uniform float4 uvTransform,
+		  uniform float4 softParams,
+		  out float4 oPosition : POSITION,
+		  out float4 oColor : COLOR0,
+		  out float2 oUv : TEXCOORD0,
+		  out float3 oScreen : TEXCOORD1,
+		  out float4 oSoft : TEXCOORD2)
+{
+	const float4 p = mul(modelViewProj, float4(position, 1.0f));
+	oPosition = p;
+	oColor = color * materialDiffuse;
+	oUv = uv * uvTransform.xy + uvTransform.zw;
+	oScreen = float3(p.xy * float2(0.5f, -0.5f) + p.w * 0.5f, p.w);
+	oSoft = float4(softParams.x * softParams.w, softParams.z, softParams.y - softParams.x * p.w, 0.0f);
+}

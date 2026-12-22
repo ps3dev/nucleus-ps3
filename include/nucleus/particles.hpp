@@ -33,6 +33,11 @@ class Renderer;
 // sorted: Additive needs no order; AlphaBlend ones overlap in whatever order their slots are.
 // A colour above 1 (materialDiffuse) makes them bloom with post-processing.
 //
+// Soft particles: with BuiltinShaders UnlitSoft as the material's shader, a particle fades out
+// where the scene behind it comes closer than softness() (world units): no hard line where it
+// cuts into the floor or a wall. Scene binds the depth buffer and the distance for it (for any
+// shader with a softParams constant and a depthBuffer sampler).
+//
 // Memory: capacity * 32 bytes for the particles, kFramesInFlight * capacity * 144 bytes of host
 // memory for the quads. capacity: up to kMaxParticles, rounded up to a multiple of 4.
 class ParticleSystem {
@@ -77,6 +82,10 @@ public:
 	void update(f32 dt) { pendingDt_ += dt; }
 	// Removes every particle (from the next frame on).
 	void clear() { clear_ = true; }
+	// The fade distance of soft particles (see above): 0.3 world units unless set; 0 or less:
+	// hard. Has an effect only with a soft shader.
+	void setSoftness(f32 distance) { softness_ = distance; }
+	f32 softness() const { return softness_; }
 
 	// Of the last frame whose jobs finished: particles living, and the jobs' SPU time (summed
 	// over the SPUs; debug builds count it).
@@ -113,6 +122,7 @@ private:
 	u32 seed_ = 1;
 	f32 pendingDt_ = 0.0f;
 	f32 spawnCarry_ = 0.0f;
+	f32 softness_ = 0.3f;
 	bool clear_ = false;
 	bool submitted_[kSets] = {};
 	s32 lastSet_ = -1;					// the set submitted last
