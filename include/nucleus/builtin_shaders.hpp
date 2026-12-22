@@ -121,6 +121,10 @@ enum class Id {
 	PostToneMapBloom,
 	PostBloomDown,
 	PostBloomBlur,
+	// The sky, used by Scene::setSky: a full-screen quad at the far plane, skyMap (a cube map)
+	// along each pixel's direction times skyParams.x.
+	//   uses skyMatrix (inverse projection x view without the camera's position), skyParams, skyMap
+	Sky,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

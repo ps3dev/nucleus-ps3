@@ -38,6 +38,8 @@
 #include "nucleus_normals_vpo.h"
 #include "nucleus_post_fill_fpo.h"
 #include "nucleus_post_vpo.h"
+#include "nucleus_sky_fpo.h"
+#include "nucleus_sky_vpo.h"
 #include "nucleus_tonemap_bloom_fpo.h"
 #include "nucleus_tonemap_fpo.h"
 #include "nucleus_unlit_fpo.h"
@@ -151,6 +153,8 @@ Result load(ShaderProgram &program, Id id)
 		return program.load("post_bloom_down", nucleus_post_vpo, nucleus_bloom_down_fpo);
 	case Id::PostBloomBlur:
 		return program.load("post_bloom_blur", nucleus_post_vpo, nucleus_bloom_blur_fpo);
+	case Id::Sky:
+		return program.load("sky", nucleus_sky_vpo, nucleus_sky_fpo);
 	}
 	return Result::ErrInvalidArgument;
 }

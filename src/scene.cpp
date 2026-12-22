@@ -305,6 +305,15 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 			backgroundQuad_.release();
 			backgroundShader_.release();
 		}
+		skyReady_ = backgroundReady_ && ok(BuiltinShaders::load(skyShader_, BuiltinShaders::Id::Sky));
+		if (skyReady_) {
+			skyMatrix_ = skyShader_.vertexConst("skyMatrix");
+			skyParams_ = skyShader_.vertexConst("skyParams");
+			skyUnit_ = skyShader_.textureUnit("skyMap");
+			skyReady_ = skyMatrix_ && skyParams_ && skyUnit_ >= 0;
+		}
+		if (!skyReady_)
+			skyShader_.release();
 	}
 
 	capacity_ = maxNodes;
@@ -340,6 +349,9 @@ void Scene::release()
 	backgroundQuad_.release();
 	backgroundShader_.release();
 	backgroundReady_ = false;
+	skyShader_.release();
+	skyReady_ = false;
+	sky_ = nullptr;
 	releaseDeferred();
 	releaseShadows();
 	releaseSpotShadows();
@@ -1720,7 +1732,7 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 		ShaderProgram *shader = mat.shader;
 
 		if (!background && draws_[i].layer == LayerBlended) {
-			drawBackground(renderer, state);	// blended objects go over it
+			drawBackground(renderer, state, view, projection);	// blended objects go over it
 			background = true;
 			boundShader = nullptr;
 			boundMaterial = nullptr;
@@ -1745,29 +1757,48 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 		drawItem(ctx, *shader, draws_[i], view, projection, boundMaterial, renderer);
 	}
 	if (!background)
-		drawBackground(renderer, state);
+		drawBackground(renderer, state, view, projection);
 	resetMaterialState(renderer, state);
 }
 
-// Where nothing was drawn the depth buffer still holds the far plane: a quad there, depth test
-// LEQUAL, fills exactly those pixels (Zcull drops the covered tiles before they are shaded).
-void Scene::drawBackground(Renderer &renderer, MaterialState &state)
+void Scene::setSky(const Texture *cubeMap, f32 intensity)
 {
-	if (!backgroundReady_ || !renderer.sceneTarget())
+	sky_ = cubeMap && cubeMap->cube() ? cubeMap : nullptr;
+	skyIntensity_ = intensity > 0.0f ? intensity : 0.0f;
+}
+
+// Where nothing was drawn the depth buffer still holds the far plane: a quad there, depth test
+// LEQUAL, fills exactly those pixels (Zcull drops the covered tiles before they are shaded):
+// with the sky, or on a scene target (no clear command) with the clear colour.
+void Scene::drawBackground(Renderer &renderer, MaterialState &state, const Matrix4 &view,
+						   const Matrix4 &projection)
+{
+	const bool sky = sky_ && skyReady_;
+	if (!backgroundReady_ || (!sky && !renderer.sceneTarget()))
 		return;
 	gcmContextData *ctx = renderer.context();
 	resetMaterialState(renderer, state);
 	rsxSetCullFaceEnable(ctx, GCM_FALSE);
 	rsxSetDepthWriteEnable(ctx, GCM_FALSE);
 	rsxSetDepthFunc(ctx, GCM_LEQUAL);
-	const u32 argb = renderer.clearColor();
-	const f32 color[4] = { ((argb >> 16) & 0xff) / 255.0f, ((argb >> 8) & 0xff) / 255.0f, (argb & 0xff) / 255.0f,
-						   (argb >> 24) / 255.0f };
-	const f32 farPlane[4] = { 0.0f, 0.0f, 1.0f, 0.0f };	// texelSize.z: the quad's depth
-	backgroundShader_.setFrame(renderer.frameIndex());
-	backgroundShader_.bind(ctx);
-	backgroundShader_.setVertexConst(ctx, backgroundShader_.vertexConst("texelSize"), farPlane);
-	backgroundShader_.setVertexConst(ctx, backgroundShader_.vertexConst("postParams"), color);
+	if (sky) {
+		const Matrix4 rotation(view.getUpper3x3(), Vector3(0.0f));
+		const f32 params[4] = { skyIntensity_, 0.0f, 0.0f, 0.0f };
+		skyShader_.setFrame(renderer.frameIndex());
+		skyShader_.bind(ctx);
+		skyShader_.setVertexConst(ctx, skyMatrix_, inverse(projection * rotation));
+		skyShader_.setVertexConst(ctx, skyParams_, params);
+		sky_->bind(renderer, static_cast<u32>(skyUnit_));
+	} else {
+		const u32 argb = renderer.clearColor();
+		const f32 color[4] = { ((argb >> 16) & 0xff) / 255.0f, ((argb >> 8) & 0xff) / 255.0f,
+							   (argb & 0xff) / 255.0f, (argb >> 24) / 255.0f };
+		const f32 farPlane[4] = { 0.0f, 0.0f, 1.0f, 0.0f };	// texelSize.z: the quad's depth
+		backgroundShader_.setFrame(renderer.frameIndex());
+		backgroundShader_.bind(ctx);
+		backgroundShader_.setVertexConst(ctx, backgroundShader_.vertexConst("texelSize"), farPlane);
+		backgroundShader_.setVertexConst(ctx, backgroundShader_.vertexConst("postParams"), color);
+	}
 	backgroundQuad_.draw(renderer);
 	rsxSetDepthFunc(ctx, baseDepthFunc_);
 	rsxSetDepthWriteEnable(ctx, GCM_TRUE);

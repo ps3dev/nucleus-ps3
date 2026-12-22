@@ -83,6 +83,44 @@ void downsample(const u32 *src, u32 sw, u32 sh, u32 *dst)
 	}
 }
 
+// Float to half, rounded to nearest; out of range to infinity, tiny values to zero.
+u16 toHalf(f32 f)
+{
+	u32 x;
+	memcpy(&x, &f, 4);
+	const u32 sign = (x >> 16) & 0x8000u;
+	const s32 exp = static_cast<s32>((x >> 23) & 0xff) - 127 + 15;
+	u32 mant = x & 0x7fffffu;
+	if (((x >> 23) & 0xff) == 0xff)
+		return static_cast<u16>(sign | 0x7c00u | (mant ? 0x200u : 0u));
+	if (exp >= 31)
+		return static_cast<u16>(sign | 0x7c00u);
+	if (exp <= 0) {
+		if (exp < -10)
+			return static_cast<u16>(sign);
+		mant |= 0x800000u;
+		const u32 shift = static_cast<u32>(14 - exp);
+		return static_cast<u16>(sign | ((mant + (1u << (shift - 1))) >> shift));
+	}
+	return static_cast<u16>(sign | ((static_cast<u32>(exp) << 10) + ((mant + 0x1000u) >> 13)));
+}
+
+// Next mip level of float RGBA texels, as downsample().
+void downsampleFloat(const f32 *src, u32 sw, u32 sh, f32 *dst)
+{
+	const u32 dw = sw > 1 ? sw / 2 : 1;
+	const u32 dh = sh > 1 ? sh / 2 : 1;
+	for (u32 y = 0; y < dh; ++y) {
+		const u32 y0 = sh > 1 ? 2 * y : 0, y1 = sh > 1 ? 2 * y + 1 : 0;
+		for (u32 x = 0; x < dw; ++x) {
+			const u32 x0 = sw > 1 ? 2 * x : 0, x1 = sw > 1 ? 2 * x + 1 : 0;
+			for (u32 c = 0; c < 4; ++c)
+				dst[(y * dw + x) * 4 + c] = 0.25f * (src[(y0 * sw + x0) * 4 + c] + src[(y0 * sw + x1) * 4 + c] +
+													 src[(y1 * sw + x0) * 4 + c] + src[(y1 * sw + x1) * 4 + c]);
+		}
+	}
+}
+
 u32 blockBytes(TextureFormat f) { return f == TextureFormat::Dxt1 ? 8 : 16; }
 
 // Bytes in one row of a level w texels wide without padding (a row of blocks when compressed),
@@ -347,9 +385,11 @@ void Texture::release()
 	id_ = 0;
 	swizzled_ = false;
 	format_ = TextureFormat::Argb8;
+	faces_ = 1;
+	faceStride_ = 0;
 }
 
-Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled, TextureFormat format)
+Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled, TextureFormat format, u32 faces)
 {
 	release();
 
@@ -373,6 +413,9 @@ Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled, T
 		}
 		size = rows * pitch;
 	}
+	// A cube map's faces follow each other, each with its levels, 128-byte aligned.
+	const u32 faceStride = (size + kTextureAlignment - 1) & ~(kTextureAlignment - 1);
+	size = faces > 1 ? faceStride * faces : size;
 
 	data_ = rsxMemalign(kTextureAlignment, size);
 	if (!data_)
@@ -390,6 +433,8 @@ Result Texture::allocate(u32 width, u32 height, u32 levelCount, bool swizzled, T
 	levels_ = levelCount;
 	swizzled_ = swizzled;
 	format_ = format;
+	faces_ = static_cast<u8>(faces);
+	faceStride_ = faceStride;
 	id_ = nextTextureId();
 	return Result::Ok;
 }
@@ -414,11 +459,11 @@ Result Texture::pickLayout(TextureLayout layout, u32 width, u32 height, bool &sw
 	return Result::Ok;
 }
 
-void Texture::writeLevel(u32 level, const u32 *pixels)
+void Texture::writeLevel(u32 level, const u32 *pixels, u32 face)
 {
 	const u32 w = levelSize(width_, level);
 	const u32 h = levelSize(height_, level);
-	u8 *base = static_cast<u8 *>(data_) + levelOffset_[level];
+	u8 *base = static_cast<u8 *>(data_) + face * faceStride_ + levelOffset_[level];
 
 	if (compressed()) {
 		compressLevel(pixels, w, h, format_, base, swizzled_ ? rowBytes(format_, w) : pitch_);
@@ -432,6 +477,76 @@ void Texture::writeLevel(u32 level, const u32 *pixels)
 		for (u32 y = 0; y < h; ++y)
 			memcpy(base + y * pitch_, pixels + y * w, w * 4);
 	}
+}
+
+void Texture::writeHalfLevel(u32 level, const f32 *texels, u32 face)
+{
+	const u32 w = levelSize(width_, level);
+	const u32 h = levelSize(height_, level);
+	u8 *base = static_cast<u8 *>(data_) + face * faceStride_ + levelOffset_[level];
+	const u32 lw = log2u(w), lh = log2u(h);
+	for (u32 y = 0; y < h; ++y)
+		for (u32 x = 0; x < w; ++x) {
+			const f32 *t = texels + (y * w + x) * 4;
+			const u32 index = swizzled_ ? swizzleIndex(x, y, lw, lh) : 0;
+			u16 *dst = swizzled_ ? reinterpret_cast<u16 *>(base) + index * 4
+								 : reinterpret_cast<u16 *>(base + y * pitch_) + x * 4;
+			for (u32 c = 0; c < 4; ++c)
+				dst[c] = toHalf(t[c]);
+		}
+}
+
+Result Texture::writeChain(u32 face, const u32 *pixels)
+{
+	writeLevel(0, pixels, face);
+	if (levels_ <= 1)
+		return Result::Ok;
+	// Two scratch levels, ping-ponged: each level is built from the one above it.
+	const u32 halfBytes = levelSize(width_, 1) * levelSize(height_, 1) * 4;
+	u32 *a = static_cast<u32 *>(malloc(halfBytes));
+	u32 *b = static_cast<u32 *>(malloc(halfBytes));
+	if (!a || !b) {
+		free(a);
+		free(b);
+		return Result::ErrOutOfMemory;
+	}
+	const u32 *src = pixels;
+	u32 *dst = a;
+	for (u32 i = 1; i < levels_; ++i) {
+		downsample(src, levelSize(width_, i - 1), levelSize(height_, i - 1), dst);
+		writeLevel(i, dst, face);
+		src = dst;
+		dst = dst == a ? b : a;
+	}
+	free(a);
+	free(b);
+	return Result::Ok;
+}
+
+Result Texture::writeHalfChain(u32 face, const f32 *texels)
+{
+	writeHalfLevel(0, texels, face);
+	if (levels_ <= 1)
+		return Result::Ok;
+	const u32 halfBytes = levelSize(width_, 1) * levelSize(height_, 1) * 16;
+	f32 *a = static_cast<f32 *>(malloc(halfBytes));
+	f32 *b = static_cast<f32 *>(malloc(halfBytes));
+	if (!a || !b) {
+		free(a);
+		free(b);
+		return Result::ErrOutOfMemory;
+	}
+	const f32 *src = texels;
+	f32 *dst = a;
+	for (u32 i = 1; i < levels_; ++i) {
+		downsampleFloat(src, levelSize(width_, i - 1), levelSize(height_, i - 1), dst);
+		writeHalfLevel(i, dst, face);
+		src = dst;
+		dst = dst == a ? b : a;
+	}
+	free(a);
+	free(b);
+	return Result::Ok;
 }
 
 void Texture::writeBlocks(u32 level, const void *blocks)
@@ -461,31 +576,58 @@ Result Texture::create(const u32 *pixels, u32 width, u32 height, const TextureOp
 	if (!ok(r))
 		return r;
 	sampler_ = options.sampler;
+	r = writeChain(0, pixels);
+	if (!ok(r))
+		release();
+	return r;
+}
 
-	writeLevel(0, pixels);
-	if (levelCount > 1) {
-		// Two scratch levels, ping-ponged: each level is built from the one above it.
-		const u32 halfBytes = levelSize(width, 1) * levelSize(height, 1) * 4;
-		u32 *a = static_cast<u32 *>(malloc(halfBytes));
-		u32 *b = static_cast<u32 *>(malloc(halfBytes));
-		if (!a || !b) {
-			free(a);
-			free(b);
-			release();
-			return Result::ErrOutOfMemory;
-		}
-		const u32 *src = pixels;
-		u32 *dst = a;
-		for (u32 i = 1; i < levelCount; ++i) {
-			downsample(src, levelSize(width, i - 1), levelSize(height, i - 1), dst);
-			writeLevel(i, dst);
-			src = dst;
-			dst = dst == a ? b : a;
-		}
-		free(a);
-		free(b);
+Result Texture::createCube(const u32 *const faces[6], u32 size, const TextureOptions &options)
+{
+	if (!faces || !isPowerOfTwo(size) || size > kMaxSize || options.layout == TextureLayout::Linear)
+		return Result::ErrInvalidArgument;
+	TextureFormat format = TextureFormat::Argb8;
+	for (u32 f = 0; f < 6; ++f) {
+		if (!faces[f])
+			return Result::ErrInvalidArgument;
+		const TextureFormat ff = compressedFormat(options.compression, faces[f], size * size);
+		if (f == 0 || ff == TextureFormat::Dxt5)
+			format = ff;	// Auto: Dxt5 when any face has alpha
 	}
-	return Result::Ok;
+	// The faces as OpenGL lays them out are what the RSX samples (measured).
+	Result r = allocate(size, size, options.mipmaps ? fullLevelCount(size, size) : 1, true, format, 6);
+	sampler_ = options.sampler;
+	for (u32 f = 0; f < 6 && ok(r); ++f)
+		r = writeChain(f, faces[f]);
+	if (!ok(r))
+		release();
+	return r;
+}
+
+Result Texture::createCubeHalf(const f32 *const faces[6], u32 size, bool mipmaps, const Sampler &sampler)
+{
+	if (!faces || !isPowerOfTwo(size) || size > kMaxSize)
+		return Result::ErrInvalidArgument;
+	for (u32 f = 0; f < 6; ++f)
+		if (!faces[f])
+			return Result::ErrInvalidArgument;
+	// Swizzled 8-byte texels the RSX reads transposed against swizzleIndex()'s order (measured
+	// on cube faces: y bits first): the square faces are written transposed.
+	f32 *t = static_cast<f32 *>(malloc(size * size * 16));
+	if (!t)
+		return Result::ErrOutOfMemory;
+	Result r = allocate(size, size, mipmaps ? fullLevelCount(size, size) : 1, true, TextureFormat::Half4, 6);
+	sampler_ = sampler;
+	for (u32 f = 0; f < 6 && ok(r); ++f) {
+		for (u32 y = 0; y < size; ++y)
+			for (u32 x = 0; x < size; ++x)
+				memcpy(t + (x * size + y) * 4, faces[f] + (y * size + x) * 4, 16);
+		r = writeHalfChain(f, t);
+	}
+	free(t);
+	if (!ok(r))
+		release();
+	return r;
 }
 
 Result Texture::create(const Image &image, const TextureOptions &options)
@@ -659,7 +801,7 @@ void Texture::bind(Renderer &renderer, u32 unit, bool biased) const
 	tex.format = format | (swizzled_ ? GCM_TEXTURE_FORMAT_SWZ : GCM_TEXTURE_FORMAT_LIN);
 	tex.mipmap = static_cast<u8>(levels_);
 	tex.dimension = GCM_TEXTURE_DIMS_2D;
-	tex.cubemap = GCM_FALSE;
+	tex.cubemap = faces_ == 6 ? GCM_TRUE : GCM_FALSE;
 	tex.remap = kIdentityRemap;
 	tex.width = static_cast<u16>(width_);
 	tex.height = static_cast<u16>(height_);
@@ -675,7 +817,10 @@ void Texture::bind(Renderer &renderer, u32 unit, bool biased) const
 	rsxTextureFilter(ctx, u, 0, gcmFilterMin(sampler_.filter), mag, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
 	// A depth texture compares: lit (1) where the reference is at most the stored depth. The
 	// RSX tests "stored FUNC reference" (measured), hence GEQUAL.
-	rsxTextureWrapMode(ctx, u, gcmWrap(sampler_.wrapU), gcmWrap(sampler_.wrapV), GCM_TEXTURE_CLAMP_TO_EDGE,
+	// A cube map clamps at its faces' edges, whatever the sampler says.
+	const bool cube = faces_ == 6;
+	rsxTextureWrapMode(ctx, u, cube ? GCM_TEXTURE_CLAMP_TO_EDGE : gcmWrap(sampler_.wrapU),
+					   cube ? GCM_TEXTURE_CLAMP_TO_EDGE : gcmWrap(sampler_.wrapV), GCM_TEXTURE_CLAMP_TO_EDGE,
 					   biased ? GCM_TEXTURE_UNSIGNED_REMAP_BIASED : GCM_TEXTURE_UNSIGNED_REMAP_NORMAL,
 					   format_ == TextureFormat::Depth24 ? GCM_TEXTURE_ZFUNC_GEQUAL : GCM_TEXTURE_ZFUNC_LESS, 0);
 
@@ -859,6 +1004,70 @@ void compress(const u32 *pixels, u32 width, u32 height, TextureFormat format, vo
 	if (!pixels || !out || width == 0 || height == 0 || (format != TextureFormat::Dxt1 && format != TextureFormat::Dxt5))
 		return;
 	compressLevel(pixels, width, height, format, static_cast<u8 *>(out), rowBytes(format, width));
+}
+
+Result createSky(Texture &texture, u32 size, const SkyDesc &desc)
+{
+	if (!isPowerOfTwo(size) || size > Texture::kMaxSize)
+		return Result::ErrInvalidArgument;
+	f32 *faces[6] = {};
+	f32 *all = static_cast<f32 *>(malloc(size * size * 16 * 6));
+	if (!all)
+		return Result::ErrOutOfMemory;
+	for (u32 f = 0; f < 6; ++f)
+		faces[f] = all + f * size * size * 4;
+
+	const f32 *sd = desc.sunDirection;
+	const f32 sl = sqrtf(sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]);
+	const f32 sun[3] = { sl > 0.0f ? sd[0] / sl : 0.0f, sl > 0.0f ? sd[1] / sl : 0.0f, sl > 0.0f ? sd[2] / sl : 0.0f };
+	const f32 radius = desc.sunRadius * 3.14159265f / 180.0f;
+	const f32 edge = 0.25f * 3.14159265f / 180.0f;	// the disc's edge, smoothed over a quarter degree
+	for (u32 f = 0; f < 6; ++f)
+		for (u32 y = 0; y < size; ++y)
+			for (u32 x = 0; x < size; ++x) {
+				// The direction through the texel's centre (OpenGL's cube map faces).
+				const f32 u = 2.0f * (x + 0.5f) / size - 1.0f, v = 2.0f * (y + 0.5f) / size - 1.0f;
+				f32 d[3];
+				switch (f) {
+				case 0: d[0] = 1.0f; d[1] = -v; d[2] = -u; break;
+				case 1: d[0] = -1.0f; d[1] = -v; d[2] = u; break;
+				case 2: d[0] = u; d[1] = 1.0f; d[2] = v; break;
+				case 3: d[0] = u; d[1] = -1.0f; d[2] = -v; break;
+				case 4: d[0] = u; d[1] = -v; d[2] = 1.0f; break;
+				default: d[0] = -u; d[1] = -v; d[2] = -1.0f; break;
+				}
+				const f32 len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+				const f32 e = d[1] / len;	// sine of the elevation
+				// Above: the horizon's colour rising quickly into the zenith's; below: into the
+				// ground's over about 20 degrees (a hazy distance where a floor ends short of it).
+				const Color &to = e >= 0.0f ? desc.zenith : desc.ground;
+				f32 t = e >= 0.0f ? powf(e, 0.45f) : -e * 3.0f;
+				t = t > 1.0f ? 1.0f : t;
+				f32 c[3] = { desc.horizon.r + (to.r - desc.horizon.r) * t, desc.horizon.g + (to.g - desc.horizon.g) * t,
+							 desc.horizon.b + (to.b - desc.horizon.b) * t };
+				if (sl > 0.0f && e > -0.05f) {
+					f32 cosA = (d[0] * sun[0] + d[1] * sun[1] + d[2] * sun[2]) / len;
+					cosA = cosA > 1.0f ? 1.0f : cosA < -1.0f ? -1.0f : cosA;
+					const f32 a = acosf(cosA);
+					f32 disc = (radius + edge - a) / (2.0f * edge);
+					disc = disc < 0.0f ? 0.0f : disc > 1.0f ? 1.0f : disc;
+					const f32 beyond = a > radius ? a - radius : 0.0f;
+					const f32 k = disc * desc.sunIntensity + desc.glow * expf(-desc.glowFalloff * beyond);
+					c[0] += desc.sun.r * k;
+					c[1] += desc.sun.g * k;
+					c[2] += desc.sun.b * k;
+				}
+				f32 *out = faces[f] + (y * size + x) * 4;
+				out[0] = c[0];
+				out[1] = c[1];
+				out[2] = c[2];
+				out[3] = 1.0f;
+			}
+	Sampler sampler;
+	sampler.filter = TextureFilter::Bilinear;
+	const Result r = texture.createCubeHalf(faces, size, false, sampler);
+	free(all);
+	return r;
 }
 
 Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout, const Sampler &sampler,

@@ -254,6 +254,14 @@ public:
 	void updateTransforms();
 	void render(Renderer &renderer, const Camera &camera);
 
+	// The sky behind everything: a cube map (Texture::createCube / createCubeHalf,
+	// Textures::createSky) seen along each pixel's direction, times intensity, where the frame
+	// drew nothing; after the opaque and alpha-tested objects, before the blended ones, so it
+	// costs only what shows of it. nullptr (the default): the renderer's clear colour. The
+	// texture stays the caller's: keep it while it is set.
+	void setSky(const Texture *cubeMap, f32 intensity = 1.0f);
+	const Texture *sky() const { return sky_; }
+
 	// Lights for every lit shader the scene draws; change them freely between frames.
 	Lighting &lighting() { return lighting_; }
 	const Lighting &lighting() const { return lighting_; }
@@ -408,7 +416,14 @@ private:
 	Mesh backgroundQuad_;
 	bool backgroundReady_ = false;
 	u32 baseDepthFunc_ = GCM_LESS;		// the base pass's depth test (LEQUAL after a G-buffer)
-	void drawBackground(Renderer &renderer, MaterialState &state);
+	void drawBackground(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
+	ShaderProgram skyShader_;	// Sky
+	rsxProgramConst *skyMatrix_ = nullptr;
+	rsxProgramConst *skyParams_ = nullptr;
+	s32 skyUnit_ = -1;
+	bool skyReady_ = false;
+	const Texture *sky_ = nullptr;
+	f32 skyIntensity_ = 1.0f;
 	bool maskReady_ = false;
 	bool spotMasks_ = true;
 	Texture black_;		// 1 x 1, all zero: the light buffer in forward lighting

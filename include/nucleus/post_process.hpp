@@ -25,8 +25,8 @@ class Renderer;
 //   FXAA          (optional, off by default: setFxaa) smooths edges in the tone-mapped image:
 //                 one more full-screen pass, through an 8-bit target of its own; about 2.4 ms
 //                 at 960 x 1080
-// Scene fills the scene target's background (the pixels it drew nothing into) with the renderer's
-// clear colour, after its opaque objects (Renderer::setSceneTargetCovered). In a frame without
+// Scene fills the scene target's background (the pixels it drew nothing into) with its sky or the
+// renderer's clear colour, after its opaque objects (Renderer::setSceneTargetCovered). In a frame without
 // that, the scene target is cleared after the resolve instead (a float target cannot be cleared
 // with the clear command: a full-screen quad, about 0.5 ms at 960 x 1080), so it is clear when the
 // next frame draws into it, split frames (Renderer::splitFrame) included.

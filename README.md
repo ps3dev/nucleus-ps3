@@ -5,7 +5,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 
 - a fixed-step game loop, gamepad input and on-screen debug text;
 - a scene graph with frustum culling, a sorted render queue and a quaternion camera;
-- basic shapes, textures (procedural, PNG, JPEG, DXT-compressed), normal maps, render targets;
+- basic shapes, textures (procedural, PNG, JPEG, DXT-compressed), cube maps, normal maps, render targets;
 - glTF 2.0 models with node animation and skinning, converted offline;
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
@@ -27,7 +27,7 @@ tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        bloom and tone mapping, a benchmark tour; 3D hums at the lights
+                        a sky, bloom and tone mapping, a benchmark tour; 3D hums at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
@@ -253,6 +253,9 @@ Each frame, `run()`:
     changes no GPU time: its textures fit the texture cache.
   - `Textures::createNormalMap()` makes a normal map from a height field (green up, as glTF).
   - `createInHostMemory()` makes a linear texture in main memory that the PPU or SPUs write.
+  - `createCube()` makes a cube map from six square faces (A8R8G8B8 or DXT), `createCubeHalf()`
+    from float texels (half floats: values beyond 1). The faces are laid out as OpenGL's;
+    shaders sample them with `texCUBE`.
 - Release textures and meshes only when the GPU is done with them: in `onShutdown()`, or after
   `Renderer::finish()`.
 
@@ -290,6 +293,11 @@ ucode once per frame: keep per-object data in vertex constants.
   alpha-tested by shader, material and depth, then blended back to front.
 - `SceneNode::setSkin(nodes)` connects a skinned mesh to its joint nodes; the scene computes the
   joint matrices of every visible skinned draw each frame.
+- `Scene::setSky(cubeMap, intensity)` draws a cube map behind everything: a quad at the far plane
+  after the opaque objects fills only the pixels nothing covers, 2 cycles each (in camera_demo's
+  field view, mostly sky above, 0.03 ms more than the clear colour). `Textures::createSky()`
+  generates one: a gradient from the ground through the horizon to the zenith, and a sun whose
+  disc is bright enough (16 by default) to bloom.
 
 ### Lighting
 
@@ -402,15 +410,16 @@ post_.apply(renderer());	// then the overlay, untouched by it
   full-screen pass through an 8-bit target of its own (4 MB). About 2.4 ms: rsx-cgc schedules
   it in 24 cycles a pixel, sce-cgc in 19.
 - A float target has no clear command: `Scene` fills the background, the pixels it drew nothing
-  into, with the renderer's clear colour (a quad at the far plane after the opaque objects).
+  into, with the sky or the renderer's clear colour (a quad at the far plane after the opaque
+  objects).
   Without a `Scene` the scene target is cleared with a full-screen quad after the resolve
   (0.5 ms).
 - `setEnabled(false)` returns to drawing into the back buffer. `gpuMs(renderer)` times
   `apply()`: 1.8 ms with bloom, 0.8 ms with tone mapping alone, in every view.
 
 camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, tone mapping alone, off;
-Select + D-pad up/down changes the exposure. `--no-post`, `--no-bloom` and `--fxaa` set how it
-starts.
+Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky. `--no-post`,
+`--no-bloom`, `--fxaa` and `--no-sky` set how it starts.
 
 ### Models
 

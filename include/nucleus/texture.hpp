@@ -109,6 +109,18 @@ public:
 	// top, each row ceil(w / 4) blocks, without padding. Layout as createWithLevels.
 	Result createCompressed(TextureFormat format, const void *const *levels, u32 levelCount, u32 width, u32 height,
 							TextureLayout layout = TextureLayout::Auto, const Sampler &sampler = Sampler());
+	// A cube map (a samplerCUBE in the shader, sampled with texCUBE(map, direction)): six square
+	// faces of size x size pixels (a power of two), in the order +X, -X, +Y, -Y, +Z, -Z, each laid
+	// out as OpenGL's cube maps are: rows top to bottom, +X seen from the centre with -Z to the
+	// right and +Y up, +Z with +X to the right, +Y with +X to the right and +Z down. Swizzled
+	// (layout Linear is refused); mipmaps and compression as create(). Wrap modes do not
+	// apply: a cube map clamps at its faces' edges.
+	Result createCube(const u32 *const faces[6], u32 size, const TextureOptions &options = TextureOptions());
+	// The same with float texels (Half4: values beyond 1, a sky with a bright sun): each face
+	// size x size texels of 4 floats, r, g, b, a.
+	Result createCubeHalf(const f32 *const faces[6], u32 size, bool mipmaps = true,
+						  const Sampler &sampler = Sampler());
+	bool cube() const { return faces_ == 6; }
 	// A render target: width x height, linear, one level, all zero until rendered.
 	// Renderer::setRenderTarget draws into it; bind() samples it (default sampler: nearest,
 	// clamped). The width and height must be the renderer's, the pitch its surfacePitch().
@@ -170,10 +182,14 @@ public:
 	void bind(Renderer &renderer, u32 unit, bool biased = false) const;
 
 private:
-	Result allocate(u32 width, u32 height, u32 levelCount, bool swizzled, TextureFormat format);
+	Result allocate(u32 width, u32 height, u32 levelCount, bool swizzled, TextureFormat format, u32 faces = 1);
 	Result pickLayout(TextureLayout layout, u32 width, u32 height, bool &swizzled) const;
 	// Writes level's pixels, compressing them when the texture is compressed.
-	void writeLevel(u32 level, const u32 *pixels);
+	void writeLevel(u32 level, const u32 *pixels, u32 face = 0);
+	void writeHalfLevel(u32 level, const f32 *texels, u32 face);
+	// Writes level 0 and builds the levels below it from it.
+	Result writeChain(u32 face, const u32 *pixels);
+	Result writeHalfChain(u32 face, const f32 *texels);
 	void writeBlocks(u32 level, const void *blocks);
 
 	void *data_ = nullptr;
@@ -183,7 +199,9 @@ private:
 	u32 height_ = 0;
 	u32 pitch_ = 0;			// bytes per (block) row of level 0; linear: of all levels
 	u32 levels_ = 0;
-	u32 levelOffset_[kMaxLevels] = {};
+	u32 levelOffset_[kMaxLevels] = {};	// within a face
+	u32 faceStride_ = 0;	// bytes from one cube face to the next
+	u8 faces_ = 1;			// 6 for a cube map
 	u32 id_ = 0;			// unique per create, for the renderer's binding cache
 	bool swizzled_ = false;
 	TextureFormat format_ = TextureFormat::Argb8;
@@ -214,6 +232,20 @@ Result load(Texture &texture, const void *data, u32 size, const TextureOptions &
 // The same from a file, e.g. "/dev_hdd0/game/<id>/USRDIR/stone.dds": PNG, JPEG or DDS (up to
 // 64 MB), told by its first bytes.
 Result loadFile(Texture &texture, const char *path, const TextureOptions &options = TextureOptions());
+// A sky cube map (Texture::createCubeHalf, Scene::setSky): a gradient from the horizon to the
+// zenith above, to the ground below, and a sun with a glow around it.
+struct SkyDesc {
+	Color zenith = Color(0.10f, 0.22f, 0.55f);
+	Color horizon = Color(0.62f, 0.70f, 0.82f);
+	Color ground = Color(0.18f, 0.17f, 0.16f);
+	f32 sunDirection[3] = { -0.35f, 0.6f, -0.7f };	// towards the sun, world space; all 0: no sun
+	Color sun = Color(1.0f, 0.95f, 0.85f);
+	f32 sunIntensity = 16.0f;	// the disc's brightness: well above 1, it blooms
+	f32 sunRadius = 1.5f;		// degrees
+	f32 glow = 0.4f;			// the glow around the sun, at its edge
+	f32 glowFalloff = 24.0f;	// how quickly the glow fades with the angle (larger: smaller)
+};
+Result createSky(Texture &texture, u32 size, const SkyDesc &desc = SkyDesc());
 // width x height with every mip level a different solid colour: red, orange, yellow, green,
 // cyan, blue, purple, magenta, white, then grey. Shows which level RSX samples.
 Result createMipLevelTest(Texture &texture, u32 width, u32 height, TextureLayout layout = TextureLayout::Auto,

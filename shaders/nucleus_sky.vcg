@@ -1,0 +1,20 @@
+// Sky (Scene::setSky): a full-screen quad at the far plane, positions already in clip space.
+// skyMatrix: the inverse of projection x view without the camera's position; it turns a clip
+// position into the world direction through it (a point on the plane of clip z 0, which every
+// projection keeps finite, relative to the eye). The directions interpolate linearly across
+// the screen: the points lie on a plane facing the camera.
+//   TEXCOORD0  the world direction through the pixel (not normalized)
+//   TEXCOORD1  skyParams, unchanged: x the sky's intensity
+
+void main(float3 position : POSITION,
+		  uniform float4x4 skyMatrix,
+		  uniform float4 skyParams,
+		  out float4 oPosition : POSITION,
+		  out float3 oDirection : TEXCOORD0,
+		  out float4 oParams : TEXCOORD1)
+{
+	oPosition = float4(position.xy, 1.0f, 1.0f);
+	const float4 p = mul(skyMatrix, float4(position.xy, 0.0f, 1.0f));
+	oDirection = p.xyz / p.w;
+	oParams = skyParams;
+}

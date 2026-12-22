@@ -44,11 +44,15 @@
 //   Select + D-pad right cycles tone mapping + bloom, + FXAA, tone mapping alone, off (straight
 //   into the back buffer); Select + D-pad up/down changes the exposure. --no-post: starts off;
 //   --no-bloom: with tone mapping alone; --fxaa: with FXAA.
+//   Sky (Scene::setSky): a generated sky cube map with the sun where the directional light comes
+//   from, bright enough to bloom. Select + D-pad left toggles it (off: the clear colour);
+//   --no-sky starts without it.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Select + D-pad right: post-processing (tone mapping + bloom / + FXAA / tone mapping / off)   Select + D-pad up/down: exposure
+//   Select + D-pad left: sky (on / off)
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -145,6 +149,7 @@ public:
 	void setNoAudio() { audioOn_ = false; }
 	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping + bloom, 1: + FXAA, 2: tone mapping, 3: off
 	void setMusic(const char *path) { musicPath_ = path; }
+	void setNoSky() { skyOn_ = false; }
 
 protected:
 	Result onInit() override
@@ -196,6 +201,18 @@ protected:
 			r = scene_.initSpotShadows(renderer(), 512, spotMaps_);
 		if (!ok(r))
 			return r;
+		// The sky, its sun where the directional light comes from.
+		{
+			Textures::SkyDesc sky;
+			const Vector3 toSun = -normalize(scene_.lighting().directional.direction);
+			sky.sunDirection[0] = toSun.getX();
+			sky.sunDirection[1] = toSun.getY();
+			sky.sunDirection[2] = toSun.getZ();
+			if (ok(Textures::createSky(skyTex_, 256, sky)))
+				scene_.setSky(skyOn_ ? &skyTex_ : nullptr);
+			else
+				printf("camera_demo: no sky\n");
+		}
 		// Post-processing: without it the frame goes straight into the back buffer.
 		if (ok(post_.init(renderer())))
 			applyPostMode();
@@ -381,6 +398,7 @@ protected:
 		fenceTex_.release();
 		floorTex_.release();
 		floorNormalTex_.release();
+		skyTex_.release();
 		for (Mesh &m : meshes_)
 			m.release();
 		litPointNormalMap_.release();
@@ -411,7 +429,10 @@ protected:
 			benchNext();
 		if (dumpStep_ >= 0)
 			continueDump();
-		if (in.pressed(BtnLeft) && dumpStep_ < 0) {
+		if (in.pressed(BtnLeft) && in.held(BtnSelect)) {
+			skyOn_ = !skyOn_;
+			scene_.setSky(skyOn_ && skyTex_.valid() ? &skyTex_ : nullptr);
+		} else if (in.pressed(BtnLeft) && dumpStep_ < 0) {
 			// forward -> deferred -> deferred-spu lit by the GPU (the packed G-buffer, for comparing;
 			// debug builds) -> deferred-spu (when available)
 			const LightingMode m = scene_.lightingMode();
@@ -714,12 +735,12 @@ protected:
 					 cullModeName(renderer().cullMode()), fly_.settings().invertY ? "  [invert Y]" : "",
 					 paused_ ? "  [paused]" : "");
 		if (post_.ready())
-			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms",
+			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms  sky %s",
 						 !post_.enabled() ? "off"
 						 : post_.fxaa()	  ? "tone mapping + bloom + fxaa"
 						 : post_.bloom()  ? "tone mapping + bloom"
 										  : "tone mapping",
-						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f);
+						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f, scene_.sky() ? "on" : "off");
 		if (audio_.ready())
 			y = t.printf(0, y, "audio: %u voices  underruns %u  mix %.0f us (max %.0f) per 5333 us%s", audioStats_.voicesPlaying,
 						 audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs,
@@ -727,7 +748,7 @@ protected:
 		t.setColor(0.7f, 0.7f, 0.7f);
 		y = t.print(0, y, "L stick: move  R stick: look  L1/R1: roll  L2/R2: down/up  L3: boost/dump  R3: reset");
 		y = t.print(0, y, "O: directional  X: point lights  UP/DOWN: shininess  LEFT: fwd/deferred  RIGHT: textures");
-		y = t.print(0, y, "SELECT+RIGHT: post-processing  SELECT+UP/DOWN: exposure");
+		y = t.print(0, y, "SELECT+RIGHT: post-processing  SELECT+UP/DOWN: exposure  SELECT+LEFT: sky");
 		t.print(0, y, "TRI: cull  SQ: pause  START: quit");
 	}
 
@@ -1030,6 +1051,8 @@ private:
 	ShaderProgram litSpotNormalMap_;
 	Mesh meshes_[MeshCount];
 	Texture floorTex_;
+	Texture skyTex_;
+	bool skyOn_ = true;
 	Texture gridTex_;
 	Texture gridNormalTex_;
 	Texture floorNormalTex_;
@@ -1126,6 +1149,8 @@ int main(int argc, const char **argv)
 			demo.setPostMode(3);
 		else if (strcmp(argv[i], "--no-bloom") == 0)
 			demo.setPostMode(2);
+		else if (strcmp(argv[i], "--no-sky") == 0)
+			demo.setNoSky();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)

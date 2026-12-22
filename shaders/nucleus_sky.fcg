@@ -1,0 +1,9 @@
+// Sky (Scene::setSky): the cube map along the pixel's direction, times the intensity.
+
+void main(float3 direction : TEXCOORD0,
+		  float4 params : TEXCOORD1,
+		  uniform samplerCUBE skyMap,
+		  out float4 oColor : COLOR0)
+{
+	oColor = float4(texCUBE(skyMap, direction).rgb * params.x, 1.0f);
+}
