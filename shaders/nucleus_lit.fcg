@@ -7,6 +7,11 @@
 // at the pixel's own position (screen: projective, from nucleus_lit.vcg); in forward lighting
 // the scene binds a black texture instead.
 //
+// Ambient occlusion (Scene::setAmbientOcclusion, DeferredSpu): the SPUs' AO buffer, at half
+// the resolution, filtered, read at the same position as the light buffer. Its red darkens the
+// ambient light and the environment's reflection, its green (weaker: AmbientOcclusion::direct)
+// the point and spot lights. Without it the scene binds a white texture.
+//
 // Shadows of the directional light, patched once per frame. shadowX, shadowY, shadowZ: the rows
 // from view space into light space: x (divided by the number of cascades: the maps lie side by
 // side in shadowMap), y in the maps' orientation, z the maps' depth. The cascade is picked by
@@ -40,6 +45,7 @@ void main(float3 viewPos : TEXCOORD0,
 #endif
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D lightBuffer,
+		  uniform sampler2D aoBuffer,
 		  uniform float4 ambientColor,
 #ifdef NUCLEUS_ENV
 		  uniform float4 ambientUp,
@@ -86,18 +92,20 @@ void main(float3 viewPos : TEXCOORD0,
 	k.yz *= lerp(1.0f, tex2Dproj(shadowMap, s).x, saturate(d * shadowFade.x + shadowFade.y));
 
 	float4 points = tex2Dproj(lightBuffer, screen);	// halved
+	half2 ao = h4tex2Dproj(aoBuffer, screen).xy;
+	points *= ao.y;
 
 	float4 albedo = materialDiffuse * tex2D(diffuseMap, uv);
 #ifdef NUCLEUS_ENV
-	float3 ambient = ambientColor.rgb + dot(n, envY.xyz) * ambientUp.rgb;
+	float3 ambient = (ambientColor.rgb + dot(n, envY.xyz) * ambientUp.rgb) * ao.x;
 	float3 diffuse = points.rgb * 2.0f + ambient + k.y * dirLightColor.rgb;
 	// The mirror direction (any length will do for a cube map), into world space.
 	float3 r = dot(n, v) * 2.0f * n - v;
 	float3 rw = float3(dot(r, envX.xyz), dot(r, envY.xyz), dot(r, envZ.xyz));
 	float3 env = texCUBElod(envMap, float4(rw, uvs.w)).rgb;
-	float3 specular = k.z * dirLightColor.rgb + points.a * 2.0f + env * envX.w;
+	float3 specular = k.z * dirLightColor.rgb + points.a * 2.0f + env * (envX.w * ao.x);
 #else
-	float3 diffuse = points.rgb * 2.0f + ambientColor.rgb + k.y * dirLightColor.rgb;
+	float3 diffuse = points.rgb * 2.0f + ambientColor.rgb * ao.x + k.y * dirLightColor.rgb;
 	float3 specular = k.z * dirLightColor.rgb + points.a * 2.0f;
 #endif
 	oColor = float4(albedo.rgb * diffuse + materialSpecular.rgb * specular, albedo.a);

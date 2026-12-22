@@ -59,6 +59,7 @@ constexpr f32 kShadowUnits = 4.0f;
 constexpr u32 kLabelGBufferReady = Renderer::kEngineLabelFirst;
 constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;	// + light buffer (frameIndex % 2)
 constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
+constexpr u32 kAoScratchMax = 160 * 1024;	// an AO job's scratch, at most (its band's rows follow)
 constexpr u32 kLightJobMaxPolls = 1000000;
 // Spot masks: the cone's sides (a polygon around the circle: its radius grows by 1 / cos(pi / n)),
 // widest half angle masked (wider spots go unmasked), and a margin on the length.
@@ -609,6 +610,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	prepareLights(camera, view);
 	shadowFrame_ = prepareShadows(camera, view);
 	prepareSpotShadows(view, frustum);
+	aoFrame_ = false;
 	spuFrame_ = lightingMode_ == LightingMode::DeferredSpu && deferred_.spuReady && beginSpuFrame(renderer);
 	deferredFrame_ = (lightingMode_ == LightingMode::Deferred && deferred_.ready) || spuFrame_;
 
@@ -627,6 +629,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	bool split = false;
 	lastSpuFrame_ = spuFrame_;
 	lastSpuLit_ = false;
+	lastAo_ = false;
 	// Deferred: the light pass reads the spot shadow maps, so they come first (their time counts
 	// into the G-buffer's). Otherwise only the forward passes read them, after the base pass
 	// (DeferredSpu: shadowed spots are forward passes; adding them into the SPUs' light buffer in
@@ -648,6 +651,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 				lastSpuLit_ = true;
 			else
 				*renderer.labelAddress(kLabelLightsDone + buffer) = value;	// lets the GPU through
+			lastAo_ = aoFrame_;
 			split = renderer.splitFrame();
 			renderer.gpuWaitLabel(kLabelLightsDone + buffer, value);
 			renderer.invalidateTextureCache();	// the SPUs wrote the light buffer
@@ -758,6 +762,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	for (u32 i = 0; i < 2 && ok(s); ++i) {
 		s = d.packedHost[i].createInHostMemory(renderer, w, h, TextureFormat::Half4);
 		if (ok(s)) s = d.lightHost[i].createInHostMemory(renderer, w, h);
+		if (ok(s)) s = d.aoHost[i].createInHostMemory(renderer, w / 2, h / 2);
 	}
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[0], BuiltinShaders::Id::GBufferPacked);
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[1], BuiltinShaders::Id::GBufferPackedAlpha);
@@ -779,14 +784,22 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	}
 #endif
 	if (ok(s)) s = BuiltinJobs::load(d.lightProgram, BuiltinJobs::Id::Light);
+	if (ok(s)) s = BuiltinJobs::load(d.aoProgram, BuiltinJobs::Id::Ao);
 	for (SpuFence &f : d.fences)
 		if (ok(s)) s = f.init();
 	if (ok(s)) {
 		d.tilesX = w / NUCLEUS_LIGHT_TILE_W;
 		d.tiles = d.tilesX * ((h + NUCLEUS_LIGHT_TILE_H - 1) / NUCLEUS_LIGHT_TILE_H);
 		d.jobsPerFrame = (d.tiles + kTilesPerJob - 1) / kTilesPerJob;
+		// AO: as many half-resolution rows a job as its scratch holds, spread evenly.
+		const u32 h2 = h / 2;
+		const u32 fixed = NUCLEUS_AO_SCRATCH(w, 0), perRow = NUCLEUS_AO_SCRATCH(w, 1) - fixed;
+		const u32 fit = kAoScratchMax > fixed + perRow ? (kAoScratchMax - fixed) / perRow : 1;
+		d.aoJobsPerFrame = (h2 + fit - 1) / fit;
+		d.aoRows = (h2 + d.aoJobsPerFrame - 1) / d.aoJobsPerFrame;
+		d.aoScratch = NUCLEUS_AO_SCRATCH(w, d.aoRows);
 		constexpr u32 kSets = Deferred::kLightSets;
-		const u32 jobBytes = kSets * d.jobsPerFrame * sizeof(SpuJob);
+		const u32 jobBytes = kSets * (d.jobsPerFrame + d.aoJobsPerFrame) * sizeof(SpuJob);
 		const u32 listBytes = kSets * NUCLEUS_LIGHT_MAX * sizeof(NucleusLight);
 		d.spuMemory = memalign(128, jobBytes + listBytes + kSets * sizeof(NucleusLightCounters));
 		if (!d.spuMemory) {
@@ -794,8 +807,9 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 		} else {
 			u8 *p = static_cast<u8 *>(d.spuMemory);
 			d.lightJobs = reinterpret_cast<SpuJob *>(p);
-			for (u32 i = 0; i < kSets * d.jobsPerFrame; ++i)
+			for (u32 i = 0; i < kSets * (d.jobsPerFrame + d.aoJobsPerFrame); ++i)
 				new (&d.lightJobs[i]) SpuJob();
+			d.aoJobs = d.lightJobs + kSets * d.jobsPerFrame;
 			d.lightLists = reinterpret_cast<NucleusLight *>(p + jobBytes);
 			d.counters = reinterpret_cast<NucleusLightCounters *>(p + jobBytes + listBytes);
 			memset(d.counters, 0, kSets * sizeof(NucleusLightCounters));
@@ -809,6 +823,8 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	for (u32 i = 0; i < 2; ++i) {
 		d.packedHost[i].sampler().filter = TextureFilter::Nearest;
 		d.lightHost[i].sampler().filter = TextureFilter::Nearest;
+		d.aoHost[i].sampler().filter = TextureFilter::Bilinear;	// half the size: blended up
+		d.aoHost[i].sampler().wrapU = d.aoHost[i].sampler().wrapV = TextureWrap::Clamp;
 		*renderer.labelAddress(kLabelLightsDone + i) = 0;
 	}
 	*renderer.labelAddress(kLabelGBufferReady) = 0;
@@ -816,8 +832,8 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	for (bool &used : d.setUsed)
 		used = false;
 	d.spuReady = true;
-	printf("nucleus: deferred lighting on the SPUs: %u tiles of %u x %u, %u jobs per frame\n", d.tiles,
-		   NUCLEUS_LIGHT_TILE_W, NUCLEUS_LIGHT_TILE_H, d.jobsPerFrame);
+	printf("nucleus: deferred lighting on the SPUs: %u tiles of %u x %u, %u jobs per frame; AO %u jobs of %u rows\n",
+		   d.tiles, NUCLEUS_LIGHT_TILE_W, NUCLEUS_LIGHT_TILE_H, d.jobsPerFrame, d.aoJobsPerFrame, d.aoRows);
 	return Result::Ok;
 }
 
@@ -835,9 +851,11 @@ void Scene::releaseDeferredSpu()
 	for (SpuFence &f : d.fences)
 		f.release();
 	d.lightProgram.release();
+	d.aoProgram.release();
 	free(d.spuMemory);
 	d.spuMemory = nullptr;
 	d.lightJobs = nullptr;
+	d.aoJobs = nullptr;
 	d.lightLists = nullptr;
 	d.counters = nullptr;
 	d.jobs = nullptr;
@@ -845,6 +863,7 @@ void Scene::releaseDeferredSpu()
 	for (u32 i = 0; i < 2; ++i) {
 		d.packedHost[i].release();
 		d.lightHost[i].release();
+		d.aoHost[i].release();
 	}
 	for (ShaderProgram &p : d.gbufferPacked)
 		p.release();
@@ -986,6 +1005,7 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 		stats_.spuTimeouts = c.timeouts;
 		stats_.spuMs = static_cast<f32>(c.spu_ticks) / kTicksPerMs;
 		stats_.spuWaitMs = static_cast<f32>(c.wait_polls) * 0.001f;	// a poll is about a microsecond
+		stats_.spuAoMs = c.ao_jobs ? static_cast<f32>(c.ao_ticks) / kTicksPerMs : -1.0f;
 		// Diagnostics of the light job, for the first frames of the mode and then every 2 s.
 		static u32 logged = 0;
 		if (logged < 3 || renderer.frameIndex() % 120 == 0) {
@@ -1034,6 +1054,9 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	NUCLEUS_STAT(stats_.deferredLights = count);
 
 	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
+	// The AO jobs, if on, count into the frame's jobs: the last of all of them lets the GPU on.
+	const bool ao = aoOn_ && d.aoJobsPerFrame;
+	const u32 totalJobs = d.jobsPerFrame + (ao ? d.aoJobsPerFrame : 0);
 	const SpuJob *batch[64];
 	u32 batched = 0;
 	for (u32 j = 0; j < d.jobsPerFrame; ++j) {
@@ -1051,7 +1074,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + buffer));
 		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
 		p->value = value;
-		p->jobs = d.jobsPerFrame;
+		p->jobs = totalJobs;
 		p->pitch = d.lightHost[buffer].pitch();
 		p->packed_pitch = d.packedHost[buffer].pitch();
 		p->max_polls = kLightJobMaxPolls;
@@ -1076,6 +1099,47 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 			batched = 0;
 		}
 	}
+	for (u32 j = 0; ao && j < d.aoJobsPerFrame; ++j) {
+		SpuJob &job = d.aoJobs[set * d.aoJobsPerFrame + j];
+		job.reset(d.aoProgram);
+		job.setScratchSize(d.aoScratch);
+		NucleusAoParams *p = job.params<NucleusAoParams>();
+		if (!p || !job.valid())
+			return false;
+		const u32 first = j * d.aoRows, h2 = d.packedHost[buffer].height() / 2;
+		p->packed_ea = reinterpret_cast<uintptr_t>(d.packedHost[buffer].data());
+		p->ao_ea = reinterpret_cast<uintptr_t>(d.aoHost[buffer].data());
+		p->ready_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelGBufferReady));
+		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + buffer));
+		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
+		p->value = value;
+		p->jobs = totalJobs;
+		p->max_polls = kLightJobMaxPolls;
+		p->packed_pitch = d.packedHost[buffer].pitch();
+		p->ao_pitch = d.aoHost[buffer].pitch();
+		p->width = static_cast<u16>(d.packedHost[buffer].width());
+		p->height = static_cast<u16>(d.packedHost[buffer].height());
+		p->first_row = static_cast<u16>(first);
+		p->rows = static_cast<u16>(std::min(d.aoRows, h2 - first));
+		p->p00 = projection.getCol0().getX();
+		p->p11 = projection.getCol1().getY();
+		p->z_far = p23 / (p22 + 1.0f);
+		p->radius = ao_.radius;
+		p->strength = ao_.strength;
+		p->bias = ao_.bias;
+		p->direct = ao_.direct < 0.0f ? 0.0f : ao_.direct > 1.0f ? 1.0f : ao_.direct;
+		batch[batched++] = &job;
+		if (batched == 64 || j + 1 == d.aoJobsPerFrame) {
+			const Result r = d.jobs->submitList(batch, batched, d.fences[set]);
+			if (!ok(r)) {
+				printf("nucleus: AO jobs not queued: %s; deferred lighting on the SPUs given up\n", resultString(r));
+				d.spuReady = false;
+				return false;
+			}
+			batched = 0;
+		}
+	}
+	aoFrame_ = ao;
 	d.setUsed[set] = true;
 #ifdef NUCLEUS_DEBUG
 	d.lastSet = set;
@@ -1136,6 +1200,9 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 	if (written && lastSpuFrame_)
 		written = d.packedHost[d.lastBuffer].readTexels(buffer) &&
 				  writeFile(prefix, "gbuffer.half4", buffer, w * h * 8);
+	if (written && lastAo_)
+		written = d.aoHost[d.lastBuffer].readTexels(buffer) &&
+				  writeFile(prefix, "ao.argb", buffer, (w / 2) * (h / 2) * 4);
 	free(buffer);
 	if (written && lastSpuFrame_ && lastSpuLit_) {
 		char path[512];
@@ -1722,6 +1789,9 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 															: deferred_.lightBuffer)
 						   : black_)
 				.bind(renderer, static_cast<u32>(p.lightBuffer));
+		if (p.aoBuffer >= 0)
+			(item.deferred && aoFrame_ ? deferred_.aoHost[renderer.frameIndex() % 2] : white_)
+				.bind(renderer, static_cast<u32>(p.aoBuffer));
 		if (p.envMap >= 0)
 			(env_ ? *env_ : blackCube_).bind(renderer, static_cast<u32>(p.envMap));
 		if (p.envLod)
@@ -1802,6 +1872,13 @@ void Scene::setEnvironment(const Texture *cubeMap, f32 strength)
 {
 	env_ = cubeMap && cubeMap->cube() ? cubeMap : nullptr;
 	envStrength_ = strength > 0.0f ? strength : 0.0f;
+}
+
+void Scene::setAmbientOcclusion(const AmbientOcclusion *ao)
+{
+	aoOn_ = ao && ao->radius > 0.0f;
+	if (aoOn_)
+		ao_ = *ao;
 }
 
 // A Blinn-Phong highlight of exponent s is about sqrt(2 / s) radians wide; a level-0 texel of a

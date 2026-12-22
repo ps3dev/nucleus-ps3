@@ -67,7 +67,9 @@ typedef struct NucleusLightCounters {
 	uint32_t px_facing;		/* ... and facing it */
 	uint32_t out_ticks;		/* of shade_ticks: writing the rows out */
 	uint32_t list_ticks;	/* of shade_ticks: the rows' light lists */
-	uint32_t pad[11];
+	uint32_t ao_ticks;		/* SPU time of the AO jobs (NucleusAoParams), waits excluded */
+	uint32_t ao_jobs;		/* AO jobs finished */
+	uint32_t pad[9];
 } __attribute__((aligned(128))) NucleusLightCounters;
 
 typedef struct NucleusLightParams {
@@ -89,6 +91,54 @@ typedef struct NucleusLightParams {
 	float z_far;				/* the packed depth's scale (view depth / z_far) */
 	uint32_t packed_pitch;		/* the packed G-buffer's, a multiple of 128 */
 } NucleusLightParams;
+
+/*
+ * The AO job (BuiltinJobs::Id::Ao): ambient occlusion of a band of rows at half resolution, from
+ * the same packed G-buffer, into the AO buffer (half the width and height, 0xAARRGGBB, the GPU
+ * filters it): r and b the occlusion's complement (255 open), for the ambient light; g the
+ * same, weakened by direct (1 - direct * (1 - ao)), for the point and spot lights; a 255. A half-resolution pixel
+ * takes the G-buffer's pixel at twice its coordinates.
+ *
+ * Per pixel: 12 samples around it in a disk of radius world units (as the pixel's view depth
+ * makes it in pixels, the quad's nearest pixel deciding for its 4, at most NUCLEUS_AO_MARGIN
+ * half-resolution pixels), its pattern turned per quad in a 4 x 4 pattern. A sample occludes by
+ * how far above the pixel's surface it lies, seen from the pixel (the cosine to the normal, less
+ * bias), fading out to zero at radius: ao = 1 - strength * the mean.
+ *
+ * Synchronized as the light job, on the same labels and counter line: the frame's light jobs
+ * and AO jobs together make NucleusLightParams::jobs and NucleusAoParams::jobs.
+ *
+ * Scratch: NUCLEUS_AO_SCRATCH(width, rows) bytes. No input.
+ */
+
+#define NUCLEUS_AO_MARGIN	12		/* rows and columns around a band its samples reach (half resolution) */
+#define NUCLEUS_AO_PAD		16		/* floats padding each depth row on both sides (>= the margin) */
+/* the depth rows (band and margins, float), the band's normals (2 halves), two G-buffer rows in,
+ * two AO rows out */
+#define NUCLEUS_AO_SCRATCH(width, rows) \
+	(((rows) + 2 * NUCLEUS_AO_MARGIN) * ((width) / 2 + 2 * NUCLEUS_AO_PAD) * 4 + (rows) * ((width) / 2) * 4 + \
+	 2 * (width) * 8 + 2 * ((width) / 2) * 4)
+
+typedef struct NucleusAoParams {
+	uint64_t packed_ea;			/* the packed G-buffer (NucleusLightParams) */
+	uint64_t ao_ea;				/* the AO buffer: width / 2 x height / 2, ao_pitch bytes per row */
+	uint64_t ready_label_ea;	/* as NucleusLightParams */
+	uint64_t done_label_ea;
+	uint64_t counters_ea;
+	uint32_t value;
+	uint32_t jobs;
+	uint32_t max_polls;
+	uint32_t packed_pitch;
+	uint32_t ao_pitch;			/* a multiple of 16 */
+	uint16_t width, height;		/* the G-buffer's; width a multiple of 32 */
+	uint16_t first_row;			/* the band: half-resolution rows */
+	uint16_t rows;
+	float p00, p11, z_far;		/* as NucleusLightParams */
+	float radius;				/* view units */
+	float strength;
+	float bias;					/* of the cosine */
+	float direct;				/* how much of it the point and spot lights get, 0 to 1 */
+} NucleusAoParams;
 
 #ifdef __cplusplus
 }

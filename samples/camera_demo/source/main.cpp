@@ -50,12 +50,15 @@
 //   left toggles all of it (off: the clear colour, flat ambient light); --no-sky starts without it.
 //   Fog (PostProcess::setFog) with the sky: from 15 units out the scene fades into the sky along
 //   each pixel's view ray; --no-fog leaves it out.
+//   Ambient occlusion (Scene::setAmbientOcclusion), in deferred-spu: the SPUs darken the ambient
+//   light and reflections where geometry closes in. Select + Triangle toggles it; --no-ao starts
+//   without it.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Select + D-pad right: post-processing (tone mapping + bloom / + FXAA / tone mapping / off)   Select + D-pad up/down: exposure
-//   Select + D-pad left: sky (on / off)
+//   Select + D-pad left: sky (on / off)   Select + Triangle: ambient occlusion (on / off)
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -154,6 +157,18 @@ public:
 	void setMusic(const char *path) { musicPath_ = path; }
 	void setNoSky() { skyOn_ = false; }
 	void setNoFog() { fogOn_ = false; }
+	void setNoAo() { aoOn_ = false; }
+
+	// Ambient occlusion in deferred-spu: within 1.2 units (the shapes are about 1 across); the
+	// lamps get half of it (the sky's ambient light alone is too weak to show it).
+	void applyAo()
+	{
+		Scene::AmbientOcclusion ao;
+		ao.radius = 1.2f;
+		ao.strength = 2.5f;
+		ao.direct = 0.5f;
+		scene_.setAmbientOcclusion(aoOn_ ? &ao : nullptr);
+	}
 
 	// The sky behind the scene, reflected by it, and its ambient light: bluish from above, the
 	// ground's colour from below. Off: the clear colour, no reflection, flat ambient light.
@@ -304,6 +319,7 @@ protected:
 				printf("camera_demo: no environment\n");
 			applySky();
 		}
+		applyAo();
 		startHums();
 
 		camera_.setPerspective(degToRad(60.0f), renderer().aspectRatio(), 0.1f, 200.0f);
@@ -521,7 +537,10 @@ protected:
 		}
 		shininess_ = shininess_ < 2.0f ? 2.0f : shininess_ > 256.0f ? 256.0f : shininess_;
 		shapeMat_.shininess = shininess_;
-		if (in.pressed(BtnTriangle)) {
+		if (in.pressed(BtnTriangle) && in.held(BtnSelect)) {
+			aoOn_ = !aoOn_;
+			applyAo();
+		} else if (in.pressed(BtnTriangle)) {
 			const CullMode m = renderer().cullMode();
 			renderer().setCullMode(m == CullMode::Back ? CullMode::Front
 								   : m == CullMode::Front ? CullMode::None : CullMode::Back);
@@ -670,6 +689,7 @@ protected:
 		add(perf_.shadow, st.gpuShadowMs);
 		add(perf_.spu, st.spuMs);
 		add(perf_.spuWait, st.spuWaitMs);
+		add(perf_.ao, st.spuAoMs);
 		add(perf_.passes, st.gpuLightPassesMs);
 		add(perf_.gpuFrame, renderer().gpuFrameMs());
 		add(perf_.gpuIdle, renderer().gpuIdleMs());
@@ -683,11 +703,11 @@ protected:
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
 			   "%u spot maps, %u casters; light passes %.2f) | gpu frame %.2f idle %.2f"
-			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f tiles %u/%u lights/tile %.1f timeouts %u"
+			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
 			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
-			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n,
+			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
 			   st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
@@ -749,6 +769,10 @@ protected:
 							 st.spuJobs, st.spuTilesLit, st.spuTiles,
 							 st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f, st.spuMs,
 							 st.spuWaitMs, st.spuTimeouts ? "  TIMEOUTS" : "");
+				if (scene_.ambientOcclusion())
+					y = t.printf(0, y, "  ambient occlusion: %.2f ms SPU time", st.spuAoMs > 0.0f ? st.spuAoMs : 0.0f);
+				else
+					y = t.print(0, y, "  ambient occlusion: off");
 			}
 		} else {
 			y = t.printf(0, y, "FORWARD  light passes %u  light draws %u", st.lightPasses, st.lightDraws);
@@ -927,13 +951,15 @@ private:
 		floor->setPosition(Vector3(0.0f, -1.0f, 0.0f));
 		floor->setRenderable(&meshes_[MeshFloor], &floorMat_);
 
-		// Row of the six primitives.
+		// Row of the six primitives, each its bounding radius above the floor: tumbling, their
+		// lowest point just touches it (contact for ambient occlusion).
 		const MeshId row[6] = { MeshCube, MeshPlane, MeshSphere, MeshCylinder, MeshCone, MeshTorus };
+		const f32 radius[6] = { 0.87f, 0.85f, 0.6f, 0.75f, 0.75f, 0.63f };
 		for (u32 i = 0; i < 6; ++i) {
 			SceneNode *n = scene_.createNode();
 			if (!n)
 				return Result::ErrOutOfMemory;
-			n->setPosition(Vector3((static_cast<f32>(i) - 2.5f) * 2.0f, 0.0f, 0.0f));
+			n->setPosition(Vector3((static_cast<f32>(i) - 2.5f) * 2.0f, -1.0f + radius[i], 0.0f));
 			n->setRenderable(&meshes_[row[i]], &shapeMat_);
 			spinners_[i] = n;
 		}
@@ -1099,6 +1125,7 @@ private:
 	static constexpr f32 kReflection = 0.15f;
 	bool skyOn_ = true;
 	bool fogOn_ = true;
+	bool aoOn_ = true;
 	Texture gridTex_;
 	Texture gridNormalTex_;
 	Texture floorNormalTex_;
@@ -1137,7 +1164,7 @@ private:
 	f32 shininess_ = 32.0f;
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
-		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0;
+		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1199,6 +1226,8 @@ int main(int argc, const char **argv)
 			demo.setNoSky();
 		else if (strcmp(argv[i], "--no-fog") == 0)
 			demo.setNoFog();
+		else if (strcmp(argv[i], "--no-ao") == 0)
+			demo.setNoAo();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)

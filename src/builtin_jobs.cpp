@@ -2,6 +2,7 @@
 
 #include <nucleus/spu_jobs.hpp>
 
+#include "ao_job.h"
 #include "label_job.h"
 #include "light_job.h"
 #include "transform_job.h"
@@ -18,6 +19,8 @@ Result load(SpuProgram &program, Id id)
 		return program.init(label_job, label_job_size);
 	case Id::Light:
 		return program.init(light_job, light_job_size);
+	case Id::Ao:
+		return program.init(ao_job, ao_job_size);
 	}
 	return Result::ErrInvalidArgument;
 }

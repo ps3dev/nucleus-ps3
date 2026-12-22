@@ -20,6 +20,9 @@ enum class Id {
 	// Deferred point lights for a run of screen tiles (LightingMode::DeferredSpu, run by Scene):
 	// NucleusLightParams (src/light_params.h, internal to the library).
 	Light,
+	// Ambient occlusion for a band of rows at half resolution (Scene::setAmbientOcclusion):
+	// NucleusAoParams (src/light_params.h).
+	Ao,
 };
 
 Result load(SpuProgram &program, Id id);

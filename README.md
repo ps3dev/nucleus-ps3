@@ -10,6 +10,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
   lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
+- ambient occlusion on the SPUs, in the deferred-on-the-SPUs mode;
 - post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
@@ -366,6 +367,27 @@ are shaded (`Scene::setSpotMasks`, on by default; for half angles up to 75°). I
   camera_demo uses a 48 MB host buffer. `setSpuLightsOnGpu(true)` lights the packed G-buffer on
   the GPU, for comparing (debug builds only). The SPUs' light buffer is at most 1/255 from an exact reference.
 
+**Ambient occlusion** (`setAmbientOcclusion(&ao)`, DeferredSpu only, off by default): the SPUs
+darken creases and contact areas, from the same packed G-buffer the light job reads.
+
+- An AO job per 24 rows (23 jobs at 960x1080) runs beside the light jobs. It works at half the
+  resolution, 12 samples a pixel within `radius` world units (at most 12 half-resolution
+  pixels), in a 4x4 pattern of rotated kernels. A sample occludes by its cosine to the normal
+  less `bias`, fading out by distance; `strength` scales the sum.
+- The result goes into an 8-bit texture in main memory (1 MB per frame, two frames), which the
+  lit shaders read filtered: one more texture read, 0.1–0.3 ms of GPU time in camera_demo's
+  views, also in Forward and Deferred, which bind a white texture.
+- It darkens the ambient light and the sky's reflection, and the point and spot lights by
+  `direct` of it (0.5 by default; not physical, but where ambient light is weak, as in
+  camera_demo, AO shows mostly there). The directional light keeps its shadow map.
+- SPU time per frame: 8–13 ms in camera_demo's views (the light jobs: 16–38 ms), on 5 SPUs
+  together; DeferredSpu still holds 60 Hz in every view.
+- The fixed pattern can show as short streaks under objects close to the floor. A blur pass
+  over the AO buffer would remove them; there is none yet.
+
+camera_demo turns it on with radius 1.2, strength 2.5 and `direct` 0.5; Select + Triangle
+toggles it, `--no-ao` starts without it.
+
 **Shadows** of the directional light (`initShadows(renderer, size = 1024, cascades = 3)` first,
 then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
 
@@ -393,7 +415,8 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
 scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 57d5fc4; post-processing (bloom,
-tone mapping and fog) adds 2.55 ms in every view:
+tone mapping and fog) adds 2.55 ms in every view. The table was measured without ambient
+occlusion, which adds 0.1–0.3 ms:
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|

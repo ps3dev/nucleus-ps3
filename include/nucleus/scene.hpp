@@ -118,6 +118,7 @@ struct SceneStats {
 	u32 spuTimeouts = 0;		// jobs that gave up waiting for the GPU
 	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
 	f32 spuWaitMs = -1.0f;		// time the jobs waited for the G-buffer, summed (about)
+	f32 spuAoMs = -1.0f;		// SPU time of the AO jobs (setAmbientOcclusion), summed; -1: none ran
 };
 
 enum class LightingMode : u8 {
@@ -235,6 +236,8 @@ public:
 	//                  without a surface are not written and hold an older frame's values
 	//   gbuffer.half4  DeferredSpu: the packed G-buffer the SPUs read, 8 bytes a pixel
 	//                  (shaders/nucleus_gbuffer_packed.cgh)
+	//   ao.argb        DeferredSpu with ambient occlusion: the AO buffer, width / 2 x height / 2
+	//                  u32: r, b the occlusion's complement (255: open), g the lights' share
 	//   lights.txt     DeferredSpu lit by the SPUs: "width height p00 p11 zFar", then a line
 	//                  per light as the job got it: view x y z, 1 / range^2, r g b (colour *
 	//                  intensity / 2), their mean, the cone (NucleusLight::spot: x y z w); without
@@ -272,6 +275,23 @@ public:
 	// with its shader. The texture stays the caller's: keep it while it is set.
 	void setEnvironment(const Texture *cubeMap, f32 strength = 1.0f);
 	const Texture *environment() const { return env_; }
+
+	// Ambient occlusion, in DeferredSpu lit by the SPUs (the other modes leave it out): AO jobs
+	// on the SPUs, after the light jobs, work out at half the resolution how much of the
+	// surroundings within radius (view units) the geometry hides above each pixel's surface (12
+	// samples a pixel, from the packed G-buffer; strength scales the darkening, bias is the
+	// cosine to the normal a sample must exceed). The lit shaders multiply the ambient light and
+	// the environment's reflection by it, and the point and spot lights by direct of it (0: not
+	// at all, 1: fully; not physical, but where ambient light is weak AO shows mostly there).
+	// nullptr (the default): off.
+	struct AmbientOcclusion {
+		f32 radius = 1.0f;
+		f32 strength = 1.0f;
+		f32 bias = 0.05f;
+		f32 direct = 0.5f;
+	};
+	void setAmbientOcclusion(const AmbientOcclusion *ao);
+	bool ambientOcclusion() const { return aoOn_; }
 
 	// Lights for every lit shader the scene draws; change them freely between frames.
 	Lighting &lighting() { return lighting_; }
@@ -480,6 +500,12 @@ private:
 		// (the CPU writes them, by frameIndex % kLightSets).
 		static constexpr u32 kLightSets = 3;	// Renderer::kFramesInFlight
 		Texture lightHost[2];	// the light buffers the SPUs write, as packedHost
+		Texture aoHost[2];		// ... the AO buffers (half the size), as packedHost
+		SpuProgram aoProgram;
+		SpuJob *aoJobs = nullptr;	// [kLightSets][aoJobsPerFrame], after lightJobs
+		u32 aoJobsPerFrame = 0;
+		u32 aoRows = 0;			// half-resolution rows a job (the last one fewer)
+		u32 aoScratch = 0;
 		SpuJobs *jobs = nullptr;
 		SpuProgram lightProgram;
 		SpuFence fences[kLightSets];
@@ -502,6 +528,10 @@ private:
 	bool deferredFrame_ = false;	// this frame renders deferred
 	bool spuFrame_ = false;			// ... with the main-memory G-buffer (DeferredSpu)
 	bool spuLightsOnGpu_ = false;	// DeferredSpu lit by the GPU (setSpuLightsOnGpu)
+	AmbientOcclusion ao_;
+	bool aoOn_ = false;
+	bool aoFrame_ = false;			// this frame's AO jobs were queued
+	bool lastAo_ = false;			// ... the last rendered frame's (dumpLighting)
 	// The last frame's light buffer, and whether it was a DeferredSpu frame lit by the SPUs
 	// (dumpLighting).
 	const Texture *lastLightBuffer_ = nullptr;
