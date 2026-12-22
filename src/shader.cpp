@@ -3,12 +3,15 @@
 #include <rsx/rsx_shader_program.h>
 
 #include <nucleus/clock.hpp>
+#include <nucleus/renderer.hpp>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace nucleus {
+
+static_assert(ShaderProgram::kFragmentCopies == Renderer::kFramesInFlight, "a fragment ucode copy per frame in flight");
 
 namespace {
 

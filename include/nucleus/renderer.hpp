@@ -62,7 +62,10 @@ public:
 	static constexpr u32 kFrameBufferCount = 3;
 	// Frames the CPU may build ahead of the GPU. When frame N begins, the GPU has finished frame
 	// N - kFramesInFlight, so per-frame data indexed frameIndex() % kFramesInFlight is free again.
-	static constexpr u32 kFramesInFlight = 2;
+	// Three: a split frame's second part (splitFrame) ends the GPU's queue, and with two the CPU
+	// only began frame N + 2 then, leaving the GPU without work while it was built (measured:
+	// 2 ms a frame in camera_demo's close view, DeferredSpu).
+	static constexpr u32 kFramesInFlight = 3;
 	static constexpr u32 kTextureUnits = 16;	// fragment texture units
 	// Tile regions (RSX has 15) for surfaces besides the frame's: acquireTile() returns a free
 	// one, or -1; releaseTile() gives it back (unbinding it is the caller's job).
@@ -184,8 +187,9 @@ public:
 	// back buffer. While one is set, beginFrame() and a split frame's second part bind it and
 	// clear only depth and stencil: its owner clears it (a Half4 target cannot be cleared with
 	// the clear command) and resolves it into the back buffer (setBackBufferTarget()) before
-	// endFrame(), or the screen shows whatever the back buffer held. nullptr: none. Outside a
-	// frame. Dithering follows the target: off on a Half4 target (it does not apply), on
+	// endFrame(), or the screen shows whatever the back buffer held. The GPU waits for the back
+	// buffer to leave the screen only there, so the frame's drawing before it overlaps the
+	// frame shown. nullptr: none. Outside a frame. Dithering follows the target: off on a Half4 target (it does not apply), on
 	// otherwise.
 	void setSceneTarget(const class Texture *target);
 	const class Texture *sceneTarget() const { return sceneTarget_; }
@@ -310,10 +314,10 @@ private:
 	u32 *stateBuffer_ = nullptr;		// default state, called by every beginFrame()
 	u32 stateBufferOffset_ = 0;
 	u32 stateWords_ = 0;				// its commands, without the return
-	// splitFrame(): the side buffers (by frameIndex % 2), the one recorded but not yet called
-	// (-1: none), and the main command buffer's context while recording into one.
-	u32 *sideBuffer_[2] = {};
-	u32 sideOffset_[2] = {};
+	// splitFrame(): the side buffers (by frameIndex % kFramesInFlight), the one recorded but not
+	// yet called (-1: none), and the main command buffer's context while recording into one.
+	u32 *sideBuffer_[kFramesInFlight] = {};
+	u32 sideOffset_[kFramesInFlight] = {};
 	s32 pendingSide_ = -1;
 	u32 pendingBuffer_ = 0;				// its frame's back buffer and seq (frameIndex + 1)
 	u32 pendingSeq_ = 0;
@@ -358,6 +362,8 @@ private:
 	bool floatTarget_ = false;	// the colour target holds half floats
 	const class Texture *sceneTarget_ = nullptr;
 	bool sceneCovered_ = false;
+	bool backBufferClaimed_ = false;	// this frame's GPU has waited for its back buffer
+	void claimBackBuffer();
 	bool viewportSet_ = false;	// setViewport since the last target change (or the frame's start)
 	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;

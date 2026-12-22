@@ -392,9 +392,9 @@ void Renderer::shutdown()
 		gcmSetFlipHandler(nullptr);
 	}
 	releaseSurfaces();
-	for (u32 i = 0; i < 2; ++i) {
-		freeHostMemory(sideBuffer_[i]);
-		sideBuffer_[i] = nullptr;
+	for (u32 *&side : sideBuffer_) {
+		freeHostMemory(side);
+		side = nullptr;
 	}
 	pendingSide_ = -1;
 	hostHeapReady_ = false;
@@ -566,8 +566,20 @@ void Renderer::setRenderTargets(const Texture *const *targets, u32 count)
 
 void Renderer::setBackBufferTarget()
 {
-	if (context_ && inFrame_)
-		setRenderTarget(backBuffer_);
+	if (!context_ || !inFrame_)
+		return;
+	claimBackBuffer();
+	setRenderTarget(backBuffer_);
+}
+
+// Once a frame: the GPU waits until the back buffer has left the screen, then marks it busy.
+void Renderer::claimBackBuffer()
+{
+	if (backBufferClaimed_)
+		return;
+	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
+	rsxSetWriteCommandLabel(context_, kLabelBufferStatus + backBuffer_, kBufferBusy);
+	backBufferClaimed_ = true;
 }
 
 void Renderer::setSceneTarget(const Texture *target)
@@ -724,9 +736,12 @@ void Renderer::beginFrame()
 	invalidateVertexBindings();
 	invalidateTextureBindings();
 
-	// The GPU waits until the back buffer has left the screen, then claims it.
-	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
-	rsxSetWriteCommandLabel(context_, kLabelBufferStatus + backBuffer_, kBufferBusy);
+	// The GPU waits until the back buffer has left the screen, then claims it. With a scene
+	// target, not before the frame draws into it (setBackBufferTarget): the frame's first part
+	// would otherwise wait for the next vblank, until the frame before is shown.
+	backBufferClaimed_ = false;
+	if (!sceneTarget_)
+		claimBackBuffer();
 	gpuMark(kGpuMarkFrameStart);
 
 	depthOnly_ = false;	// the default state restores viewport, colour mask and Zcull
@@ -760,20 +775,21 @@ bool Renderer::splitFrame()
 	if (!context_ || !inFrame_ || split_ || stalled_)
 		return false;
 	if (!sideBuffer_[0]) {
-		for (u32 i = 0; i < 2; ++i) {
+		for (u32 i = 0; i < kFramesInFlight; ++i) {
 			sideBuffer_[i] = static_cast<u32 *>(allocHostMemory(kSideBufferSize, 128));
 			if (!sideBuffer_[i] || rsxAddressToOffset(sideBuffer_[i], &sideOffset_[i]) != 0) {
-				freeHostMemory(sideBuffer_[0]);
-				freeHostMemory(sideBuffer_[1]);
-				sideBuffer_[0] = sideBuffer_[1] = nullptr;
+				for (u32 *&side : sideBuffer_) {
+					freeHostMemory(side);
+					side = nullptr;
+				}
 				return false;
 			}
 		}
 	}
 
 	gpuMark(kGpuMarkSplit);
-	// The side buffer was called in frame N - 1 at the latest, and frame N - 2 has finished.
-	u32 *side = sideBuffer_[frameIndex_ % 2];
+	// This side buffer was last recorded in frame N - kFramesInFlight, which has finished.
+	u32 *side = sideBuffer_[frameIndex_ % kFramesInFlight];
 	mainBegin_ = context_->begin;
 	mainEnd_ = context_->end;
 	mainCurrent_ = context_->current;
@@ -836,6 +852,7 @@ void Renderer::endFrame()
 	if (!context_)
 		return;
 
+	claimBackBuffer();	// a frame that never drew into it is still flipped
 	gpuMark(kGpuMarkFrameEnd);
 	const u32 seq = static_cast<u32>(frameIndex_ + 1);
 	if (split_) {
@@ -846,7 +863,7 @@ void Renderer::endFrame()
 		resumeMainBuffer();
 		split_ = false;
 		callPendingSide();
-		pendingSide_ = static_cast<s32>(frameIndex_ % 2);
+		pendingSide_ = static_cast<s32>(frameIndex_ % kFramesInFlight);
 		pendingBuffer_ = backBuffer_;
 		pendingSeq_ = seq;
 		if (g_sideDropped) {

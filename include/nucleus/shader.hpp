@@ -21,7 +21,7 @@ namespace nucleus {
 // before bind(); per-object data goes through vertex constants.
 class ShaderProgram {
 public:
-	static constexpr u32 kFragmentCopies = 2;	// frames in flight (Renderer::kFramesInFlight)
+	static constexpr u32 kFragmentCopies = 3;	// frames in flight (Renderer::kFramesInFlight)
 	// Joints a skinned shader takes per draw (its joints array: 3 rows per joint).
 	static constexpr u32 kMaxJoints = 128;
 

@@ -192,8 +192,11 @@ Each frame, `run()`:
 - `Renderer` owns the RSX context: tiled colour and depth buffers with Zcull, triple buffering
   with flips at vblank, and the first display mode of 960x1080, 720p, 480 or 576 lines that the
   display takes.
-  - The CPU builds up to `kFramesInFlight` (2) frames ahead of the GPU; per-frame data indexed
-    `frameIndex() % 2` is free again when a frame begins. `finish()` waits for the GPU.
+  - The CPU builds up to `kFramesInFlight` (3) frames ahead of the GPU; per-frame data indexed
+    `frameIndex() % kFramesInFlight` is free again when a frame begins. `finish()` waits for
+    the GPU. Three, not two, because a split frame's second part ends the GPU's queue: with
+    two, the GPU waited while the CPU built the next frame (2 ms a frame). When the GPU is the
+    bottleneck, input reaches the screen up to a frame later than with two.
   - `PresentMode::Fifo` (the default) shows every frame at the display rate; `Latest` shows the
     newest finished frame at each vblank, for measuring frame times.
   - `RendererConfig::hostBufferSize` sets the RSX-visible main memory: the command buffer, then
@@ -217,9 +220,15 @@ Each frame, `run()`:
 - **Split frames.** `splitFrame()` runs the commands recorded so far at once, and records the
   rest of the frame into a side buffer that runs after the next frame's first part: the GPU
   overlaps work it would otherwise wait for (see DeferredSpu).
-- **GPU timing.** `gpuMark(m)` / `gpuMs(from, to)` time parts of the frame the GPU finished two
-  frames ago, `gpuFrameMs()` the whole frame, `gpuIdleMs()` how long the GPU waited before it
-  (for the back buffer). Marks 0 and 7-9 belong to the renderer, 1-6 and 10 to `Scene`, 12
+- **Back buffer.** The GPU waits for a frame's back buffer to leave the screen before it draws
+  into it. With a scene target that is at `setBackBufferTarget()` (post-processing's last
+  pass), not at the frame's start: the scene's drawing overlaps the frame on screen, and the
+  next frame's first part need not wait for a vblank (it did, and cost DeferredSpu 60 Hz).
+- **GPU timing.** `gpuMark(m)` / `gpuMs(from, to)` time parts of the frame the GPU finished
+  three frames ago, `gpuFrameMs()` the whole frame, `gpuIdleMs()` how long the GPU waited
+  before it (for commands, or without a scene target for the back buffer). With a scene target
+  the wait for the back buffer falls into the frame: into `PostProcess`'s time, which then
+  shows a frame's slack. Marks 0 and 7-9 belong to the renderer, 1-6 and 10 to `Scene`, 12
   and 13 to `PostProcess`; 11 is free.
 - **GPU faults.** On a graphics exception or a GPU wait over 3 s the renderer logs
   `nucleus: GPU stalled ...` and the application quits instead of hanging. Exception `0x105` is
@@ -382,19 +391,21 @@ each in camera_demo. Point lights cast no shadows.
 camera_demo `--bench` (debug builds) tours five views with every light on (112 point lights,
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
-1024) and spot shadows (4 maps of 512). GPU time of the scene per frame, shaders compiled with
-the rsx-cgc of PSL1GHT 4c139d9; post-processing (bloom and tone mapping) adds 1.8 ms in every view:
+1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
+scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 57d5fc4; post-processing (bloom,
+tone mapping and fog) adds 2.55 ms in every view:
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 13.5 ms | 8.7 ms | 6.7 ms |
-| row (the start view) | 16.8 ms | 13.0 ms | 8.1 ms |
-| fence (low, under the spots) | 17.2 ms | 16.7 ms | 9.1 ms |
-| overview (from high above) | 11.8 ms | 10.7 ms | 7.9 ms |
-| close (low over the floor, in the cones) | 24.6 ms | 22.4 ms | 11.8 ms |
+| field (43 lights in view) | 13.7 ms | 8.8 ms | 7.2 ms |
+| row (the start view) | 16.7 ms | 12.7 ms | 8.4 ms |
+| fence (low, under the spots) | 17.4 ms | 16.6 ms | 9.7 ms |
+| overview (from high above) | 11.8 ms | 10.3 ms | 8.1 ms |
+| close (low over the floor, in the cones) | 24.7 ms | 22.0 ms | 12.2 ms |
 
-In the field view, Deferred is G-buffer 1.2 + lights 5.0 + shading 2.6 ms, and DeferredSpu
-G-buffer and copy 2.7 (the copy 1.4) + shading 4.0 ms, with the lights on 5 SPUs; shading
+DeferredSpu holds 60 Hz in every view, post-processing included. In the field view, Deferred
+is G-buffer 1.0 + lights 4.8 + shading 3.0 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
+1.4) + shading 4.5 ms, with the lights on 5 SPUs; shading
 includes the shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
 spots' passes. The four spot lights cost about 2.3 ms in Forward (6.5 ms before the stencil
 masks) and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu (`--no-spots`

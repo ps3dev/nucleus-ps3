@@ -464,8 +464,9 @@ private:
 		s32 depthUnit = -1;
 		bool ready = false;
 		// DeferredSpu: the packed G-buffer (nucleus_gbuffer_packed.cgh), its copies in host
-		// memory (linear, one per frame in flight: the GPU draws frame N + 1's while the SPUs
-		// light frame N) and their shaders.
+		// memory (linear, by frameIndex % 2: the GPU draws frame N + 1's while the SPUs light
+		// frame N) and their shaders. Two are enough however far the CPU runs ahead: frame
+		// N + 2's copy and light jobs follow frame N's second part on the GPU.
 		Texture packed;
 		Texture packedHost[2];
 		ShaderProgram gbufferPacked[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
@@ -475,21 +476,24 @@ private:
 		s32 packedUnit = -1;
 		bool spuReady = false;
 		// The light job, on the application's queue. Its descriptors, light lists and counters
-		// live in spuMemory (heap: SPU DMA does not reach PPU stacks), one set per frame in flight.
-		Texture lightHost[2];	// the light buffers the SPUs write, one per frame in flight
+		// live in spuMemory (heap: SPU DMA does not reach PPU stacks), one set per frame in flight
+		// (the CPU writes them, by frameIndex % kLightSets).
+		static constexpr u32 kLightSets = 3;	// Renderer::kFramesInFlight
+		Texture lightHost[2];	// the light buffers the SPUs write, as packedHost
 		SpuJobs *jobs = nullptr;
 		SpuProgram lightProgram;
-		SpuFence fences[2];
+		SpuFence fences[kLightSets];
 		void *spuMemory = nullptr;
-		SpuJob *lightJobs = nullptr;					// [2][jobsPerFrame]
-		struct ::NucleusLight *lightLists = nullptr;	// [2][NUCLEUS_LIGHT_MAX]
-		struct ::NucleusLightCounters *counters = nullptr;	// [2]
+		SpuJob *lightJobs = nullptr;					// [kLightSets][jobsPerFrame]
+		struct ::NucleusLight *lightLists = nullptr;	// [kLightSets][NUCLEUS_LIGHT_MAX]
+		struct ::NucleusLightCounters *counters = nullptr;	// [kLightSets]
 		u32 tilesX = 0;
 		u32 tiles = 0;
 		u32 jobsPerFrame = 0;
-		bool setUsed[2] = {};	// the set's jobs ran (its counters hold a frame)
+		bool setUsed[kLightSets] = {};	// the set's jobs ran (its counters hold a frame)
 		// The last frame's light jobs, for dumpLighting.
 		u32 lastSet = 0;
+		u32 lastBuffer = 0;
 		u32 lastLightCount = 0;
 		f32 lastP00 = 0.0f, lastP11 = 0.0f, lastZFar = 0.0f;
 	};
