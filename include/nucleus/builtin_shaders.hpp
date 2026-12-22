@@ -130,6 +130,12 @@ enum class Id {
 	PostToneMapBloom,
 	PostBloomDown,
 	PostBloomBlur,
+	// PostToneMap and PostToneMapBloom with distance fog (nucleus_post_fog.vcg): the view
+	// distance from depthBuffer (Renderer::bindDepthTexture), the fog's colour times envMap
+	// along each pixel's view ray.
+	//   uses as their twins, and fogRay, fogParams, fogColor, depthBuffer, envMap
+	PostToneMapFog,
+	PostToneMapBloomFog,
 	// The sky, used by Scene::setSky: a full-screen quad at the far plane, skyMap (a cube map)
 	// along each pixel's direction times skyParams.x.
 	//   uses skyMatrix (inverse projection x view without the camera's position), skyParams, skyMap

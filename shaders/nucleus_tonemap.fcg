@@ -6,22 +6,44 @@
 // Alpha gets the luma for FXAA.
 // NUCLEUS_BLOOM (nucleus_tonemap_bloom.fcg): the bloom buffer (bilinear, an eighth of the pixels,
 // 8-bit at a quarter of the light) times the bloom's intensity / its scale is added first.
+// NUCLEUS_FOG (nucleus_tonemap_fog.fcg, nucleus_tonemap_bloom_fog.fcg; the vertex program
+// nucleus_post_fog.vcg): distance fog first. The view distance from the depth buffer (read as
+// A8R8G8B8, Renderer::bindDepthTexture) times the ray's length, the fog's amount
+// 1 - 2^(density log2(e) * (start - distance)), at least 0, none where the depth buffer still
+// holds the far plane (the sky). Its colour: fogColor times envMap along the ray at the mip level fogColor.w
+// (a white cube without an environment).
 //   postParams (TEXCOORD2): x exposure, y knee, z s, w exposure / (8 s)
 //   postParams2 (TEXCOORD4): x 1 + knee / (8 s), y the bloom's intensity / the bloom buffer's scale
 
 void main(float2 uv : TEXCOORD0,
 		  float4 params : TEXCOORD2,
 		  float4 params2 : TEXCOORD4,
+#ifdef NUCLEUS_FOG
+		  float3 ray : TEXCOORD5,
+		  float4 fogParams : TEXCOORD6,
+		  float4 fogColor : TEXCOORD7,
+		  uniform sampler2D depthBuffer,
+		  uniform samplerCUBE envMap,
+#endif
 		  uniform sampler2D sceneBuffer,
 #ifdef NUCLEUS_BLOOM
 		  uniform sampler2D bloomBuffer,
 #endif
 		  out float4 oColor : COLOR0)
 {
+	float3 c = tex2D(sceneBuffer, uv).rgb;
+#ifdef NUCLEUS_FOG
+	const float4 z = tex2D(depthBuffer, uv);
+	const float d = dot(z.arg, float3(65536.0f * 255.0f / 16777215.0f, 256.0f * 255.0f / 16777215.0f,
+									 255.0f / 16777215.0f));
+	const float distance = fogParams.w / (d + fogParams.z) * length(ray);
+	float fog = saturate(1.0f - exp2(fogParams.x - fogParams.y * distance));
+	fog *= saturate((1.0f - d) * 20000000.0f);	// none at the far plane
+	const float3 fogLight = fogColor.rgb * texCUBElod(envMap, float4(ray, fogColor.w)).rgb;
+	c = lerp(c, fogLight, fog);
+#endif
 #ifdef NUCLEUS_BLOOM
-	const float3 c = tex2D(sceneBuffer, uv).rgb + tex2D(bloomBuffer, uv).rgb * params2.y;
-#else
-	const float3 c = tex2D(sceneBuffer, uv).rgb;
+	c += tex2D(bloomBuffer, uv).rgb * params2.y;
 #endif
 	const float3 u = saturate(params2.x - c * params.w);	// 1 - t, 1 below the knee
 	const float3 u2 = u * u;

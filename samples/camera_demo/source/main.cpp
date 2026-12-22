@@ -48,6 +48,8 @@
 //   from, bright enough to bloom; the scene reflects it (Scene::setEnvironment) and takes its
 //   ambient light from it (bluish from above, the ground's colour from below). Select + D-pad
 //   left toggles all of it (off: the clear colour, flat ambient light); --no-sky starts without it.
+//   Fog (PostProcess::setFog) with the sky: from 15 units out the scene fades into the sky along
+//   each pixel's view ray; --no-fog leaves it out.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -151,6 +153,7 @@ public:
 	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping + bloom, 1: + FXAA, 2: tone mapping, 3: off
 	void setMusic(const char *path) { musicPath_ = path; }
 	void setNoSky() { skyOn_ = false; }
+	void setNoFog() { fogOn_ = false; }
 
 	// The sky behind the scene, reflected by it, and its ambient light: bluish from above, the
 	// ground's colour from below. Off: the clear colour, no reflection, flat ambient light.
@@ -162,6 +165,14 @@ public:
 		Lighting &lighting = scene_.lighting();
 		lighting.ambient = on ? Color(0.05f, 0.06f, 0.09f) : Color(0.06f, 0.06f, 0.08f);
 		lighting.ambientGround = on ? Color(0.05f, 0.045f, 0.04f) : lighting.ambient;
+		// Fog into the sky along each pixel's view ray: the floor's far edge meets the sky
+		// behind it in the same colour.
+		Fog fog;
+		fog.start = 15.0f;
+		fog.density = 0.035f;
+		fog.cubeMap = &envTex_;
+		fog.cubeLod = 1.0f;
+		post_.setFog(on && fogOn_ && envTex_.valid() ? &fog : nullptr);
 	}
 
 protected:
@@ -693,7 +704,7 @@ protected:
 	void onRender(f32) override
 	{
 		scene_.render(renderer(), camera_);
-		post_.apply(renderer());	// the overlay below goes on top, untouched
+		post_.apply(renderer(), &camera_);	// the overlay below goes on top, untouched
 		// The mixer's stats over 120 frames (stats() averages since its last call).
 		if (audio_.ready() && ++audioFrames_ >= 120) {
 			audioStats_ = audio_.stats();
@@ -760,12 +771,13 @@ protected:
 					 cullModeName(renderer().cullMode()), fly_.settings().invertY ? "  [invert Y]" : "",
 					 paused_ ? "  [paused]" : "");
 		if (post_.ready())
-			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms  sky %s",
+			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms  sky %s%s",
 						 !post_.enabled() ? "off"
 						 : post_.fxaa()	  ? "tone mapping + bloom + fxaa"
 						 : post_.bloom()  ? "tone mapping + bloom"
 										  : "tone mapping",
-						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f, scene_.sky() ? "on" : "off");
+						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f, scene_.sky() ? "on" : "off",
+						 post_.fog() ? ", fog" : "");
 		if (audio_.ready())
 			y = t.printf(0, y, "audio: %u voices  underruns %u  mix %.0f us (max %.0f) per 5333 us%s", audioStats_.voicesPlaying,
 						 audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs,
@@ -1086,6 +1098,7 @@ private:
 	Texture envTex_;	// the sky for reflections: 8 bits, 128 x 128
 	static constexpr f32 kReflection = 0.15f;
 	bool skyOn_ = true;
+	bool fogOn_ = true;
 	Texture gridTex_;
 	Texture gridNormalTex_;
 	Texture floorNormalTex_;
@@ -1184,6 +1197,8 @@ int main(int argc, const char **argv)
 			demo.setPostMode(2);
 		else if (strcmp(argv[i], "--no-sky") == 0)
 			demo.setNoSky();
+		else if (strcmp(argv[i], "--no-fog") == 0)
+			demo.setNoFog();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)

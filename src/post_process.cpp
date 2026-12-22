@@ -5,6 +5,7 @@
 #include <rsx/rsx.h>
 
 #include <nucleus/builtin_shaders.hpp>
+#include <nucleus/camera.hpp>
 #include <nucleus/renderer.hpp>
 
 namespace nucleus {
@@ -24,6 +25,11 @@ Result PostProcess::loadPass(Pass &pass, u32 id, const char *sampler, const char
 	pass.params2 = pass.program.vertexConst("postParams2");
 	pass.unit = sampler ? pass.program.textureUnit(sampler) : -1;
 	pass.unit2 = sampler2 ? pass.program.textureUnit(sampler2) : -1;
+	pass.fogRay = pass.program.vertexConst("fogRay");
+	pass.fogParams = pass.program.vertexConst("fogParams");
+	pass.fogColor = pass.program.vertexConst("fogColor");
+	pass.depthUnit = pass.program.textureUnit("depthBuffer");
+	pass.envUnit = pass.program.textureUnit("envMap");
 	return (sampler && pass.unit < 0) || (sampler2 && pass.unit2 < 0) ? Result::ErrInvalidData : Result::Ok;
 }
 
@@ -65,6 +71,24 @@ Result PostProcess::init(Renderer &renderer)
 					 "bloomBuffer");
 	if (ok(r)) r = loadPass(bloomDown_, static_cast<u32>(BuiltinShaders::Id::PostBloomDown), "sceneBuffer");
 	if (ok(r)) r = loadPass(bloomBlur_, static_cast<u32>(BuiltinShaders::Id::PostBloomBlur), "bloomBuffer");
+	if (ok(r)) r = loadPass(toneMapFog_, static_cast<u32>(BuiltinShaders::Id::PostToneMapFog), "sceneBuffer");
+	if (ok(r))
+		r = loadPass(toneMapBloomFog_, static_cast<u32>(BuiltinShaders::Id::PostToneMapBloomFog), "sceneBuffer",
+					 "bloomBuffer");
+	const Pass *fogPasses[2] = { &toneMapFog_, &toneMapBloomFog_ };
+	for (const Pass *p : fogPasses)
+		if (ok(r) && (p->depthUnit < 0 || p->envUnit < 0 || !p->fogRay || !p->fogParams || !p->fogColor))
+			r = Result::ErrInvalidData;
+	if (ok(r)) {
+		static const u32 whiteFace[4 * 4] = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+											  0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+											  0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu,
+											  0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+		const u32 *const faces[6] = { whiteFace, whiteFace, whiteFace, whiteFace, whiteFace, whiteFace };
+		TextureOptions options;
+		options.mipmaps = false;
+		r = whiteCube_.createCube(faces, 4, options);
+	}
 	if (ok(r)) {
 		Vertex v[4] = {};
 		const f32 corners[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
@@ -98,6 +122,9 @@ void PostProcess::release()
 	toneMapBloom_.program.release();
 	bloomDown_.program.release();
 	bloomBlur_.program.release();
+	toneMapFog_.program.release();
+	toneMapBloomFog_.program.release();
+	whiteCube_.release();
 	for (Texture &t : bloomTex_)
 		t.release();
 	quad_.release();
@@ -113,8 +140,36 @@ void PostProcess::setEnabled(bool on)
 	enabled_ = renderer_->sceneTarget() == &scene_;
 }
 
+void PostProcess::setFog(const Fog *fog)
+{
+	fogOn_ = fog != nullptr;
+	if (fog)
+		fog_ = *fog;
+}
+
+// The view ray: the camera's rotation back to world space times (x / P00, y / P11, -1) at the
+// quad's corner (x, y in clip space), so that it advances one unit along the view direction.
+void PostProcess::setFogConstants(Renderer &renderer, Pass &pass, const Camera &camera)
+{
+	gcmContextData *ctx = renderer.context();
+	const Matrix4 projection = camera.projection();
+	const Matrix3 toWorld = transpose(camera.view().getUpper3x3());
+	const Matrix3 ray(toWorld.getCol0() / projection.getCol0().getX(), toWorld.getCol1() / projection.getCol1().getY(),
+					  toWorld.getCol2());
+	const f32 k = (fog_.density > 0.0f ? fog_.density : 0.0f) * 1.44269504f;	// log2(e)
+	const f32 params[4] = { k * fog_.start, k, (projection.getCol2().getZ() - 1.0f) * 0.5f,
+							projection.getCol3().getZ() * 0.5f };
+	const bool cube = fog_.cubeMap && fog_.cubeMap->cube();
+	const f32 color[4] = { fog_.color.r, fog_.color.g, fog_.color.b, cube ? fog_.cubeLod : 0.0f };
+	pass.program.setVertexConst(ctx, pass.fogRay, Matrix4(ray, Vector3(0.0f)));
+	pass.program.setVertexConst(ctx, pass.fogParams, params);
+	pass.program.setVertexConst(ctx, pass.fogColor, color);
+	renderer.bindDepthTexture(static_cast<u32>(pass.depthUnit));
+	(cube ? *fog_.cubeMap : whiteCube_).bind(renderer, static_cast<u32>(pass.envUnit));
+}
+
 void PostProcess::drawPass(Renderer &renderer, Pass &pass, const Texture *input, const f32 *params,
-						   const f32 *params2, const Texture *input2)
+						   const f32 *params2, const Texture *input2, const Camera *fogCamera)
 {
 	gcmContextData *ctx = renderer.context();
 	// The texel of the texture read.
@@ -133,10 +188,12 @@ void PostProcess::drawPass(Renderer &renderer, Pass &pass, const Texture *input,
 		input->bind(renderer, static_cast<u32>(pass.unit));
 	if (input2 && pass.unit2 >= 0)
 		input2->bind(renderer, static_cast<u32>(pass.unit2));
+	if (fogCamera)
+		setFogConstants(renderer, pass, *fogCamera);
 	quad_.draw(renderer);
 }
 
-void PostProcess::apply(Renderer &renderer)
+void PostProcess::apply(Renderer &renderer, const Camera *camera)
 {
 	if (!ready_ || !enabled_ || renderer.sceneTarget() != &scene_)
 		return;
@@ -181,10 +238,13 @@ void PostProcess::apply(Renderer &renderer)
 	const f32 shoulder = 1.0f - knee_ > 1.0f / 256.0f ? 1.0f - knee_ : 1.0f / 256.0f;
 	const f32 toneParams[4] = { exposure_, knee_, shoulder, exposure_ / (8.0f * shoulder) };
 	const f32 toneParams2[4] = { 1.0f + knee_ / (8.0f * shoulder), bloomIntensity_ / kBloomScale, 0.0f, 0.0f };
-	if (bloom_)
-		drawPass(renderer, toneMapBloom_, &scene_, toneParams, toneParams2, &bloomTex_[0]);
-	else
-		drawPass(renderer, toneMap_, &scene_, toneParams, toneParams2);
+	// With fog, the fogged twin of the pass for every pixel. (Drawing it again over the plain
+	// one only past the fog's start, by the depth bounds test, cost more: outside Deferred the
+	// RSX shaded the pixels it then dropped, measured.)
+	const bool fog = fogOn_ && camera;
+	Pass &toneMap = fog ? (bloom_ ? toneMapBloomFog_ : toneMapFog_) : (bloom_ ? toneMapBloom_ : toneMap_);
+	drawPass(renderer, toneMap, &scene_, toneParams, toneParams2, bloom_ ? &bloomTex_[0] : nullptr,
+			 fog ? camera : nullptr);
 
 	// Unless the frame covered every pixel (Scene fills its background), the scene target is
 	// cleared for the next frame. Each pixel was read above by the pixel at the same place, which

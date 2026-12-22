@@ -1,0 +1,33 @@
+// nucleus_post.vcg with distance fog (nucleus_tonemap_fog.fcg): also, as constant or linear
+// interpolants,
+//   TEXCOORD5  the pixel's view ray in world space, scaled so that it advances one unit along the
+//              view direction: fogRay (the view's rotation back to world space times
+//              (1 / P00, 1 / P11, 1)) times (x, y, -1) of the quad's corner
+//   TEXCOORD6  fogParams, unchanged: y the fog's density times log2(e), x that times where it
+//              starts (distance), z, w (P22 - 1) / 2 and P23 / 2 (view distance = w / (depth + z))
+//   TEXCOORD7  fogColor, unchanged: rgb the fog's colour (times the environment's along the ray,
+//              when there is one), w the environment's mip level
+
+void main(float3 position : POSITION,
+		  uniform float4 texelSize,
+		  uniform float4 postParams,
+		  uniform float4 postParams2,
+		  uniform float4x4 fogRay,
+		  uniform float4 fogParams,
+		  uniform float4 fogColor,
+		  out float4 oPosition : POSITION,
+		  out float2 oUv : TEXCOORD0,
+		  out float4 oParams : TEXCOORD2,
+		  out float4 oParams2 : TEXCOORD4,
+		  out float3 oRay : TEXCOORD5,
+		  out float4 oFogParams : TEXCOORD6,
+		  out float4 oFogColor : TEXCOORD7)
+{
+	oPosition = float4(position.xy, texelSize.z, 1.0f);
+	oUv = position.xy * float2(0.5f, -0.5f) + 0.5f;
+	oParams = postParams;
+	oParams2 = postParams2;
+	oRay = mul(fogRay, float4(position.xy, -1.0f, 0.0f)).xyz;
+	oFogParams = fogParams;
+	oFogColor = fogColor;
+}

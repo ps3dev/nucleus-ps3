@@ -1,0 +1,4 @@
+// nucleus_tonemap.fcg with distance fog and the bloom added.
+#define NUCLEUS_FOG
+#define NUCLEUS_BLOOM
+#include "nucleus_tonemap.fcg"

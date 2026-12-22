@@ -10,7 +10,22 @@
 
 namespace nucleus {
 
+class Camera;
 class Renderer;
+
+// Distance fog (PostProcess::setFog), in the tone-mapping pass: each pixel fades towards the fog's
+// colour by 1 - e^(-density * (distance - start)) of its distance from the camera (none before
+// start); the pixels nothing was drawn into (Scene's sky) stay as they are. The colour is color
+// times cubeMap (usually the sky's environment copy, 8 bits: Textures::SkyDesc::halfFloat) along
+// each pixel's view ray at mip level cubeLod, blurred so the fog takes the sky's colours near
+// the horizon; without a cube map color alone. Linear light, before the tone curve.
+struct Fog {
+	f32 start = 10.0f;
+	f32 density = 0.02f;
+	Color color = Colors::White;
+	const Texture *cubeMap = nullptr;	// not owned: keep it while the fog is set
+	f32 cubeLod = 3.0f;
+};
 
 // Post-processing: the frame is drawn into a scene target of half floats (Renderer::
 // setSceneTarget), so light adds up beyond 1 without clipping, and apply() resolves it into the
@@ -22,6 +37,9 @@ class Renderer;
 //   bloom         (on by default: setBloom) the light above a threshold, blurred at half the
 //                 width and a quarter of the height, added to the scene before the tone curve:
 //                 bright lights and highlights glow
+//   fog           (optional, off by default: setFog) distance fog, in the tone-mapping pass
+//                 (0.7 ms more at 960 x 1080): it reads the depth buffer, so apply() needs the
+//                 camera
 //   FXAA          (optional, off by default: setFxaa) smooths edges in the tone-mapped image:
 //                 one more full-screen pass, through an 8-bit target of its own; about 2.4 ms
 //                 at 960 x 1080
@@ -64,6 +82,10 @@ public:
 	f32 bloomIntensity() const { return bloomIntensity_; }
 	void setFxaa(bool on) { fxaa_ = on; }
 	bool fxaa() const { return fxaa_; }
+	// Distance fog (see Fog), copied; nullptr: none (the default). It needs the frame's camera,
+	// passed to apply().
+	void setFog(const Fog *fog);
+	const Fog *fog() const { return fogOn_ ? &fog_ : nullptr; }
 	// The scene's light is multiplied by exposure (default 1) before the tone curve.
 	void setExposure(f32 exposure) { exposure_ = exposure > 0.0f ? exposure : 0.0f; }
 	f32 exposure() const { return exposure_; }
@@ -74,8 +96,9 @@ public:
 
 	// Inside a frame, once everything that belongs to the scene is drawn: resolves the scene
 	// target into the back buffer and leaves the back buffer bound, for overlays such as
-	// DebugText, with depth test and writes back on (LESS) and blending off.
-	void apply(Renderer &renderer);
+	// DebugText, with depth test and writes back on (LESS) and blending off. camera: the one the
+	// frame was drawn with, for the fog (none without it).
+	void apply(Renderer &renderer, const Camera *camera = nullptr);
 
 	// GPU time of apply() in the newest frame the GPU has finished (Renderer::gpuMs), ms;
 	// negative without one. Debug builds only (NUCLEUS_DEBUG).
@@ -91,10 +114,16 @@ private:
 		rsxProgramConst *params2 = nullptr;
 		s32 unit = -1;	// its input texture's unit (-1: none)
 		s32 unit2 = -1;	// a second input's
+		// The fog's (nucleus_post_fog.vcg, nucleus_tonemap.fcg NUCLEUS_FOG).
+		rsxProgramConst *fogRay = nullptr;
+		rsxProgramConst *fogParams = nullptr;
+		rsxProgramConst *fogColor = nullptr;
+		s32 depthUnit = -1;
+		s32 envUnit = -1;
 	};
 	Result loadPass(Pass &pass, u32 id, const char *sampler, const char *sampler2 = nullptr);
 	void drawPass(Renderer &renderer, Pass &pass, const Texture *input, const f32 *params,
-				  const f32 *params2 = nullptr, const Texture *input2 = nullptr);
+				  const f32 *params2 = nullptr, const Texture *input2 = nullptr, const Camera *fogCamera = nullptr);
 	static constexpr u32 kBloomRounds = 2;	// blur rounds (horizontal and vertical)
 	static constexpr f32 kBloomScale = 0.25f;	// the bloom buffers hold the light times this (8-bit)
 
@@ -107,6 +136,12 @@ private:
 	Pass toneMapBloom_;
 	Pass bloomDown_;
 	Pass bloomBlur_;
+	Pass toneMapFog_;
+	Pass toneMapBloomFog_;
+	Texture whiteCube_;	// the fog's cube map without one
+	Fog fog_;
+	bool fogOn_ = false;
+	void setFogConstants(Renderer &renderer, Pass &pass, const Camera &camera);
 	Texture bloomTex_[2];	// Argb8 (the light times kBloomScale), half the width, a quarter of the height
 	Mesh quad_;			// full screen, in clip space
 	f32 exposure_ = 1.0f;
