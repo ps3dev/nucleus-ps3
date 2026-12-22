@@ -59,7 +59,10 @@ constexpr f32 kShadowUnits = 4.0f;
 constexpr u32 kLabelGBufferReady = Renderer::kEngineLabelFirst;
 constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;	// + light buffer (frameIndex % 2)
 constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
-constexpr u32 kAoScratchMax = 160 * 1024;	// an AO job's scratch, at most (its band's rows follow)
+// An AO job's scratch, at most (its band's rows follow): a job has MARS_JOB_LS_MAX (232.5 KB) for
+// its program (11 KB), scratch and stack (8 KB). Fewer, taller bands load and shade fewer margin
+// rows: 20 jobs of 27 rows at 960 x 1080.
+constexpr u32 kAoScratchMax = 200 * 1024;
 constexpr u32 kLightJobMaxPolls = 1000000;
 // Spot masks: the cone's sides (a polygon around the circle: its radius grows by 1 / cos(pi / n)),
 // widest half angle masked (wider spots go unmasked), and a margin on the length.

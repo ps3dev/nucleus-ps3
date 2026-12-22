@@ -165,7 +165,7 @@ public:
 	{
 		Scene::AmbientOcclusion ao;
 		ao.radius = 1.2f;
-		ao.strength = 2.5f;
+		ao.strength = 3.0f;
 		ao.direct = 0.5f;
 		scene_.setAmbientOcclusion(aoOn_ ? &ao : nullptr);
 	}

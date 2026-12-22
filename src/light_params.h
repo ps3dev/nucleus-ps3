@@ -101,9 +101,12 @@ typedef struct NucleusLightParams {
  *
  * Per pixel: 12 samples around it in a disk of radius world units (as the pixel's view depth
  * makes it in pixels, the quad's nearest pixel deciding for its 4, at most NUCLEUS_AO_MARGIN
- * half-resolution pixels), its pattern turned per quad in a 4 x 4 pattern. A sample occludes by
- * how far above the pixel's surface it lies, seen from the pixel (the cosine to the normal, less
- * bias), fading out to zero at radius: ao = 1 - strength * the mean.
+ * half-resolution pixels), the pattern turned by row in 4 steps of 90 degrees. A sample occludes
+ * by how far above the pixel's surface it lies, seen from the pixel (the cosine to the normal,
+ * less bias), fading out to zero at radius: ao = 1 - strength * the mean. Then blurred, 5 x 5
+ * taps (the outer ones at half weight: the 4 turns average out), a neighbour weighing less as
+ * its depth differs from the pixel's (nothing from 1/8 of it): the job shades NUCLEUS_AO_BLUR
+ * rows beyond its band on each side for that.
  *
  * Synchronized as the light job, on the same labels and counter line: the frame's light jobs
  * and AO jobs together make NucleusLightParams::jobs and NucleusAoParams::jobs.
@@ -113,11 +116,14 @@ typedef struct NucleusLightParams {
 
 #define NUCLEUS_AO_MARGIN	12		/* rows and columns around a band its samples reach (half resolution) */
 #define NUCLEUS_AO_PAD		16		/* floats padding each depth row on both sides (>= the margin) */
-/* the depth rows (band and margins, float), the band's normals (2 halves), two G-buffer rows in,
- * two AO rows out */
+#define NUCLEUS_AO_BLUR		2		/* rows and columns the blur reaches on each side */
+/* the depth rows (band, blur and sample margins, float), the band's and the blur's normals (2
+ * halves), two G-buffer rows in, two AO rows out, an AO row and 2 * blur + 1 blurred ones (float,
+ * 4 padding each side) */
 #define NUCLEUS_AO_SCRATCH(width, rows) \
-	(((rows) + 2 * NUCLEUS_AO_MARGIN) * ((width) / 2 + 2 * NUCLEUS_AO_PAD) * 4 + (rows) * ((width) / 2) * 4 + \
-	 2 * (width) * 8 + 2 * ((width) / 2) * 4)
+	(((rows) + 2 * (NUCLEUS_AO_MARGIN + NUCLEUS_AO_BLUR)) * ((width) / 2 + 2 * NUCLEUS_AO_PAD) * 4 + \
+	 ((rows) + 2 * NUCLEUS_AO_BLUR) * ((width) / 2) * 4 + 2 * (width) * 8 + 2 * ((width) / 2) * 4 + \
+	 (2 + 2 * NUCLEUS_AO_BLUR) * ((width) / 2 + 8) * 4)
 
 typedef struct NucleusAoParams {
 	uint64_t packed_ea;			/* the packed G-buffer (NucleusLightParams) */

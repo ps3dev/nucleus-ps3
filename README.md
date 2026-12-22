@@ -370,22 +370,25 @@ are shaded (`Scene::setSpotMasks`, on by default; for half angles up to 75°). I
 **Ambient occlusion** (`setAmbientOcclusion(&ao)`, DeferredSpu only, off by default): the SPUs
 darken creases and contact areas, from the same packed G-buffer the light job reads.
 
-- An AO job per 24 rows (23 jobs at 960x1080) runs beside the light jobs. It works at half the
+- An AO job per 27 rows (20 jobs at 960x1080) runs beside the light jobs. It works at half the
   resolution, 12 samples a pixel within `radius` world units (at most 12 half-resolution
-  pixels), in a 4x4 pattern of rotated kernels. A sample occludes by its cosine to the normal
-  less `bias`, fading out by distance; `strength` scales the sum.
+  pixels), the kernel turned by 90° from row to row. A sample occludes by its cosine to the
+  normal less `bias`, fading out by distance; `strength` scales the sum.
+- The job then blurs it, 5x5 taps with the outer ones at half weight: every pixel averages the
+  4 turns, so no pattern is left. A neighbour counts less as its depth differs from the pixel's,
+  not at all from 1/8 of it, so AO doesn't bleed across edges. Each job shades 2 rows beyond its
+  band on each side for the blur; taller bands share that cost (scratch up to 200 KB a job).
 - The result goes into an 8-bit texture in main memory (1 MB per frame, two frames), which the
   lit shaders read filtered: one more texture read, 0.1–0.3 ms of GPU time in camera_demo's
   views, also in Forward and Deferred, which bind a white texture.
 - It darkens the ambient light and the sky's reflection, and the point and spot lights by
   `direct` of it (0.5 by default; not physical, but where ambient light is weak, as in
   camera_demo, AO shows mostly there). The directional light keeps its shadow map.
-- SPU time per frame: 8–13 ms in camera_demo's views (the light jobs: 16–38 ms), on 5 SPUs
-  together; DeferredSpu still holds 60 Hz in every view.
-- The fixed pattern can show as short streaks under objects close to the floor. A blur pass
-  over the AO buffer would remove them; there is none yet.
+- SPU time per frame: 13–19 ms in camera_demo's views, of which the blur and its extra rows
+  about 5 ms (the light jobs: 16–38 ms), on 5 SPUs together; DeferredSpu still holds 60 Hz in
+  every view.
 
-camera_demo turns it on with radius 1.2, strength 2.5 and `direct` 0.5; Select + Triangle
+camera_demo turns it on with radius 1.2, strength 3 and `direct` 0.5; Select + Triangle
 toggles it, `--no-ao` starts without it.
 
 **Shadows** of the directional light (`initShadows(renderer, size = 1024, cascades = 3)` first,
@@ -414,17 +417,17 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
-scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 57d5fc4; post-processing (bloom,
+scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 73747b7; post-processing (bloom,
 tone mapping and fog) adds 2.55 ms in every view. With ambient occlusion in DeferredSpu (Forward
 and Deferred read its white texture):
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
-| field (43 lights in view) | 13.8 ms | 8.8 ms | 7.3 ms |
-| row (the start view) | 16.8 ms | 12.8 ms | 8.5 ms |
-| fence (low, under the spots) | 17.8 ms | 16.7 ms | 9.9 ms |
-| overview (from high above) | 11.8 ms | 10.4 ms | 8.2 ms |
-| close (low over the floor, in the cones) | 24.8 ms | 22.1 ms | 12.3 ms |
+| field (43 lights in view) | 13.7 ms | 8.7 ms | 7.2 ms |
+| row (the start view) | 16.7 ms | 12.6 ms | 8.4 ms |
+| fence (low, under the spots) | 17.7 ms | 16.4 ms | 9.7 ms |
+| overview (from high above) | 11.7 ms | 10.3 ms | 8.1 ms |
+| close (low over the floor, in the cones) | 24.5 ms | 21.7 ms | 12.0 ms |
 
 DeferredSpu holds 60 Hz in every view, post-processing included. In the field view, Deferred
 is G-buffer 1.0 + lights 4.8 + shading 3.0 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
