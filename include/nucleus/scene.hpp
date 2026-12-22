@@ -402,6 +402,13 @@ private:
 	Texture flat_;		// 1 x 1 flat normal, bound for normal-mapped shaders without a map
 	Mesh maskCone_;				// spot masks: a closed cone, apex (0, 0.5, 0), base radius 1 at y = -0.5
 	ShaderProgram maskShader_;	// Unlit, drawn with colour writes off
+	// The scene target's background (Renderer::setSceneTarget): the renderer's clear colour on a
+	// far-plane quad where nothing was drawn, after the opaque and alpha-tested layers.
+	ShaderProgram backgroundShader_;	// PostFill
+	Mesh backgroundQuad_;
+	bool backgroundReady_ = false;
+	u32 baseDepthFunc_ = GCM_LESS;		// the base pass's depth test (LEQUAL after a G-buffer)
+	void drawBackground(Renderer &renderer, MaterialState &state);
 	bool maskReady_ = false;
 	bool spotMasks_ = true;
 	Texture black_;		// 1 x 1, all zero: the light buffer in forward lighting

@@ -5,7 +5,8 @@
 //   TEXCOORD2  postParams, unchanged (the tone curve, or the fill colour)
 //   TEXCOORD3  FXAA's steps: xy half a texel, zw two texels
 //   TEXCOORD4  postParams2, unchanged
-// texelSize: 1 / width, 1 / height of the texture the pass reads.
+// texelSize: 1 / width, 1 / height of the texture the pass reads; z the quad's depth (clip space:
+// 0, or 1 for the far plane, Scene's background behind everything).
 
 void main(float3 position : POSITION,
 		  uniform float4 texelSize,
@@ -18,7 +19,7 @@ void main(float3 position : POSITION,
 		  out float4 oSteps : TEXCOORD3,
 		  out float4 oParams2 : TEXCOORD4)
 {
-	oPosition = float4(position.xy, 0.0f, 1.0f);
+	oPosition = float4(position.xy, texelSize.z, 1.0f);
 	const float2 uv = position.xy * float2(0.5f, -0.5f) + 0.5f;
 	oUv = uv;
 	oCorners = float4(uv - 0.5f * texelSize.xy, uv + 0.5f * texelSize.xy);

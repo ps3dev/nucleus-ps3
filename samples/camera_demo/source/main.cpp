@@ -40,14 +40,15 @@
 //   voices, synthesized at start; they stop with their lights), mixed on the sixth SPU beside
 //   the light jobs' five. --music <path>: streams a WAV or VAG file as music, looped.
 //   --no-audio: without sound.
-//   Post-processing (PostProcess): the frame is drawn in half floats and tone mapped. Select +
-//   D-pad right cycles tone mapping, tone mapping + FXAA, off (straight into the back buffer);
-//   Select + D-pad up/down changes the exposure. --no-post: starts off; --fxaa: starts with FXAA.
+//   Post-processing (PostProcess): the frame is drawn in half floats, tone mapped, with bloom.
+//   Select + D-pad right cycles tone mapping + bloom, + FXAA, tone mapping alone, off (straight
+//   into the back buffer); Select + D-pad up/down changes the exposure. --no-post: starts off;
+//   --no-bloom: with tone mapping alone; --fxaa: with FXAA.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
-//   Select + D-pad right: post-processing (tone mapping / + FXAA / off)   Select + D-pad up/down: exposure
+//   Select + D-pad right: post-processing (tone mapping + bloom / + FXAA / tone mapping / off)   Select + D-pad up/down: exposure
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -142,7 +143,7 @@ public:
 	}
 	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
 	void setNoAudio() { audioOn_ = false; }
-	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping, 1: tone mapping + FXAA, 2: off
+	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping + bloom, 1: + FXAA, 2: tone mapping, 3: off
 	void setMusic(const char *path) { musicPath_ = path; }
 
 protected:
@@ -269,7 +270,8 @@ protected:
 
 	void applyPostMode()
 	{
-		post_.setEnabled(postMode_ < 2);
+		post_.setEnabled(postMode_ < 3);
+		post_.setBloom(postMode_ < 2);
 		post_.setFxaa(postMode_ == 1);
 	}
 
@@ -425,7 +427,7 @@ protected:
 			}
 		}
 		if (in.pressed(BtnRight) && in.held(BtnSelect)) {
-			postMode_ = (postMode_ + 1) % 3;
+			postMode_ = (postMode_ + 1) % 4;
 			applyPostMode();
 		} else if (in.pressed(BtnRight)) {
 			textures_ = (textures_ + 1) % 3;
@@ -713,7 +715,10 @@ protected:
 					 paused_ ? "  [paused]" : "");
 		if (post_.ready())
 			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms",
-						 !post_.enabled() ? "off" : post_.fxaa() ? "tone mapping + fxaa" : "tone mapping",
+						 !post_.enabled() ? "off"
+						 : post_.fxaa()	  ? "tone mapping + bloom + fxaa"
+						 : post_.bloom()  ? "tone mapping + bloom"
+										  : "tone mapping",
 						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f);
 		if (audio_.ready())
 			y = t.printf(0, y, "audio: %u voices  underruns %u  mix %.0f us (max %.0f) per 5333 us%s", audioStats_.voicesPlaying,
@@ -1083,7 +1088,7 @@ private:
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
 	PostProcess post_;
-	u32 postMode_ = 0;	// 0: tone mapping, 1: tone mapping + FXAA, 2: off
+	u32 postMode_ = 0;	// 0: tone mapping + bloom, 1: + FXAA, 2: tone mapping, 3: off
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
 	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping
@@ -1118,6 +1123,8 @@ int main(int argc, const char **argv)
 		else if (strcmp(argv[i], "--no-audio") == 0)
 			demo.setNoAudio();
 		else if (strcmp(argv[i], "--no-post") == 0)
+			demo.setPostMode(3);
+		else if (strcmp(argv[i], "--no-bloom") == 0)
 			demo.setPostMode(2);
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);

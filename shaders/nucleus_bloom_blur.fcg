@@ -1,0 +1,16 @@
+// Post-processing, bloom's blur: one direction of a 9-tap Gaussian (sigma about 2 texels) in five
+// bilinear taps, each pair of outer texels read as one tap between them.
+//   postParams (TEXCOORD2): xy one texel of the bloom buffer along the blur's direction
+
+void main(float2 uv : TEXCOORD0,
+		  float4 params : TEXCOORD2,
+		  uniform sampler2D bloomBuffer,
+		  out float4 oColor : COLOR0)
+{
+	const float2 d1 = params.xy * 1.3846153846f;
+	const float2 d2 = params.xy * 3.2307692308f;
+	const float3 c = tex2D(bloomBuffer, uv).rgb * 0.2270270270f +
+					 (tex2D(bloomBuffer, uv - d1).rgb + tex2D(bloomBuffer, uv + d1).rgb) * 0.3162162162f +
+					 (tex2D(bloomBuffer, uv - d2).rgb + tex2D(bloomBuffer, uv + d2).rgb) * 0.0702702703f;
+	oColor = float4(c, 1.0f);
+}

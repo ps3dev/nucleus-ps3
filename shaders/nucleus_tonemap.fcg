@@ -4,16 +4,25 @@
 // distance past the knee in units of 8 s, s = 1 - knee (slope 1 at the knee, 0 at the white
 // point). Each channel on its own, so bright colours run to white. No division: three squarings.
 // Alpha gets the luma for FXAA.
+// NUCLEUS_BLOOM (nucleus_tonemap_bloom.fcg): the bloom buffer (bilinear, an eighth of the pixels,
+// 8-bit at a quarter of the light) times the bloom's intensity / its scale is added first.
 //   postParams (TEXCOORD2): x exposure, y knee, z s, w exposure / (8 s)
-//   postParams2 (TEXCOORD4): x 1 + knee / (8 s)
+//   postParams2 (TEXCOORD4): x 1 + knee / (8 s), y the bloom's intensity / the bloom buffer's scale
 
 void main(float2 uv : TEXCOORD0,
 		  float4 params : TEXCOORD2,
 		  float4 params2 : TEXCOORD4,
 		  uniform sampler2D sceneBuffer,
+#ifdef NUCLEUS_BLOOM
+		  uniform sampler2D bloomBuffer,
+#endif
 		  out float4 oColor : COLOR0)
 {
+#ifdef NUCLEUS_BLOOM
+	const float3 c = tex2D(sceneBuffer, uv).rgb + tex2D(bloomBuffer, uv).rgb * params2.y;
+#else
 	const float3 c = tex2D(sceneBuffer, uv).rgb;
+#endif
 	const float3 u = saturate(params2.x - c * params.w);	// 1 - t, 1 below the knee
 	const float3 u2 = u * u;
 	const float3 u4 = u2 * u2;

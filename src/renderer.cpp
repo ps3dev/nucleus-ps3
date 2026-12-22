@@ -426,7 +426,7 @@ void Renderer::setRenderTarget(u32 index)
 }
 
 void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, const u8 *locations, u32 count,
-						  u8 colorFormat)
+						  u8 colorFormat, u32 width, u32 height)
 {
 	static const u8 kTargets[kMaxRenderTargets] = {
 		GCM_SURFACE_TARGET_0, GCM_SURFACE_TARGET_MRT1, GCM_SURFACE_TARGET_MRT2, GCM_SURFACE_TARGET_MRT3,
@@ -449,8 +449,9 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, cons
 	sf.type = GCM_SURFACE_TYPE_LINEAR;
 	sf.antiAlias = GCM_SURFACE_CENTER_1;
 
-	sf.width = width_;
-	sf.height = height_;
+	const bool frameSize = (width == 0 || width == width_) && (height == 0 || height == height_);
+	sf.width = static_cast<u16>(frameSize ? width_ : width);
+	sf.height = static_cast<u16>(frameSize ? height_ : height);
 	sf.x = 0;
 	sf.y = 0;
 
@@ -462,7 +463,9 @@ void Renderer::setSurface(const u32 *colorOffsets, const u32 *colorPitches, cons
 		rsxSetDitherEnable(context_, dither ? GCM_TRUE : GCM_FALSE);
 		dither_ = dither;
 	}
-	if (viewportSet_) {
+	if (!frameSize) {
+		setViewport(0, 0, width, height);	// until the next target change
+	} else if (viewportSet_) {
 		setViewport(0, 0, width_, height_);
 		viewportSet_ = false;
 	}
@@ -545,7 +548,8 @@ void Renderer::setRenderTarget(const Texture &target)
 
 void Renderer::setRenderTargets(const Texture *const *targets, u32 count)
 {
-	if (!context_ || !inFrame_ || !targets || count == 0 || count > kMaxRenderTargets)
+	if (!context_ || !inFrame_ || !targets || count == 0 || count > kMaxRenderTargets ||
+		targets[0]->width() > width_ || targets[0]->height() > height_)
 		return;
 	u32 offsets[kMaxRenderTargets], pitches[kMaxRenderTargets];
 	u8 locations[kMaxRenderTargets];
@@ -556,7 +560,8 @@ void Renderer::setRenderTargets(const Texture *const *targets, u32 count)
 	}
 	// A8R8G8B8 keeps alpha, unlike the frame's format. Targets drawn together share a format.
 	setSurface(offsets, pitches, locations, count,
-			   targets[0]->format() == TextureFormat::Half4 ? GCM_SURFACE_F_W16Z16Y16X16 : GCM_SURFACE_A8R8G8B8);
+			   targets[0]->format() == TextureFormat::Half4 ? GCM_SURFACE_F_W16Z16Y16X16 : GCM_SURFACE_A8R8G8B8,
+			   targets[0]->width(), targets[0]->height());
 }
 
 void Renderer::setBackBufferTarget()
@@ -730,6 +735,7 @@ void Renderer::beginFrame()
 	rsxSetCallCommand(context_, stateBufferOffset_);
 	mrtCount_ = 1;	// the default state masks targets 1-3
 	dither_ = true;	// ... and dithers
+	sceneCovered_ = false;
 	if (sceneTarget_)
 		setMainTarget();
 	applyCullMode();

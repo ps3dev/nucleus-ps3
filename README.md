@@ -10,7 +10,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - Cg shaders, compiled offline or at run time;
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
   lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
-- post-processing: the frame drawn in half floats, tone mapped, optionally smoothed by FXAA;
+- post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
   a file, mixed on an SPU by PSL1GHT's libaudiomix.
@@ -27,7 +27,7 @@ tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
-                        tone mapping, a benchmark tour; 3D hums at the lights
+                        bloom and tone mapping, a benchmark tour; 3D hums at the lights
 samples/texture_demo/   texture layouts, mip levels, filtering, PNG / JPEG / DDS loading, DXT
 samples/model_demo/     glTF models: textures, a normal map, alpha, an animated windmill,
                         skinned tentacles
@@ -202,6 +202,9 @@ Each frame, `run()`:
     with `setMainTarget()`: the back buffer, or the scene target when one is set
     (`setSceneTarget()`, see Post-processing). Call `invalidateTextureCache()` before sampling
     a target.
+  - A target smaller than the frame is drawn at its own size (viewport and scissor cover it);
+    the depth buffer goes along from its top left corner, so draw such targets with depth
+    testing off.
   - `TextureFormat::Half4` targets hold 4 half floats. The RSX cannot clear them with the
     clear command (draw a quad) and does not dither them; the renderer turns dithering off for
     them, and `floatTarget()` tells the alpha test to compare against a half float.
@@ -354,7 +357,7 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512). GPU time of the scene per frame, shaders compiled with
-the rsx-cgc of PSL1GHT 4c139d9; post-processing (tone mapping) adds 1.3 ms in every view:
+the rsx-cgc of PSL1GHT 4c139d9; post-processing (bloom and tone mapping) adds 1.8 ms in every view:
 
 | View | Forward | Deferred | DeferredSpu |
 |---|---|---|---|
@@ -385,6 +388,11 @@ scene_.render(renderer(), camera_);
 post_.apply(renderer());	// then the overlay, untouched by it
 ```
 
+- **Bloom** (`setBloom()`, on by default): the light above `setBloomThreshold()` (1: full
+  light) glows. A bright pass takes it from the scene target at half the width and a quarter of
+  the height, two rounds of a 9-tap Gaussian blur it there, and the tone mapping adds it back
+  times `setBloomIntensity()` (0.5) before the curve. Two 8-bit targets of 0.5 MB hold a quarter
+  of the light, up to 4 times full light: half floats filtered four times slower. About 1 ms.
 - **Tone mapping**: the scene times `setExposure()` (1 by default), then a curve that keeps
   values up to `setKnee()` (0.8) and bends brighter ones smoothly to white, which they reach at
   2.4 times full light; each channel on its own, so bright colours run to white. Dithered to 8
@@ -393,13 +401,16 @@ post_.apply(renderer());	// then the overlay, untouched by it
 - **FXAA** (`setFxaa(true)`, off by default): smooths edges in the tone-mapped image, one more
   full-screen pass through an 8-bit target of its own (4 MB). About 2.4 ms: rsx-cgc schedules
   it in 24 cycles a pixel, sce-cgc in 19.
-- After the resolve the scene target is cleared with a quad to the renderer's clear colour, so it
-  is clear when the next frame draws into it, a split frame's second part included.
+- A float target has no clear command: `Scene` fills the background, the pixels it drew nothing
+  into, with the renderer's clear colour (a quad at the far plane after the opaque objects).
+  Without a `Scene` the scene target is cleared with a full-screen quad after the resolve
+  (0.5 ms).
 - `setEnabled(false)` returns to drawing into the back buffer. `gpuMs(renderer)` times
-  `apply()`: 1.3 ms with tone mapping alone, in every view.
+  `apply()`: 1.8 ms with bloom, 0.8 ms with tone mapping alone, in every view.
 
-camera_demo: Select + D-pad right cycles tone mapping, tone mapping + FXAA, off; Select + D-pad
-up/down changes the exposure. `--no-post` and `--fxaa` set how it starts.
+camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, tone mapping alone, off;
+Select + D-pad up/down changes the exposure. `--no-post`, `--no-bloom` and `--fxaa` set how it
+starts.
 
 ### Models
 

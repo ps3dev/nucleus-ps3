@@ -1,0 +1,18 @@
+// Post-processing, bloom's bright pass: the scene target into the bloom buffer, half its width
+// and a quarter of its height (square texels on the 960 x 1080 mode's wide pixels). Each texel
+// takes one bilinear tap at its 2 x 4 scene pixels' centre, the average of the middle 2 x 2 (the
+// blur smooths the rest; reading every pixel would cost twice the bandwidth), and keeps the light
+// above the threshold: the colour scaled by how far its luma exceeds it, so bright colours keep
+// their hue. The bloom buffer is 8-bit (filtered four times as fast as half floats): it holds the
+// light times postParams.y (1/4), up to 4 times full light.
+//   postParams (TEXCOORD2): x threshold, y the bloom buffer's scale
+
+void main(float2 uv : TEXCOORD0,
+		  float4 params : TEXCOORD2,
+		  uniform sampler2D sceneBuffer,
+		  out float4 oColor : COLOR0)
+{
+	const float3 c = tex2D(sceneBuffer, uv).rgb;
+	const float luma = dot(c, float3(0.299f, 0.587f, 0.114f));
+	oColor = float4(c * (max(luma - params.x, 0.0f) * params.y / max(luma, 0.001f)), 1.0f);
+}

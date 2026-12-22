@@ -111,10 +111,16 @@ enum class Id {
 	// with nucleus_post.vcg, which passes texelSize and postParams on as interpolants.
 	// PostToneMap: sceneBuffer times the exposure through the tone curve, luma in alpha.
 	// PostFxaa: FXAA on ldrBuffer (luma in alpha). PostFill: postParams as the colour.
-	//   uses texelSize, postParams, and sceneBuffer or ldrBuffer
+	// PostToneMapBloom: PostToneMap with bloomBuffer added. PostBloomDown: sceneBuffer's light
+	// above a threshold at a quarter of the size; PostBloomBlur: one direction of a Gaussian on
+	// bloomBuffer.
+	//   uses texelSize, postParams, postParams2, and sceneBuffer, ldrBuffer or bloomBuffer
 	PostToneMap,
 	PostFxaa,
 	PostFill,
+	PostToneMapBloom,
+	PostBloomDown,
+	PostBloomBlur,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

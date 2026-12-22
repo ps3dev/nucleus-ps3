@@ -1,0 +1,3 @@
+// nucleus_tonemap.fcg with the bloom added.
+#define NUCLEUS_BLOOM
+#include "nucleus_tonemap.fcg"

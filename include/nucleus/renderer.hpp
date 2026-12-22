@@ -166,7 +166,10 @@ public:
 	// Texture::createRenderTarget (of the frame's size), or a host memory texture of that size
 	// (Texture::createInHostMemory, pitch a multiple of 64), keeping the frame's depth buffer;
 	// setBackBufferTarget() returns to the frame. Before sampling a target drawn this frame,
-	// call invalidateTextureCache().
+	// call invalidateTextureCache(). A target smaller than the frame (both sizes at most the
+	// frame's) is drawn at its own size: the viewport and scissor cover it until the next target
+	// change, and the depth buffer's top left corner goes with it (draw with the depth test
+	// off).
 	void setRenderTarget(const class Texture &target);
 	// Several targets at once (MRT, count 1 to kMaxRenderTargets): fragment program output
 	// COLORi goes to targets[i], all of one format. The RSX faults on the first draw unless the
@@ -189,6 +192,10 @@ public:
 	// The frame's main target: the scene target when one is set, else the back buffer. What
 	// draws into other targets (G-buffer, shadow maps) returns here.
 	void setMainTarget();
+	// Whoever fills every pixel of the scene target this frame (Scene: its background where
+	// nothing was drawn) says so; its owner then need not clear it. Reset by beginFrame().
+	void setSceneTargetCovered() { sceneCovered_ = true; }
+	bool sceneTargetCovered() const { return sceneCovered_; }
 	// Whether the current colour target holds half floats (the alpha test's reference is then
 	// a half float too).
 	bool floatTarget() const { return floatTarget_; }
@@ -283,8 +290,9 @@ private:
 	void initFlip();
 	void setRenderTarget(u32 index);
 	// locations: GCM_LOCATION_RSX or _CELL per target; nullptr: all in RSX local memory.
+	// width x height: 0 for the frame's size.
 	void setSurface(const u32 *colorOffsets, const u32 *colorPitches, const u8 *locations, u32 count,
-					u8 colorFormat);
+					u8 colorFormat, u32 width = 0, u32 height = 0);
 	void applyCullMode();
 	void waitLabel(u32 index, u32 value);
 	void waitIdle();
@@ -349,6 +357,7 @@ private:
 	bool dither_ = true;		// dithering on (the default state's); off on float targets
 	bool floatTarget_ = false;	// the colour target holds half floats
 	const class Texture *sceneTarget_ = nullptr;
+	bool sceneCovered_ = false;
 	bool viewportSet_ = false;	// setViewport since the last target change (or the frame's start)
 	u32 commandBufferSize_ = 0;
 	RenderStats frameStats_;

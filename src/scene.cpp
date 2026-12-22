@@ -290,6 +290,22 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 		maskCone_.release();
 		maskShader_.release();
 	}
+	// The background quad and shader; without them a post-processing scene target is cleared whole.
+	{
+		Vertex v[4] = {};
+		const f32 corners[4][2] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
+		for (u32 i = 0; i < 4; ++i) {
+			v[i].position[0] = corners[i][0];
+			v[i].position[1] = corners[i][1];
+		}
+		const u16 indices[6] = { 0, 1, 2, 0, 2, 3 };
+		backgroundReady_ = ok(backgroundQuad_.create(v, 4, indices, 6)) &&
+						   ok(BuiltinShaders::load(backgroundShader_, BuiltinShaders::Id::PostFill));
+		if (!backgroundReady_) {
+			backgroundQuad_.release();
+			backgroundShader_.release();
+		}
+	}
 
 	capacity_ = maxNodes;
 	maxDraws_ = maxDraws;
@@ -321,6 +337,9 @@ void Scene::release()
 	maskCone_.release();
 	maskShader_.release();
 	maskReady_ = false;
+	backgroundQuad_.release();
+	backgroundShader_.release();
+	backgroundReady_ = false;
 	releaseDeferred();
 	releaseShadows();
 	releaseSpotShadows();
@@ -631,6 +650,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 		drawSpotShadowMaps(renderer);
 	if (shadowFrame_ || spotMapsHere)
 		renderer.gpuMark(kGpuMarkShadows);
+	baseDepthFunc_ = deferredFrame_ && !split ? GCM_LEQUAL : GCM_LESS;
 	drawQueue(renderer, camera);
 	if (deferredFrame_ && !split)
 		rsxSetDepthFunc(renderer.context(), GCM_LESS);
@@ -1694,10 +1714,17 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 	const Material *boundMaterial = nullptr;
 	MaterialState state;
 
+	bool background = false;
 	for (u32 i = 0; i < drawCount_; ++i) {
 		const Material &mat = *draws_[i].node->material_;
 		ShaderProgram *shader = mat.shader;
 
+		if (!background && draws_[i].layer == LayerBlended) {
+			drawBackground(renderer, state);	// blended objects go over it
+			background = true;
+			boundShader = nullptr;
+			boundMaterial = nullptr;
+		}
 		if (mat.blend != state.blend) {
 			applyBlend(ctx, mat.blend);
 			state.blend = mat.blend;
@@ -1717,7 +1744,35 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 		}
 		drawItem(ctx, *shader, draws_[i], view, projection, boundMaterial, renderer);
 	}
+	if (!background)
+		drawBackground(renderer, state);
 	resetMaterialState(renderer, state);
+}
+
+// Where nothing was drawn the depth buffer still holds the far plane: a quad there, depth test
+// LEQUAL, fills exactly those pixels (Zcull drops the covered tiles before they are shaded).
+void Scene::drawBackground(Renderer &renderer, MaterialState &state)
+{
+	if (!backgroundReady_ || !renderer.sceneTarget())
+		return;
+	gcmContextData *ctx = renderer.context();
+	resetMaterialState(renderer, state);
+	rsxSetCullFaceEnable(ctx, GCM_FALSE);
+	rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+	rsxSetDepthFunc(ctx, GCM_LEQUAL);
+	const u32 argb = renderer.clearColor();
+	const f32 color[4] = { ((argb >> 16) & 0xff) / 255.0f, ((argb >> 8) & 0xff) / 255.0f, (argb & 0xff) / 255.0f,
+						   (argb >> 24) / 255.0f };
+	const f32 farPlane[4] = { 0.0f, 0.0f, 1.0f, 0.0f };	// texelSize.z: the quad's depth
+	backgroundShader_.setFrame(renderer.frameIndex());
+	backgroundShader_.bind(ctx);
+	backgroundShader_.setVertexConst(ctx, backgroundShader_.vertexConst("texelSize"), farPlane);
+	backgroundShader_.setVertexConst(ctx, backgroundShader_.vertexConst("postParams"), color);
+	backgroundQuad_.draw(renderer);
+	rsxSetDepthFunc(ctx, baseDepthFunc_);
+	rsxSetDepthWriteEnable(ctx, GCM_TRUE);
+	renderer.setCullMode(renderer.cullMode());
+	renderer.setSceneTargetCovered();
 }
 
 void Scene::applyBlend(gcmContextData *ctx, BlendMode blend)
