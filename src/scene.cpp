@@ -616,15 +616,37 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 
 	const Matrix4 view = camera.view();
 	const Frustum frustum(camera.projection() * view);
-	// The particles' jobs first: they are short, and done long before the GPU draws them.
-	for (u32 i = 0; i < particleCount_; ++i)
-		particles_[i]->submit(renderer, camera);
 	prepareLights(camera, view);
 	shadowFrame_ = prepareShadows(camera, view);
 	prepareSpotShadows(view, frustum);
 	aoFrame_ = false;
 	spuFrame_ = lightingMode_ == LightingMode::DeferredSpu && deferred_.spuReady && beginSpuFrame(renderer);
 	deferredFrame_ = (lightingMode_ == LightingMode::Deferred && deferred_.ready) || spuFrame_;
+	// The particles' jobs: short, and done long before the GPU draws them (after the opaque
+	// objects). In DeferredSpu they may collide with the frame's G-buffer copy, waiting for it as
+	// the light jobs do: then they follow the light and AO jobs (submitted below), which the GPU
+	// waits for first; ahead of them, they would hold SPUs the light jobs could have.
+	ParticleSystem::SceneDepth particleDepth;
+	const bool particlesAfterLights = particleCount_ && spuFrame_ && !spuLightsOnGpu();
+	if (particleCount_) {
+		ParticleSystem::SceneDepth &depth = particleDepth;
+		if (particlesAfterLights) {
+			const Texture &host = deferred_.packedHost[renderer.frameIndex() % 2];
+			const Matrix4 projection = camera.projection();
+			const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
+			depth.packed = host.data();
+			depth.pitch = host.pitch();
+			depth.width = host.width();
+			depth.height = host.height();
+			depth.p00 = projection.getCol0().getX();
+			depth.p11 = projection.getCol1().getY();
+			depth.zFar = p23 / (p22 + 1.0f);
+			depth.readyLabel = renderer.labelAddress(kLabelGBufferReady);
+			depth.readyValue = static_cast<u32>(renderer.frameIndex()) + 1;
+		}
+		for (u32 i = 0; !particlesAfterLights && i < particleCount_; ++i)
+			particles_[i]->submit(renderer, camera, nullptr);
+	}
 
 	drawCount_ = 0;
 	casterCount_ = 0;
@@ -663,6 +685,8 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 				lastSpuLit_ = true;
 			else
 				*renderer.labelAddress(kLabelLightsDone + buffer) = value;	// lets the GPU through
+			for (u32 i = 0; particlesAfterLights && i < particleCount_; ++i)
+				particles_[i]->submit(renderer, camera, &particleDepth);
 			lastAo_ = aoFrame_;
 			split = renderer.splitFrame();
 			renderer.gpuWaitLabel(kLabelLightsDone + buffer, value);

@@ -43,6 +43,7 @@ class Renderer;
 class ParticleSystem {
 public:
 	static constexpr u32 kMaxParticles = 16384;
+	static constexpr u32 kMaxPlanes = 4;	// collision planes per emitter
 
 	// The emitter: where particles start and how they move. Change it freely between frames.
 	struct Emitter {
@@ -58,7 +59,39 @@ public:
 		f32 sizeStart = 0.1f, sizeEnd = 0.1f;	// half the quad's width at birth and at death
 		Color colorStart = Colors::White;	// rgba from birth to death, 0 to 1 (the quads' vertex
 		Color colorEnd = Color(1.0f, 1.0f, 1.0f, 0.0f);	// colour; alpha fades them out)
+		// Collision planes (plane() makes one): particles stay on the side the normal points
+		// to. One that crosses a plane is put back onto it, the speed into it reflected times
+		// bounce, the speed along it times 1 - friction at each hit. The particle's centre
+		// collides, not its quad.
+		Vector4 planes[kMaxPlanes];
+		u32 planeCount = 0;
+		f32 bounce = 0.4f;		// 0: stops dead, 1: bounces back fully
+		f32 friction = 0.2f;	// 0: slides freely, 1: stops along the plane
+		// Collision with what the camera sees, in LightingMode::DeferredSpu (its G-buffer copy
+		// in main memory; elsewhere only the planes): a particle that goes behind the visible
+		// surface under it, by less than sceneThickness (or its step), comes back where it was,
+		// its velocity reflected about the surface's normal with bounce and friction as above.
+		// Off screen, or behind other surfaces, particles fall through.
+		bool collideScene = false;
+		f32 sceneThickness = 0.3f;
 	};
+	// What the camera sees this frame, for Emitter::collideScene: DeferredSpu's packed G-buffer
+	// copy (Scene::render fills it in).
+	struct SceneDepth {
+		const void *packed = nullptr;	// width x height Half4 texels (nucleus_gbuffer_packed.cgh)
+		u32 pitch = 0;
+		u32 width = 0, height = 0;
+		f32 p00 = 1.0f, p11 = 1.0f;		// the projection's scale
+		f32 zFar = 1.0f;				// the packed depth's scale
+		const volatile u32 *readyLabel = nullptr;	// the GPU writes readyValue there once copied
+		u32 readyValue = 0;
+	};
+	// The plane through point with normal (made unit length), for Emitter::planes.
+	static Vector4 plane(const Vector3 &normal, const Point3 &point)
+	{
+		const Vector3 n = normalize(normal);
+		return Vector4(n, -dot(n, Vector3(point)));
+	}
 
 	ParticleSystem() = default;
 	~ParticleSystem();
@@ -87,13 +120,16 @@ public:
 	void setSoftness(f32 distance) { softness_ = distance; }
 	f32 softness() const { return softness_; }
 
-	// Of the last frame whose jobs finished: particles living, and the jobs' SPU time (summed
-	// over the SPUs; debug builds count it).
+	// Of the last frame whose jobs finished: particles living, the jobs' SPU time (summed over
+	// the SPUs, waits excluded), scene collisions, and jobs that gave up waiting for the G-buffer.
 	u32 alive() const { return alive_; }
 	f32 spuMs() const { return spuMs_; }
+	u32 sceneHits() const { return sceneHits_; }
+	u32 sceneTimeouts() const { return sceneTimeouts_; }
 
 	// Scene::render: submits the frame's jobs (true), or none when it cannot (no quads drawn).
-	bool submit(Renderer &renderer, const Camera &camera);
+	// depth: this frame's G-buffer copy, for collideScene; nullptr: none.
+	bool submit(Renderer &renderer, const Camera &camera, const SceneDepth *depth = nullptr);
 	// Scene::render, with the material's shader and state bound: waits for the frame's jobs on
 	// the GPU, then draws the quads.
 	void draw(Renderer &renderer) const;
@@ -130,6 +166,8 @@ private:
 	u32 drawValue_ = 0;
 	u32 alive_ = 0;
 	f32 spuMs_ = 0.0f;
+	u32 sceneHits_ = 0;
+	u32 sceneTimeouts_ = 0;
 };
 
 } // namespace nucleus

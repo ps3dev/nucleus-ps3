@@ -11,7 +11,8 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - Blinn-Phong lighting with a directional light (cascaded shadows) and up to 256 point and spot
   lights (spot shadows): forward, deferred on the GPU, or deferred on the SPUs;
 - ambient occlusion on the SPUs, in the deferred-on-the-SPUs mode;
-- particle systems simulated on the SPUs, drawn as camera-facing quads;
+- particle systems simulated on the SPUs, drawn as camera-facing quads, colliding with planes
+  and, in the deferred-on-the-SPUs mode, with what the camera sees;
 - post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
@@ -509,13 +510,16 @@ e.speedMin = 4;  e.speedMax = 6;  e.rate = 1500;  // per second
 e.lifeMin = 1;   e.lifeMax = 1.6f;  e.drag = 0.3f; // gravity defaults to -9.81 in y
 e.sizeStart = 0.035f;  e.sizeEnd = 0.015f;
 e.colorStart = Color(1, 0.85f, 0.45f, 1);  e.colorEnd = Color(1, 0.3f, 0.05f, 0);
+e.planes[0] = ParticleSystem::plane(Vector3(0, 1, 0), Point3(0, 0, 0));  // the floor
+e.planeCount = 1;  e.bounce = 0.35f;  e.friction = 0.3f;
+e.collideScene = true;                            // and what the camera sees (DeferredSpu)
 scene.addParticles(&sparks);
 
 sparks.update(dt);   // each update; the scene steps them by the time gathered when it renders
 ```
 
-- `Scene::render` submits the systems' jobs first, and draws the quads after the blended
-  objects, with the material's blend mode and texture; the GPU waits on a label per frame in
+- `Scene::render` submits the systems' jobs (in DeferredSpu after the light and AO jobs, which
+  the GPU waits for first), and draws the quads after the blended objects, with the material's blend mode and texture; the GPU waits on a label per frame in
   flight for the jobs to finish. `clear()` kills every particle, `alive()` and `spuMs()` report
   the last finished frame. Remove a system from the scene before releasing it, and release it
   before the `SpuJobs`.
@@ -528,13 +532,25 @@ sparks.update(dt);   // each update; the scene steps them by the time gathered w
   the depth buffer for it (`Renderer::bindDepthTexture`, as the fog reads it), for any shader with
   a `softParams` constant and a `depthBuffer` sampler. 5 fragment cycles against Unlit's 1, but
   particles are bound by blending, not the shader: 2–7% more particle GPU time in camera_demo.
+- Collision planes (up to 4, every lighting mode): a particle that crosses one is put back onto
+  it, its speed into the plane reflected times `bounce`, its speed along it times
+  `1 - friction` at each hit. The particle's centre collides, not its quad.
+- Scene collision (`collideScene`, DeferredSpu only: elsewhere just the planes): the jobs wait
+  for the frame's G-buffer copy, as the light jobs do, and fetch the texel under each living
+  particle (depth and view-space normal; DMA lists of 32 sent while the step runs). A particle
+  that went behind that surface from in front of it, by less than `sceneThickness` (0.3 units)
+  or its step, goes back where it was, its velocity reflected about the surface's normal as at a
+  plane. Only what the camera sees collides: off screen, or behind other objects, particles fall
+  through. `sceneHits()` counts the frame's hits.
 - Not sorted: additive particles look right in any order, alpha-blended ones overlap in slot
   order. Every slot is drawn, dead ones as empty quads.
 - Memory: 32 bytes of state per particle and 3 vertex buffers of 144 bytes per particle in
   RSX-visible main memory: 7.4 MB for 16384.
 
-camera_demo's sparks (4096 slots, additive), smoke (512, soft) and ground mist (256, soft) keep
-about 2,400 alive: 0.2–0.35 ms SPU time and, in the row view, 0.45 ms (Forward) to 0.93 ms
+camera_demo's sparks (4096 slots, additive, bouncing off the floor and, in DeferredSpu, the
+scene), smoke (512, soft) and ground mist (256, soft) keep about 2,400 alive: 0.5 ms SPU time
+(0.7 ms with the sparks' scene collision, about 45 hits a frame; no GPU time: `--no-collision`
+compares) and, in the row view, 0.45 ms (Forward) to 0.93 ms
 (DeferredSpu) GPU time (`SceneStats::gpuParticlesMs`); the bench table above was measured
 without them (`--no-particles`). `--hard-particles` draws smoke and mist without the fade,
 `--unlit-particles` with Unlit. Fill rate is the cost: large alpha-blended quads overlapping each

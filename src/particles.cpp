@@ -23,6 +23,7 @@ namespace nucleus {
 static_assert(sizeof(NucleusParticleFrame) % 16 == 0, "a job input is a multiple of 16 bytes");
 static_assert(sizeof(NucleusParticleCounters) == 128, "the counters fill one line");
 static_assert(sizeof(Vertex) == NUCLEUS_PARTICLE_VERTEX, "the job writes Vertex quads");
+static_assert(ParticleSystem::kMaxPlanes == NUCLEUS_PARTICLE_PLANES, "the job's collision planes");
 static_assert(Renderer::kFramesInFlight == 3, "a set of jobs, quads and labels per frame in flight");
 
 namespace {
@@ -34,6 +35,7 @@ u32 labelsUsed = 0;	// a bit per system slot
 
 constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
 constexpr f32 kMaxDt = 0.1f;
+constexpr u32 kMaxPolls = 1000000;	// waiting for the G-buffer copy: about a second
 
 } // namespace
 
@@ -140,7 +142,7 @@ void ParticleSystem::release()
 	spuMs_ = 0.0f;
 }
 
-bool ParticleSystem::submit(Renderer &renderer, const Camera &camera)
+bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const SceneDepth *depth)
 {
 	drawSet_ = -1;
 	if (!state_)
@@ -158,6 +160,8 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera)
 		const NucleusParticleCounters &c = counters_[lastSet_];
 		alive_ = c.alive;
 		spuMs_ = static_cast<f32>(c.ticks) / kTicksPerMs;
+		sceneHits_ = c.hits;
+		sceneTimeouts_ = c.timeouts;
 	}
 
 	const u32 set = static_cast<u32>(renderer.frameIndex() % kSets);
@@ -220,6 +224,31 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera)
 	f.up[1] = up.getY();
 	f.up[2] = up.getZ();
 	f.up[3] = 0.0f;
+	f.plane_count = e.planeCount < kMaxPlanes ? e.planeCount : kMaxPlanes;
+	for (u32 k = 0; k < NUCLEUS_PARTICLE_PLANES; ++k)
+		for (u32 c = 0; c < 4; ++c)
+			f.planes[k][c] = k < f.plane_count ? static_cast<f32>(e.planes[k][c]) : 0.0f;
+	f.bounce = e.bounce < 0.0f ? 0.0f : e.bounce;
+	f.keep = e.friction <= 0.0f ? 1.0f : e.friction >= 1.0f ? 0.0f : 1.0f - e.friction;
+	f.pad1 = 0.0f;
+	for (u32 r = 0; r < 3; ++r) {
+		const Vector4 row = view.getRow(r);
+		for (u32 c = 0; c < 4; ++c)
+			f.view[r][c] = row[c];
+	}
+	const bool scene = e.collideScene && depth && depth->packed && depth->readyLabel;
+	f.depth_ea = scene ? reinterpret_cast<uintptr_t>(depth->packed) : 0;
+	f.ready_label_ea = scene ? reinterpret_cast<uintptr_t>(depth->readyLabel) : 0;
+	f.depth_value = scene ? depth->readyValue : 0;
+	f.depth_pitch = scene ? depth->pitch : 0;
+	f.width = scene ? depth->width : 0;
+	f.height = scene ? depth->height : 0;
+	f.p00 = scene ? depth->p00 : 1.0f;
+	f.p11 = scene ? depth->p11 : 1.0f;
+	f.z_far = scene ? depth->zFar : 1.0f;
+	f.thickness = e.sceneThickness > 0.0f ? e.sceneThickness : 0.0f;
+	f.max_polls = kMaxPolls;
+	f.pad2[0] = f.pad2[1] = f.pad2[2] = 0;
 	memset(&counters_[set], 0, sizeof(NucleusParticleCounters));
 
 	// The frame's new particles, spread over the jobs (a job without dead slots drops its share).

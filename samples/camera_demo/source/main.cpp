@@ -58,7 +58,9 @@
 //   blended, soft: it fades where it meets the floor), and mist lying on the floor in front of
 //   the row (alpha blended, soft). Select + Square toggles them;
 //   --no-particles starts without them, --hard-particles draws smoke and mist without the
-//   fade, --unlit-particles with Unlit (for measuring the soft shader's cost).
+//   fade, --unlit-particles with Unlit (for measuring the soft shader's cost). The sparks bounce
+//   off the floor (a collision plane) and, in deferred-spu, off whatever the camera sees (the
+//   G-buffer copy); --no-collision leaves the latter out.
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -167,6 +169,7 @@ public:
 	void setNoParticles() { particlesOn_ = false; }
 	void setHardParticles() { softParticles_ = false; }
 	void setUnlitParticles() { unlitParticles_ = true; }
+	void setNoSceneCollision() { sceneCollision_ = false; }
 
 	// The sparks and the smoke: in the scene while on.
 	void applyParticles()
@@ -207,6 +210,12 @@ public:
 		e.sizeEnd = 0.015f;
 		e.colorStart = Color(1.0f, 0.85f, 0.45f, 1.0f);
 		e.colorEnd = Color(1.0f, 0.3f, 0.05f, 0.0f);
+		// They bounce: off the floor everywhere, off the shapes and the fence in DeferredSpu.
+		e.planes[0] = ParticleSystem::plane(Vector3(0.0f, 1.0f, 0.0f), Point3(0.0f, -1.0f, 0.0f));
+		e.planeCount = 1;
+		e.bounce = 0.35f;
+		e.friction = 0.3f;
+		e.collideScene = sceneCollision_;
 		// Smoke: slow, rising, growing and fading; alpha blended, grey; soft where it meets the floor.
 		smokeMat_ = sparkMat_;
 		smokeMat_.shader = unlitParticles_ ? &unlit_ : &unlitSoft_;
@@ -821,12 +830,13 @@ protected:
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
 			   "%u spot maps, %u casters; light passes %.2f) | gpu frame %.2f idle %.2f"
-			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f particles %.2f gpu %.2f (%u) tiles %u/%u lights/tile %.1f timeouts %u"
+			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f particles %.2f gpu %.2f (%u, hits %u) tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
 			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
 			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
-			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive() + mist_.alive(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
+			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive() + mist_.alive(),
+			   sparks_.sceneHits(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
 			   static_cast<f32>(pos.getY()), static_cast<f32>(pos.getZ()), static_cast<f32>(fwd.getX()),
 			   static_cast<f32>(fwd.getY()), static_cast<f32>(fwd.getZ()));
@@ -897,8 +907,10 @@ protected:
 			y = t.printf(0, y, "gpu scene %5.2f ms", st.gpuTotalMs);
 		}
 		if (particlesOn_ && sparks_.valid())
-			y = t.printf(0, y, "particles: %u alive, %.2f ms SPU time, %.2f ms GPU time", sparks_.alive() + smoke_.alive() + mist_.alive(),
-						 sparks_.spuMs() + smoke_.spuMs() + mist_.spuMs(), st.gpuParticlesMs > 0.0f ? st.gpuParticlesMs : 0.0f);
+			y = t.printf(0, y, "particles: %u alive, %.2f ms SPU time, %.2f ms GPU time, %u scene hits%s",
+						 sparks_.alive() + smoke_.alive() + mist_.alive(), sparks_.spuMs() + smoke_.spuMs() + mist_.spuMs(),
+						 st.gpuParticlesMs > 0.0f ? st.gpuParticlesMs : 0.0f, sparks_.sceneHits(),
+						 sparks_.sceneTimeouts() ? "  TIMEOUTS" : "");
 		else
 			y = t.print(0, y, "particles: off");
 #else
@@ -1253,6 +1265,7 @@ private:
 	bool particlesOn_ = true;
 	bool softParticles_ = true;
 	bool unlitParticles_ = false;	// measuring: smoke and mist on Unlit
+	bool sceneCollision_ = true;
 	Texture particleTex_;
 	Material sparkMat_;
 	Material smokeMat_;
@@ -1367,6 +1380,8 @@ int main(int argc, const char **argv)
 			demo.setHardParticles();
 		else if (strcmp(argv[i], "--unlit-particles") == 0)
 			demo.setUnlitParticles();
+		else if (strcmp(argv[i], "--no-collision") == 0)
+			demo.setNoSceneCollision();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)
