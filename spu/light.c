@@ -464,6 +464,131 @@ static int light_range(const NucleusLightParams *p, const NucleusLight *l, uint3
 	return 1;
 }
 
+/* Half resolution (NucleusLightParams::half_res): the samples are the top left pixels of the
+ * 2 x 2 blocks, 8 quads of them to a row of samples. A pixel takes the samples around it as
+ * bilinear filtering would (pixel 2i: sample i; 2i + 1: samples i and i + 1, likewise down), each
+ * weighted by 1 / (EPS + |its depth - the pixel's| / the pixel's depth)^2: a sample on another
+ * surface counts next to nothing, and where all are, the nearest in depth decides. At the tile's
+ * right and bottom edge the samples past it are missing: the pixels there take the last ones. */
+#define HALF_QUADS	(ROW_QUADS / 2)
+#define HALF_EPS	0.02f
+
+typedef struct HalfSample {
+	vf r, g, b, a;	/* the light summed (zero where there is no surface) */
+	vf d;			/* depth / zFar (no surface: far away) */
+} HalfSample;
+
+/* a row of samples, and past it a copy of its last sample */
+static HalfSample half_samples[TH / 2][HALF_QUADS + 1];
+
+/* the first pixel of each of two vectors (8 bytes each): the samples of 4 pixels' G-buffer */
+static const vector unsigned char take_even = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 };
+/* a quad's samples from half quads c and c + 1, the quad's index even or odd: the left tap of
+ * pixels 0..3 (2i, 2i, 2i + 1, 2i + 1) and the right (2i, 2i + 1, 2i + 1, 2i + 2) */
+static const vector unsigned char tap_l[2] = {
+	{ 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7 },
+	{ 8, 9, 10, 11, 8, 9, 10, 11, 12, 13, 14, 15, 12, 13, 14, 15 } };
+static const vector unsigned char tap_r[2] = {
+	{ 0, 1, 2, 3, 4, 5, 6, 7, 4, 5, 6, 7, 8, 9, 10, 11 },
+	{ 8, 9, 10, 11, 12, 13, 14, 15, 12, 13, 14, 15, 16, 17, 18, 19 } };
+
+INLINE void half_quad_in(const vu *s, vu *lo, vu *hi)
+{
+	*lo = (vu)spu_shuffle(s[0], s[1], take_even);
+	*hi = (vu)spu_shuffle(s[2], s[3], take_even);
+}
+
+INLINE void half_tap(Sum *s, vf *wsum, const HalfSample *a, vector unsigned char pat, vf dp, vf inv_dp)
+{
+	const vf d = spu_shuffle(a[0].d, a[1].d, pat);
+	const vf rel = spu_madd(vabs(spu_sub(d, dp)), inv_dp, spu_splats(HALF_EPS));
+	const vf w = spu_re(spu_mul(rel, rel));
+	*wsum = spu_add(*wsum, w);
+	s->r = spu_madd(w, spu_shuffle(a[0].r, a[1].r, pat), s->r);
+	s->g = spu_madd(w, spu_shuffle(a[0].g, a[1].g, pat), s->g);
+	s->b = spu_madd(w, spu_shuffle(a[0].b, a[1].b, pat), s->b);
+	s->a = spu_madd(w, spu_shuffle(a[0].a, a[1].a, pat), s->a);
+}
+
+/* 4 neighbouring quads from the samples (two rows of them: u, else t only); k0 a multiple of 4 */
+INLINE void half_fill4(const vu *src, vu *dst, const HalfSample *t, const HalfSample *u, uint32_t k0, int two)
+{
+	const vf zero = spu_splats(0.0f);
+	vu dbits[4];
+	vf dp[4], inv[4], wsum[4];
+	Sum sum[4];
+	uint32_t j;
+
+	for (j = 0; j < 4; j++) {
+		dbits[j] = depth_bits(src[2 * (k0 + j)], src[2 * (k0 + j) + 1]);
+		dp[j] = positive_half_to_float(dbits[j]);
+		inv[j] = spu_re(dp[j]);
+		wsum[j] = spu_splats(1e-30f);
+		sum[j].r = sum[j].g = sum[j].b = sum[j].a = zero;
+	}
+	for (j = 0; j < 4; j++)
+		half_tap(&sum[j], &wsum[j], &t[(k0 + j) / 2], tap_l[j & 1], dp[j], inv[j]);
+	for (j = 0; j < 4; j++)
+		half_tap(&sum[j], &wsum[j], &t[(k0 + j) / 2], tap_r[j & 1], dp[j], inv[j]);
+	if (two) {
+		for (j = 0; j < 4; j++)
+			half_tap(&sum[j], &wsum[j], &u[(k0 + j) / 2], tap_l[j & 1], dp[j], inv[j]);
+		for (j = 0; j < 4; j++)
+			half_tap(&sum[j], &wsum[j], &u[(k0 + j) / 2], tap_r[j & 1], dp[j], inv[j]);
+	}
+	for (j = 0; j < 4; j++) {
+		const vf n = spu_re(wsum[j]);
+		sum[j].r = spu_mul(sum[j].r, n);
+		sum[j].g = spu_mul(sum[j].g, n);
+		sum[j].b = spu_mul(sum[j].b, n);
+		sum[j].a = spu_mul(sum[j].a, n);
+		dst[k0 + j] = quad_out(&sum[j], spu_cmpgt(dbits[j], spu_splats(H_NONE - 1)));
+	}
+}
+
+/* the tile's pixels from its samples (half_samples' light, set by shade_tile; half_lit: the rows
+ * of samples any light reached) */
+static uint8_t half_lit[TH / 2];
+
+static void half_fill(const vu *in, vu *out, uint32_t rows)
+{
+	const uint32_t hrows = (rows + 1) / 2;
+	uint32_t r, c, y, k;
+
+	for (r = 0; r < hrows; r++) {
+		const vu *src = in + 2 * r * (TW / 2);
+		HalfSample *h = half_samples[r];
+		for (c = 0; c < HALF_QUADS; c++) {
+			vu lo, hi, dbits;
+			half_quad_in(src + 4 * c, &lo, &hi);
+			dbits = depth_bits(lo, hi);
+			h[c].d = spu_sel(positive_half_to_float(dbits), spu_splats(1e10f), spu_cmpgt(dbits, spu_splats(H_NONE - 1)));
+		}
+		h[HALF_QUADS].r = spu_splats(spu_extract(h[HALF_QUADS - 1].r, 3));
+		h[HALF_QUADS].g = spu_splats(spu_extract(h[HALF_QUADS - 1].g, 3));
+		h[HALF_QUADS].b = spu_splats(spu_extract(h[HALF_QUADS - 1].b, 3));
+		h[HALF_QUADS].a = spu_splats(spu_extract(h[HALF_QUADS - 1].a, 3));
+		h[HALF_QUADS].d = spu_splats(spu_extract(h[HALF_QUADS - 1].d, 3));
+	}
+	for (y = 0; y < rows; y++) {
+		const uint32_t r0 = y / 2, r1 = (y & 1) && r0 + 1 < hrows ? r0 + 1 : r0;
+		const vu *src = in + y * (TW / 2);
+		vu *dst = out + y * ROW_QUADS;
+		if (!half_lit[r0] && !half_lit[r1]) {
+			for (k = 0; k < ROW_QUADS; k++)
+				dst[k] = spu_splats(0u);
+		} else if (r1 == r0) {
+			const HalfSample *t = half_samples[r0];
+			for (k = 0; k < ROW_QUADS; k += 4)
+				half_fill4(src, dst, t, t, k, 0);
+		} else {
+			const HalfSample *t = half_samples[r0], *u = half_samples[r1];
+			for (k = 0; k < ROW_QUADS; k += 4)
+				half_fill4(src, dst, t, u, k, 1);
+		}
+	}
+}
+
 /* lights one tile from in to out; returns the lights that reached it. A tile without a surface
  * is left unwritten (tile_surface 0): nothing samples the light buffer there. */
 static int tile_surface;
@@ -526,6 +651,17 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			kept++;
 		}
 	}
+	if (p->half_res) {
+		/* to rows of samples and their quads (a sample stands for the pixels after it too) */
+		const uint32_t last = (rows + 1) / 2 - 1;
+		for (k = 0; k < kept; k++) {
+			const uint32_t r1 = (light_r1[k] + 1u) / 2, q1 = (light_q1[k] + 1u) / 2;
+			light_r0[k] = (uint8_t)(light_r0[k] / 2);
+			light_r1[k] = (uint8_t)(r1 > last ? last : r1);
+			light_q0[k] = (uint8_t)(light_q0[k] / 2);
+			light_q1[k] = (uint8_t)(q1 > HALF_QUADS - 1 ? HALF_QUADS - 1 : q1);
+		}
+	}
 	for (k = 0; k < kept; k++) {
 		range_r0[k / 4] = spu_insert((uint32_t)light_r0[k], range_r0[k / 4], k & 3);
 		range_r1[k / 4] = spu_insert((uint32_t)light_r1[k], range_r1[k / 4], k & 3);
@@ -550,16 +686,20 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 #endif
 
 	{
-		const vf lane = { 0.5f, 1.5f, 2.5f, 3.5f };
+		/* half resolution: rows of samples, of HALF_QUADS quads each, a sample every other pixel */
+		const int half = p->half_res != 0;
+		const uint32_t lrows = half ? (rows + 1) / 2 : rows, rquads = half ? HALF_QUADS : ROW_QUADS;
+		const vf lane_full = { 0.5f, 1.5f, 2.5f, 3.5f }, lane_half = { 0.5f, 2.5f, 4.5f, 6.5f };
+		const vf lane = half ? lane_half : lane_full;
 		const vf ndc_scale = spu_splats(2.0f / p->width);
 		const vf inv_p00 = spu_splats(1.0f / p->p00);
 		const vf z_far = spu_splats(p->z_far);
 		const vf zero = spu_splats(0.0f);
 
-		for (row = 0; row < rows; row++) {
-			const vu *src = in + row * (TW / 2);	/* 8 bytes a pixel */
+		for (row = 0; row < lrows; row++) {
+			const vu *src = in + (half ? 2 * row : row) * (TW / 2);	/* 8 bytes a pixel */
 			vu *dst = out + row * ROW_QUADS;
-			uint32_t m = 0, g0 = ROW_QUADS, g1 = 0;
+			uint32_t m = 0, g0 = rquads, g1 = 0;
 #ifdef NUCLEUS_DEBUG
 			const uint32_t l0 = spu_readch(SPU_RdDec);
 #endif
@@ -567,7 +707,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			/* the lights reaching the row, and the quad columns they span, in whole groups */
 			{
 				const vu vrow = spu_splats(row), vrow1 = spu_splats(row + 1);
-				vu vg0 = spu_splats((uint32_t)ROW_QUADS), vg1 = spu_splats(0u);
+				vu vg0 = spu_splats(rquads), vg1 = spu_splats(0u);
 				for (k = 0; k < kept; k += 4) {
 					const uint32_t v = k / 4;
 					const vu in = spu_andc(spu_cmpgt(vrow1, range_r0[v]), spu_cmpgt(vrow, range_r1[v]));
@@ -590,9 +730,16 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 				}
 			}
 			STAT(list_ticks += l0 - spu_readch(SPU_RdDec));
+			if (half)
+				half_lit[row] = m != 0;
 			if (!m) {
-				for (q = 0; q < ROW_QUADS; q++)
-					dst[q] = spu_splats(0u);
+				if (half)
+					for (q = 0; q < HALF_QUADS; q++)
+						half_samples[row][q].r = half_samples[row][q].g = half_samples[row][q].b =
+							half_samples[row][q].a = zero;
+				else
+					for (q = 0; q < ROW_QUADS; q++)
+						dst[q] = spu_splats(0u);
 				continue;
 			}
 			g0 &= ~(GROUP - 1);
@@ -603,20 +750,34 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 #ifdef NUCLEUS_DEBUG
 				const uint32_t r0 = spu_readch(SPU_RdDec);
 #endif
-				const float ndc_y = 1.0f - 2.0f * (y0 + row + 0.5f) / p->height;
+				const float ndc_y = 1.0f - 2.0f * (y0 + (half ? 2 * row : row) + 0.5f) / p->height;
 				const vf view_y = spu_splats(ndc_y / p->p11);
-				const vf step = spu_mul(spu_splats(4.0f), ndc_scale);
-				vf ndc_x = spu_madd(spu_add(spu_splats((float)(x0 + g0 * 4)), lane), ndc_scale, spu_splats(-1.0f));
+				const float px_quad = half ? 8.0f : 4.0f;	/* pixels a quad spans */
+				const vf step = spu_mul(spu_splats(px_quad), ndc_scale);
+				vf ndc_x = spu_madd(spu_add(spu_splats((float)x0 + g0 * px_quad), lane), ndc_scale, spu_splats(-1.0f));
 				/* GROUP quads at a time (g0, g1 are whole groups), written out: independent chains */
 				for (q = g0; q < g1; q += GROUP) {
-					const vu *s = src + 2 * q;
+					vu lo[GROUP], hi[GROUP];
 					uint32_t j;
-					row_none[q] = quad_setup(&row_quads[q], s[0], s[1], ndc_x, view_y, z_far, inv_p00);
-					row_none[q + 1] = quad_setup(&row_quads[q + 1], s[2], s[3], spu_add(ndc_x, step), view_y, z_far,
+					if (half) {
+						const vu *s = src + 4 * q;
+						half_quad_in(s, &lo[0], &hi[0]);
+						half_quad_in(s + 4, &lo[1], &hi[1]);
+						half_quad_in(s + 8, &lo[2], &hi[2]);
+						half_quad_in(s + 12, &lo[3], &hi[3]);
+					} else {
+						const vu *s = src + 2 * q;
+						lo[0] = s[0]; hi[0] = s[1];
+						lo[1] = s[2]; hi[1] = s[3];
+						lo[2] = s[4]; hi[2] = s[5];
+						lo[3] = s[6]; hi[3] = s[7];
+					}
+					row_none[q] = quad_setup(&row_quads[q], lo[0], hi[0], ndc_x, view_y, z_far, inv_p00);
+					row_none[q + 1] = quad_setup(&row_quads[q + 1], lo[1], hi[1], spu_add(ndc_x, step), view_y, z_far,
 												 inv_p00);
-					row_none[q + 2] = quad_setup(&row_quads[q + 2], s[4], s[5], spu_madd(spu_splats(2.0f), step, ndc_x),
+					row_none[q + 2] = quad_setup(&row_quads[q + 2], lo[2], hi[2], spu_madd(spu_splats(2.0f), step, ndc_x),
 												 view_y, z_far, inv_p00);
-					row_none[q + 3] = quad_setup(&row_quads[q + 3], s[6], s[7], spu_madd(spu_splats(3.0f), step, ndc_x),
+					row_none[q + 3] = quad_setup(&row_quads[q + 3], lo[3], hi[3], spu_madd(spu_splats(3.0f), step, ndc_x),
 												 view_y, z_far, inv_p00);
 					for (j = 0; j < GROUP; j++)
 						row_sums[q + j].r = row_sums[q + j].g = row_sums[q + j].b = row_sums[q + j].a = zero;
@@ -634,7 +795,21 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 					light_groups(&tile_lights[li], light_q0[li], light_q1[li], 0);
 			}
 
-			{
+			if (half) {
+				/* kept for half_fill, without the light where there is no surface */
+				for (q = 0; q < HALF_QUADS; q++) {
+					HalfSample *h = &half_samples[row][q];
+					if (q < g0 || q >= g1) {
+						h->r = h->g = h->b = h->a = zero;
+					} else {
+						const vu none = row_none[q];
+						h->r = (vf)spu_andc((vu)row_sums[q].r, none);
+						h->g = (vf)spu_andc((vu)row_sums[q].g, none);
+						h->b = (vf)spu_andc((vu)row_sums[q].b, none);
+						h->a = (vf)spu_andc((vu)row_sums[q].a, none);
+					}
+				}
+			} else {
 #ifdef NUCLEUS_DEBUG
 				const uint32_t o0 = spu_readch(SPU_RdDec);
 #endif
@@ -650,6 +825,13 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 					dst[q] = spu_splats(0u);
 				STAT(out_ticks += o0 - spu_readch(SPU_RdDec));
 			}
+		}
+		if (half) {
+#ifdef NUCLEUS_DEBUG
+			const uint32_t o0 = spu_readch(SPU_RdDec);
+#endif
+			half_fill(in, out, rows);
+			STAT(out_ticks += o0 - spu_readch(SPU_RdDec));
 		}
 	}
 	STAT(shade_ticks += t1 - spu_readch(SPU_RdDec));

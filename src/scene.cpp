@@ -1123,6 +1123,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->p00 = projection.getCol0().getX();
 		p->p11 = projection.getCol1().getY();
 		p->z_far = p23 / (p22 + 1.0f);
+		p->half_res = halfResLights_ ? 1 : 0;
 		batch[batched++] = &job;
 		if (batched == 64 || j + 1 == d.jobsPerFrame) {
 			const Result r = d.jobs->submitList(batch, batched, d.fences[set]);

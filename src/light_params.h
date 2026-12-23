@@ -90,6 +90,8 @@ typedef struct NucleusLightParams {
 	float p00, p11;				/* the projection's scale: ndc = view xy * (p00, p11) / distance */
 	float z_far;				/* the packed depth's scale (view depth / z_far) */
 	uint32_t packed_pitch;		/* the packed G-buffer's, a multiple of 128 */
+	uint32_t half_res;			/* nonzero: light one pixel of each 2 x 2 (its top left) and fill the
+								   others from those around, weighted by depth (see light.c) */
 } NucleusLightParams;
 
 /*

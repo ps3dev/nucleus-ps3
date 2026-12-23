@@ -369,6 +369,25 @@ are shaded (`Scene::setSpotMasks`, on by default; for half angles up to 75°). I
   camera_demo uses a 48 MB host buffer. `setSpuLightsOnGpu(true)` lights the packed G-buffer on
   the GPU, for comparing (debug builds only). The SPUs' light buffer is at most 1/255 from an exact reference.
 
+  **Half-resolution lights** (`setHalfResolutionLights(true)`, off by default; camera_demo
+  `--half-lights`): the light job lights the top left pixel of each 2x2 block and fills in the
+  other three from the lit pixels around them, as bilinear filtering would, each weighted by how
+  close its depth is to the pixel's, so light does not bleed from one surface onto another. All
+  of it happens in the job; the GPU side does not change. Light jobs' SPU time per frame:
+
+  | View | Full | Half |
+  |---|---|---|
+  | field | 15.6 ms | 9.4 ms |
+  | row | 24.6 ms | 14.3 ms |
+  | fence | 29.5 ms | 14.4 ms |
+  | overview | 24.4 ms | 16.0 ms |
+  | close | 37.8 ms | 18.9 ms |
+
+  The lighting itself drops to a quarter; filling in the pixels costs about 3–4 ms of the rest.
+  The pictures differ along edges and box corners only. Fine detail in the point and spot
+  lights' highlights (normal maps) softens, and a surface narrower than 2 pixels can take its
+  light from the surface behind.
+
 **Ambient occlusion** (`setAmbientOcclusion(&ao)`, DeferredSpu only, off by default): the SPUs
 darken creases and contact areas, from the same packed G-buffer the light job reads.
 

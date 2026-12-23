@@ -221,6 +221,12 @@ public:
 	// buffer, which the renderer's depth buffer has.
 	void setSpotMasks(bool on) { spotMasks_ = on; }
 	bool spotMasks() const { return spotMasks_ && maskReady_; }
+	// DeferredSpu: the SPUs light one pixel of each 2 x 2 block and fill in the others from the
+	// lit pixels around them, weighted by depth, for about a third of the SPU time. Off by
+	// default: fine detail in the point and spot lights' highlights (normal maps) softens, and a
+	// surface narrower than 2 pixels can take its light from the surface behind.
+	void setHalfResolutionLights(bool on) { halfResLights_ = on; }
+	bool halfResolutionLights() const { return halfResLights_; }
 	// DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
 	// NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does nothing, and the scene
 	// does not load the shaders it needs.
@@ -538,6 +544,7 @@ private:
 	bool deferredFrame_ = false;	// this frame renders deferred
 	bool spuFrame_ = false;			// ... with the main-memory G-buffer (DeferredSpu)
 	bool spuLightsOnGpu_ = false;	// DeferredSpu lit by the GPU (setSpuLightsOnGpu)
+	bool halfResLights_ = false;	// setHalfResolutionLights
 	AmbientOcclusion ao_;
 	bool aoOn_ = false;
 	ParticleSystem *particles_[kMaxParticleSystems] = {};

@@ -61,6 +61,7 @@
 //   fade, --unlit-particles with Unlit (for measuring the soft shader's cost). The sparks bounce
 //   off the floor (a collision plane) and, in deferred-spu, off whatever the camera sees (the
 //   G-buffer copy); --no-collision leaves the latter out.
+//   --half-lights: deferred-spu lights at half resolution (Scene::setHalfResolutionLights).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
@@ -153,6 +154,7 @@ public:
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
 	void setNoSpotMasks() { scene_.setSpotMasks(false); }
+	void setHalfResLights() { scene_.setHalfResolutionLights(true); }
 	void setSpotMaps(u32 maps) { spotMaps_ = maps; }
 	void setSpotShadows(bool on)
 	{
@@ -1383,6 +1385,8 @@ int main(int argc, const char **argv)
 			demo.setUnlitParticles();
 		else if (strcmp(argv[i], "--no-collision") == 0)
 			demo.setNoSceneCollision();
+		else if (strcmp(argv[i], "--half-lights") == 0)
+			demo.setHalfResLights();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)
