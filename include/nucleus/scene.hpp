@@ -344,7 +344,7 @@ private:
 		u32 palette;	// skinned: first row in palette_
 		u32 jointCount;	// 0: not skinned
 		bool deferred;	// lit through the G-buffer and light buffer
-		bool relief;	// ... and under a decal with relief: takes the G-buffer's normal
+		u64 relief;		// ... and under these decals with relief (bits of relief_): takes the G-buffer's normal there
 	};
 
 	void link(SceneNode *node, SceneNode *parent);
@@ -380,7 +380,7 @@ private:
 	// alphaScale multiplies the material's diffuse alpha (the MRT G-buffer's discard).
 	void drawItem(gcmContextData *context, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
 				  const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer,
-				  f32 alphaScale = 1.0f) const;
+				  f32 alphaScale = 1.0f, bool drawMesh = true) const;
 	// Render state that follows the material: blend, alpha test, culling. Set only on change.
 	struct MaterialState {
 		BlendMode blend = BlendMode::Opaque;
@@ -494,8 +494,14 @@ private:
 	void beginDecals(Renderer &renderer, DecalShader &shader);
 	void endDecals(Renderer &renderer);
 	void setDecal(gcmContextData *ctx, const DecalShader &shader, const Decal &decal, const Camera &camera) const;
-	void prepareRelief(const class Frustum &frustum);
-	bool underRelief(const Point3 &centre, f32 radius) const;
+	struct PixelRect {
+		u32 x, y, w, h;
+	};
+	void prepareRelief(const class Frustum &frustum, const Camera &camera, const Renderer &renderer);
+	u64 underRelief(const Point3 &centre, f32 radius) const;
+	bool reliefPart(const DrawItem &item, const Matrix4 &view, const Matrix4 &projection, const Renderer &renderer,
+					PixelRect &part) const;
+	static void drawAround(Renderer &renderer, const Mesh &mesh, const PixelRect &whole, const PixelRect &part);
 	void drawDecalRelief(Renderer &renderer, const Camera &camera);
 	ShaderProgram *reliefShader(ShaderProgram *shader, const DrawItem &item);
 
@@ -505,6 +511,7 @@ private:
 	DecalShader decalShader_;		// Decal; not valid: no decals
 	const Decal *relief_[kMaxDecals] = {};	// this frame's decals with relief, in view
 	u32 reliefCount_ = 0;
+	PixelRect reliefRects_[kMaxDecals];	// the pixels their boxes cover, at most
 	ShaderProgram skyShader_;	// Sky
 	rsxProgramConst *skyMatrix_ = nullptr;
 	rsxProgramConst *skyParams_ = nullptr;

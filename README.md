@@ -546,7 +546,8 @@ scene.addDecal(&crack);
 The relief goes into the G-buffer's normals, on top of the surface's own normal map. Objects
 touched by such a decal then take their normal from there in the later passes too; that works
 for the built-in `Lit` shaders, while materials with shaders of their own get it only from the
-light buffer's lights.
+light buffer's lights. In `DeferredSpu`, objects much larger than the decals (a floor) pay for that
+only in the screen rectangle around the decals' boxes.
 
 The shader takes 23 fragment cycles on each pixel the box covers. camera_demo's first five decals (scorch
 marks around the sparks, a ring painted over a cube's edge) cost 0.03 ms (field) to 0.11 ms (fence)

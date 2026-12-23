@@ -230,6 +230,50 @@ bool lightScissor(const Vector3 &c, f32 r, const Matrix4 &projection, f32 zNear,
 	return true;
 }
 
+// The same for a decal's box, exactly: its corners, and where its edges cross the near plane; a
+// pixel wider on each side.
+bool boxScissor(const Decal &decal, const Matrix4 &view, const Matrix4 &projection, f32 zNear, u32 width,
+				u32 height, ScissorRect &rect)
+{
+	Vector3 corners[8];
+	for (u32 i = 0; i < 8; ++i) {
+		const Vector3 local(i & 1 ? 0.5f : -0.5f, i & 2 ? 0.5f : -0.5f, i & 4 ? 0.5f : -0.5f);
+		corners[i] = (view * (decal.position + rotate(decal.orientation, mulPerElem(local, decal.size)))).getXYZ();
+	}
+	const f32 sx = projection.getCol0().getX(), sy = projection.getCol1().getY();
+	f32 x0 = 1.0f, x1 = -1.0f, y0 = 1.0f, y1 = -1.0f;	// the frame's edges when nothing is in front
+	const auto add = [&](const Vector3 &p) {
+		const f32 d = 1.0f / -static_cast<f32>(p.getZ());
+		const f32 x = static_cast<f32>(p.getX()) * sx * d, y = static_cast<f32>(p.getY()) * sy * d;
+		x0 = std::min(x0, x);
+		x1 = std::max(x1, x);
+		y0 = std::min(y0, y);
+		y1 = std::max(y1, y);
+	};
+	for (u32 i = 0; i < 8; ++i) {
+		const f32 zi = -static_cast<f32>(corners[i].getZ()) - zNear;	// in front of the near plane: above 0
+		if (zi >= 0.0f)
+			add(corners[i]);
+		for (u32 axis = 1; axis < 8; axis <<= 1) {
+			if (i & axis)
+				continue;
+			const f32 zj = -static_cast<f32>(corners[i | axis].getZ()) - zNear;
+			if ((zi < 0.0f) != (zj < 0.0f))
+				add(corners[i] + (corners[i | axis] - corners[i]) * (zi / (zi - zj)));
+		}
+	}
+	const f32 w = static_cast<f32>(width), h = static_cast<f32>(height);
+	const f32 left = std::max(0.0f, floorf((x0 * 0.5f + 0.5f) * w) - 1.0f);
+	const f32 right = std::min(w, ceilf((x1 * 0.5f + 0.5f) * w) + 1.0f);
+	const f32 top = std::max(0.0f, floorf((0.5f - y1 * 0.5f) * h) - 1.0f);
+	const f32 bottom = std::min(h, ceilf((0.5f - y0 * 0.5f) * h) + 1.0f);
+	if (right <= left || bottom <= top)
+		return false;
+	rect = { static_cast<u32>(left), static_cast<u32>(top), static_cast<u32>(right - left),
+			 static_cast<u32>(bottom - top) };
+	return true;
+}
+
 } // namespace
 
 Matrix4 SceneNode::localMatrix() const
@@ -524,7 +568,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 			d.layer = layer;
 			d.jointCount = rows / 3;
 			d.deferred = deferredFrame_ && d.layer != LayerBlended && base->standardParams().readsLightBuffer();
-			d.relief = d.deferred && underRelief(centre, radius);
+			d.relief = d.deferred ? underRelief(centre, radius) : 0;
 			if (d.relief) {
 				// Sorted by the shader it is drawn with.
 				base = reliefShader(baseShader(*mat), d);
@@ -553,7 +597,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 			c.palette = palette < 0 ? 0 : static_cast<u32>(palette);
 			c.jointCount = rows / 3;
 			c.deferred = false;
-			c.relief = false;
+			c.relief = 0;
 		}
 	}
 
@@ -642,7 +686,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	aoFrame_ = false;
 	spuFrame_ = lightingMode_ == LightingMode::DeferredSpu && deferred_.spuReady && beginSpuFrame(renderer);
 	deferredFrame_ = (lightingMode_ == LightingMode::Deferred && deferred_.ready) || spuFrame_;
-	prepareRelief(frustum);
+	prepareRelief(frustum, camera, renderer);
 	// The particles' jobs: short, and done long before the GPU draws them (after the opaque
 	// objects). In DeferredSpu they may collide with the frame's G-buffer copy, waiting for it as
 	// the light jobs do: then they follow the light and AO jobs (submitted below), which the GPU
@@ -1847,7 +1891,7 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 
 void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem &item, const Matrix4 &view,
 					 const Matrix4 &projection, const Material *&boundMaterial, Renderer &renderer,
-					 f32 alphaScale) const
+					 f32 alphaScale, bool drawMesh) const
 {
 	const SceneNode *node = item.node;
 	const Material *mat = node->material_;
@@ -1904,7 +1948,8 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 		shader.setVertexConst(ctx, p.normalMatrix, Matrix4(n, Vector3(0.0f)));
 	}
 
-	node->mesh_->draw(renderer);
+	if (drawMesh)
+		node->mesh_->draw(renderer);
 }
 
 void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
@@ -1922,9 +1967,8 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
 		if ((draws_[i].layer == LayerBlended) != blended)
 			continue;
 		const Material &mat = *draws_[i].node->material_;
-		ShaderProgram *shader = baseShader(mat);
-		if (draws_[i].relief)
-			shader = reliefShader(shader, draws_[i]);
+		ShaderProgram *const own = baseShader(mat);
+		ShaderProgram *shader = draws_[i].relief ? reliefShader(own, draws_[i]) : own;
 
 		if (mat.blend != state.blend) {
 			applyBlend(ctx, mat.blend);
@@ -1933,17 +1977,31 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
 		applyAlphaTest(renderer, alphaTestCutoff(mat), state);
 		applyCulling(renderer, mat.doubleSided, state);
 
-		// Draws are sorted by shader, so each shader is bound once per frame: patch its
+		// Draws are sorted by shader, so each shader is bound about once per frame: patch its
 		// per-frame fragment constants into this frame's ucode copy, then load it.
-		if (shader != boundShader) {
-			shader->setFrame(frame);
-			if (shader->standardParams().usesLighting())
-				uploadLights(ctx, *shader);
-			shader->bind(ctx);
-			boundShader = shader;
-			boundMaterial = nullptr;	// constants are per program: re-send the material
+		const auto draw = [&](ShaderProgram *s, bool mesh = true) {
+			if (s != boundShader) {
+				s->setFrame(frame);
+				if (s->standardParams().usesLighting())
+					uploadLights(ctx, *s);
+				s->bind(ctx);
+				boundShader = s;
+				boundMaterial = nullptr;	// constants are per program: re-send the material
+			}
+			drawItem(ctx, *s, draws_[i], view, projection, boundMaterial, renderer, 1.0f, mesh);
+		};
+		// Relief in part of the object: its shader there, the object's own around it. (Deferred
+		// lost 0.13 ms by it: its relief shaders cost little more than the object's own.)
+		PixelRect part;
+		if (shader != own && spuFrame_ && reliefPart(draws_[i], view, projection, renderer, part)) {
+			renderer.setScissor(part.x, part.y, part.w, part.h);
+			draw(shader);
+			draw(own, false);
+			drawAround(renderer, *draws_[i].node->mesh_, { 0, 0, renderer.width(), renderer.height() }, part);
+			renderer.resetScissor();
+		} else {
+			draw(shader);
 		}
-		drawItem(ctx, *shader, draws_[i], view, projection, boundMaterial, renderer);
 	}
 	if (blended) {
 		renderer.gpuMark(kGpuMarkParticles);
@@ -2110,7 +2168,7 @@ void Scene::drawDecals(Renderer &renderer, const Camera &camera, const Frustum &
 }
 
 // The frame's decals with relief: none in forward lighting, which stores no normals.
-void Scene::prepareRelief(const Frustum &frustum)
+void Scene::prepareRelief(const Frustum &frustum, const Camera &camera, const Renderer &renderer)
 {
 	reliefCount_ = 0;
 	if (!deferredFrame_ || !decalBox_.valid())
@@ -2118,23 +2176,77 @@ void Scene::prepareRelief(const Frustum &frustum)
 	for (u32 i = 0; i < decalCount_; ++i) {
 		const Decal &d = *decals_[i];
 		if (d.visible && d.normalMap && d.normalMap->valid() && d.relief != 0.0f && d.color.a > 0.0f &&
-			frustum.intersectsSphere(d.position, static_cast<f32>(length(d.size)) * 0.5f))
+			frustum.intersectsSphere(d.position, static_cast<f32>(length(d.size)) * 0.5f)) {
+			ScissorRect r;
+			if (!boxScissor(d, camera.view(), camera.projection(), camera.zNear(), renderer.width(),
+							renderer.height(), r))
+				continue;
+			reliefRects_[reliefCount_] = { r.x, r.y, r.w, r.h };
 			relief_[reliefCount_++] = &d;
+		}
 	}
 	NUCLEUS_STAT(stats_.reliefDecals = reliefCount_);
 }
 
-// Whether a sphere reaches into the box of one of them.
-bool Scene::underRelief(const Point3 &centre, f32 radius) const
+// Those whose box a sphere reaches into, a bit each.
+u64 Scene::underRelief(const Point3 &centre, f32 radius) const
 {
+	u64 decals = 0;
 	for (u32 i = 0; i < reliefCount_; ++i) {
 		const Decal &d = *relief_[i];
 		const Vector3 local = rotate(conj(d.orientation), centre - d.position);
 		const Vector3 outside = maxPerElem(absPerElem(local) - d.size * 0.5f, Vector3(0.0f));
 		if (lengthSqr(outside) < radius * radius)
-			return true;
+			decals |= 1ull << i;
 	}
-	return false;
+	return decals;
+}
+
+// The rectangle around the item's decals; false when that is half the pixels the item may cover or
+// more, so that drawing the rest apart (drawAround()) does not pay off.
+bool Scene::reliefPart(const DrawItem &item, const Matrix4 &view, const Matrix4 &projection, const Renderer &renderer,
+					   PixelRect &part) const
+{
+	const Vector3 centre = (view * Point3(item.centre[0], item.centre[1], item.centre[2])).getXYZ();
+	const f32 zNear = projection.getCol3().getZ() / (projection.getCol2().getZ() - 1.0f);
+	ScissorRect whole;
+	if (!lightScissor(centre, item.radius, projection, zNear, renderer.width(), renderer.height(), whole))
+		return false;
+	u32 x0 = renderer.width(), y0 = renderer.height(), x1 = 0, y1 = 0;
+	for (u32 i = 0; i < reliefCount_; ++i) {
+		if (!(item.relief >> i & 1))
+			continue;
+		const PixelRect &r = reliefRects_[i];
+		x0 = std::min(x0, r.x);
+		y0 = std::min(y0, r.y);
+		x1 = std::max(x1, r.x + r.w);
+		y1 = std::max(y1, r.y + r.h);
+	}
+	if (x0 >= x1 || y0 >= y1)
+		return false;
+	part = { x0, y0, x1 - x0, y1 - y0 };
+	return part.w * part.h * 2 < whole.w * whole.h;
+}
+
+// The mesh in whole but not in part, which lies in it: up to four strips, so that no pixel is
+// shaded twice. (Drawing all of it and leaving part to the depth or stencil test was slower than
+// the relief shader everywhere: such pixels are shaded before they are dropped.) Leaves the
+// scissor changed.
+void Scene::drawAround(Renderer &renderer, const Mesh &mesh, const PixelRect &whole, const PixelRect &part)
+{
+	const u32 right = part.x + part.w, bottom = part.y + part.h;
+	const PixelRect strips[4] = {
+		{ whole.x, whole.y, whole.w, part.y - whole.y },
+		{ whole.x, bottom, whole.w, whole.y + whole.h - bottom },
+		{ whole.x, part.y, part.x - whole.x, part.h },
+		{ right, part.y, whole.x + whole.w - right, part.h },
+	};
+	for (const PixelRect &s : strips) {
+		if (!s.w || !s.h)
+			continue;
+		renderer.setScissor(s.x, s.y, s.w, s.h);
+		mesh.draw(renderer);
+	}
 }
 
 // In the G-buffer pass, after the objects: the decals tilt the normals just stored, in the
@@ -2418,6 +2530,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 				continue;	// lit from the light buffer (DeferredSpu: shadowed spots not)
 			const Material &material = *item.node->material_;
 			ShaderProgram *shader = v.isSpot && material.spotShader ? material.spotShader : material.lightShader;
+			ShaderProgram *const own = shader;
 			if (shader && item.relief)
 				shader = reliefShader(shader, item);
 			if (!shader || !shader->valid() || !shader->standardParams().usesPointLight())
@@ -2446,23 +2559,45 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 			}
 			applyAlphaTest(renderer, alphaTestCutoff(*item.node->material_), state);
 			applyCulling(renderer, item.node->material_->doubleSided, state);
-			if (shader != boundShader) {
-				// Constant registers are per program layout: set the light after each load.
-				shader->setFrame(frame);
-				shader->bind(ctx);
-				const ShaderProgram::StandardParams &p = shader->standardParams();
-				shader->setVertexConst(ctx, p.lightPosition, v.position);
-				shader->setVertexConst(ctx, p.lightColor, color);
-				shader->setVertexConst(ctx, p.lightSpot, v.spot);
-				for (u32 r = 0; r < 4; ++r)
-					shader->setVertexConst(ctx, p.spotShadow[r], shadowRows[r]);
-				shader->setVertexConst(ctx, p.spotShadowParams, shadowParams);
-				if (p.spotShadowMap >= 0)
-					shadowMap.bind(renderer, static_cast<u32>(p.spotShadowMap));
-				boundShader = shader;
-				boundMaterial = nullptr;
+			const auto draw = [&](ShaderProgram *s, bool mesh = true) {
+				if (s != boundShader) {
+					// Constant registers are per program layout: set the light after each load.
+					s->setFrame(frame);
+					s->bind(ctx);
+					const ShaderProgram::StandardParams &p = s->standardParams();
+					s->setVertexConst(ctx, p.lightPosition, v.position);
+					s->setVertexConst(ctx, p.lightColor, color);
+					s->setVertexConst(ctx, p.lightSpot, v.spot);
+					for (u32 r = 0; r < 4; ++r)
+						s->setVertexConst(ctx, p.spotShadow[r], shadowRows[r]);
+					s->setVertexConst(ctx, p.spotShadowParams, shadowParams);
+					if (p.spotShadowMap >= 0)
+						shadowMap.bind(renderer, static_cast<u32>(p.spotShadowMap));
+					boundShader = s;
+					boundMaterial = nullptr;
+				}
+				drawItem(ctx, *s, item, view, projection, boundMaterial, renderer, 1.0f, mesh);
+			};
+			// Relief in part of the object, as in the base pass (drawQueue()).
+			PixelRect part;
+			if (shader != own && reliefPart(item, view, projection, renderer, part)) {
+				const u32 x1 = std::min(part.x + part.w, rect.x + rect.w), y1 = std::min(part.y + part.h, rect.y + rect.h);
+				part.x = std::max(part.x, rect.x);
+				part.y = std::max(part.y, rect.y);
+				if (part.x < x1 && part.y < y1) {
+					part.w = x1 - part.x;
+					part.h = y1 - part.y;
+					renderer.setScissor(part.x, part.y, part.w, part.h);
+					draw(shader);
+					draw(own, false);
+					drawAround(renderer, *item.node->mesh_, { rect.x, rect.y, rect.w, rect.h }, part);
+					renderer.setScissor(rect.x, rect.y, rect.w, rect.h);
+				} else {
+					draw(own);	// the light does not reach the part
+				}
+			} else {
+				draw(shader);
 			}
-			drawItem(ctx, *shader, item, view, projection, boundMaterial, renderer);
 			++lightDraws;
 		}
 		if (lightDraws) {
