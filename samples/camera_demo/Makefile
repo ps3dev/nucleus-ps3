@@ -32,7 +32,7 @@ CFLAGS		+=	-DNUCLEUS_DEBUG
 endif
 LDFLAGS		=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS		:=	-lnucleus -laudiomix -lspumarsjq -lspumars -laudio -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lrt -llv2 -lm
+LIBS		:=	-lnucleus -laudiomix -lspumarsjq -lspumars -laudio -lrsxcgc -lsimdmath -lrsx -lgcm_sys -lpngdec -ljpgdec -lsysmodule -lio -lsysutil -lz -lrt -llv2 -lm
 LIBDIRS		:=	$(NUCLEUS)
 
 #---------------------------------------------------------------------------------
@@ -50,11 +50,11 @@ export OFILES	:=	$(CPPFILES:.cpp=.o)
 
 export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(foreach dir,$(LIBDIRS),-I$(dir)/include) \
-					$(LIBPSL1GHT_INC) \
+					$(LIBPSL1GHT_INC) -I$(PORTLIBS)/include \
 					-I$(CURDIR)/$(BUILD)
 
 export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
-					$(LIBPSL1GHT_LIB)
+					$(LIBPSL1GHT_LIB) -L$(PORTLIBS)/lib
 
 .PHONY: $(BUILD) clean run pkg
 

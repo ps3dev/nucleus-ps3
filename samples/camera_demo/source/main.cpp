@@ -15,7 +15,7 @@
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //   D-pad left switches the point lights between forward (a pass per light) and deferred
 //   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
-//   L3 (click) writes the frame on screen to <dir>nucleus-shot-<n>.ppm (debug builds), with
+//   L3 (click) writes the frame on screen to <dir>nucleus-shot-<n>.png (debug builds), with
 //   shadows the shadow map too (nucleus-shot-<n>-shadow.*, Scene::dumpShadows).
 //   Select + L3 (click) dumps the light buffers for comparing: the animation freezes, the same frame is
 //   rendered deferred, deferred-spu lit by the GPU and deferred-spu lit by the SPUs, and each
@@ -25,7 +25,7 @@
 //   --bench: a fixed benchmark tour for comparing builds (debug builds only, make DEBUG=1;
 //   ignored otherwise): every light on, the animation frozen, the camera visits kBenchStops views; at
 //   each it runs every lighting mode for kBenchLines perf lines, prints "bench: <view> <mode>
-//   gpu <ms>" and writes the frame to <dir>nucleus-bench-<view>-<mode>.ppm. After the first
+//   gpu <ms>" and writes the frame to <dir>nucleus-bench-<view>-<mode>.png. After the first
 //   view (over the field, where the swarm lights most tiles) comes, with --bench-dump, the SPU
 //   part of the L3 dump (11 s of writing to the host, where the host connection has hung).
 //   Then it quits.
@@ -80,8 +80,11 @@
 #include <initializer_list>
 
 #include <sys/process.h>
+#include <sys/systime.h>
 
 #include <nucleus/nucleus.hpp>
+
+#include "png.hpp"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
 
@@ -685,7 +688,7 @@ protected:
 		music_.update(dt);
 	}
 
-	// L3 (click): the frame on screen to <dir>nucleus-shot-<n>.ppm; named: to <dir>nucleus-<name>.ppm,
+	// L3 (click): the frame on screen to <dir>nucleus-shot-<n>.png; named: to <dir>nucleus-<name>.png,
 	// without the shadow map.
 	void screenshot(const char *name = nullptr)
 	{
@@ -699,24 +702,19 @@ protected:
 		}
 		char path[320];
 		if (name)
-			snprintf(path, sizeof(path), "%snucleus-%s.ppm", dumpDir_, name);
+			snprintf(path, sizeof(path), "%snucleus-%s.png", dumpDir_, name);
 		else
-			snprintf(path, sizeof(path), "%snucleus-shot-%u.ppm", dumpDir_, ++shotCount_);
-		FILE *f = fopen(path, "wb");
-		bool written = f != nullptr;
-		if (f) {
-			fprintf(f, "P6\n%u %u\n255\n", w, h);
-			// In pieces: under ps3run single large writes to the host break off.
-			constexpr u32 kPiece = 64 * 1024;
-			for (u32 done = 0; done < w * h * 3 && written;) {
-				const u32 piece = std::min(kPiece, w * h * 3 - done);
-				written = fwrite(pixels + done, 1, piece, f) == piece;
-				done += piece;
-			}
-			written = fclose(f) == 0 && written;
-		}
+			snprintf(path, sizeof(path), "%snucleus-shot-%u.png", dumpDir_, ++shotCount_);
+		const u64 start = sysGetSystemTime();
+		u32 size = 0;
+		u8 *file = png::encode(pixels, w, h, size);
 		free(pixels);
-		printf("screenshot: %s %s (%s)\n", path, written ? "written" : "failed", modeName());
+		const u64 encoded = sysGetSystemTime();
+		const bool written = file && png::writeFile(path, file, size);
+		free(file);
+		const u64 end = sysGetSystemTime();
+		printf("screenshot: %s %s (%s), %u KB, encoded in %u ms, written in %u ms\n", path, written ? "written" : "failed",
+			   modeName(), size / 1024, static_cast<u32>((encoded - start) / 1000), static_cast<u32>((end - encoded) / 1000));
 		if (name)
 			return;
 		snprintf(path, sizeof(path), "%snucleus-shot-%u-", dumpDir_, shotCount_);
