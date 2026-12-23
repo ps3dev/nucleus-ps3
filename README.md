@@ -438,7 +438,7 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
-scene per frame, shaders compiled with the rsx-cgc of PSL1GHT dd80cf8; post-processing (bloom,
+scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 9657cf0; post-processing (bloom,
 tone mapping and fog) adds 2.55 ms in every view. With ambient occlusion in DeferredSpu (Forward
 and Deferred read its white texture) and camera_demo's particles (sparks, colliding with the
 scene in DeferredSpu, smoke and mist; their share in the last column, about the same in every
@@ -446,17 +446,20 @@ mode):
 
 | View | Forward | Deferred | DeferredSpu | of it particles |
 |---|---|---|---|---|
-| field (43 lights in view) | 14.1 ms | 9.4 ms | 8.0 ms | 0.8 ms |
-| row (the start view) | 17.7 ms | 13.7 ms | 9.4 ms | 1.0 ms |
-| fence (low, under the spots) | 18.8 ms | 17.3 ms | 10.8 ms | 1.1 ms |
-| overview (from high above) | 11.9 ms | 10.5 ms | 8.3 ms | 0.2 ms |
-| close (low over the floor, in the cones) | 24.8 ms | 21.7 ms | 12.3 ms | 0.3 ms |
+| field (43 lights in view) | 13.8 ms | 9.4 ms | 8.2 ms | 0.9 ms |
+| row (the start view) | 17.4 ms | 13.7 ms | 9.8 ms | 1.1 ms |
+| fence (low, under the spots) | 18.5 ms | 17.6 ms | 11.0 ms | 1.2 ms |
+| overview (from high above) | 11.6 ms | 10.1 ms | 8.3 ms | 0.2 ms |
+| close (low over the floor, in the cones) | 24.6 ms | 22.5 ms | 13.2 ms | 0.3 ms |
 
-Without the particles (`--no-particles`) the scene took field 13.7 / 8.7 / 7.2, row 16.7 /
-12.6 / 8.4, fence 17.7 / 16.4 / 9.7, overview 11.7 / 10.3 / 8.1 and close 24.5 / 21.7 / 12.0 ms.
-DeferredSpu holds 60 Hz in every view, post-processing included. In the field view, Deferred
-is G-buffer 1.0 + lights 4.7 + shading 3.7 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
-1.4) + shading 5.3 ms, with the lights on 5 SPUs; shading includes the particles and the
+Without the particles (`--no-particles`) the scene took field 13.4 / 8.7 / 7.4, row 16.3 /
+12.6 / 8.7, fence 17.3 / 16.4 / 9.9, overview 11.4 / 9.9 / 8.1 and close 24.3 / 22.2 / 12.9 ms.
+The decals, with relief in the deferred modes, are in all of these: drawing them takes 0.02 ms
+(overview) to 0.7 ms (close).
+
+DeferredSpu holds 60 Hz in every view, post-processing included, and takes 2.2–3.2 ms of CPU time
+per frame. In the field view, Deferred is G-buffer 1.1 + lights 4.7 + shading 3.6 ms, and DeferredSpu G-buffer and copy 2.8 (the copy
+1.4) + shading 5.4 ms, with the lights on 5 SPUs; shading includes the particles and the
 shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
 spots' passes. The four spot lights cost about 2.3 ms in Forward (6.5 ms before the stencil
 masks) and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu (`--no-spots`
