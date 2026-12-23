@@ -125,7 +125,8 @@ public:
 	bool ready() const { return mars_ != nullptr; }
 	u32 spuCount() const { return spuCount_; }
 
-	// Queues the job in group (0-15; 8-15 are the ParticleSystems', one each), counted on fence.
+	// Queues the job in group (0-15; 5-7 are the Scene's DeferredSpu lights', 8-15 the
+	// ParticleSystems', one each), counted on fence.
 	// Waits while the queue is full.
 	Result submit(const SpuJob &job, const SpuFence &fence, u32 group = 0);
 	// Several jobs of one group on one fence, in one update: cheaper than one at a time.

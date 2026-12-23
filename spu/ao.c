@@ -392,9 +392,9 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	shaded = (float *)(out[1] + quads);
 	ring = shaded + rstride;
 
-	/* the GPU has copied the frame's G-buffer */
+	/* the GPU has copied the frame's G-buffer: without a label, a barrier has seen to it */
 	wait_start = spu_readch(SPU_RdDec);
-	if (!nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label))
+	if (p->ready_label_ea && !nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label))
 		timeout = 1;
 	start = spu_readch(SPU_RdDec);
 

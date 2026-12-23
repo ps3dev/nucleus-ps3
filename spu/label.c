@@ -28,7 +28,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 
 	{
 		const uint32_t max_polls = params->max_polls ? params->max_polls : 1000000;
-		uint32_t polls = 0, label = 0;
+		const uint32_t start = spu_readch(SPU_RdDec);
+		uint32_t polls = 0, label = 0, timeout = 0;
 
 		/* in steps of 1024 polls, reporting progress after each */
 		for (;;) {
@@ -43,9 +44,12 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 			if (params->report_ea) {
 				report.polls = polls;
 				report.label = label;
+				report.ticks = start - spu_readch(SPU_RdDec);
+				report.timeout = 0;
 				nucleus_put_wait(&report, params->report_ea, sizeof(report));
 			}
 			if (polls >= max_polls) {
+				timeout = 1;
 				marsJobFail(env, NUCLEUS_LABEL_TIMEOUT);
 				break;
 			}
@@ -53,6 +57,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 		if (params->report_ea) {
 			report.polls = polls;
 			report.label = label;
+			report.ticks = start - spu_readch(SPU_RdDec);
+			report.timeout = timeout;
 			nucleus_put_wait(&report, params->report_ea, sizeof(report));
 		}
 	}

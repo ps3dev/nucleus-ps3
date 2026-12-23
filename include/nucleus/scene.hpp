@@ -15,6 +15,7 @@
 
 struct NucleusLight;
 struct NucleusLightCounters;
+struct NucleusLabelReport;
 
 namespace nucleus {
 
@@ -119,7 +120,7 @@ struct SceneStats {
 	u32 spuTileLights = 0;		// lights summed over those tiles
 	u32 spuTimeouts = 0;		// jobs that gave up waiting for the GPU
 	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
-	f32 spuWaitMs = -1.0f;		// SPU time the light and AO jobs waited for the G-buffer, summed
+	f32 spuWaitMs = -1.0f;		// SPU time spent waiting for the G-buffer (one job waits for the others)
 	f32 gpuParticlesMs = -1.0f;	// GPU time of the particle systems' quads (part of the total)
 	f32 gpuDecalsMs = -1.0f;	// GPU time of the decals (part of the total)
 	u32 decals = 0;				// decals drawn (in view)
@@ -574,11 +575,14 @@ private:
 		u32 aoScratch = 0;
 		SpuJobs *jobs = nullptr;
 		SpuProgram lightProgram;
+		SpuProgram gateProgram;		// the label job
+		SpuJob *gateJobs = nullptr;	// [kLightSets], after aoJobs: waits for the G-buffer copy
 		SpuFence fences[kLightSets];
 		void *spuMemory = nullptr;
 		SpuJob *lightJobs = nullptr;					// [kLightSets][jobsPerFrame]
 		struct ::NucleusLight *lightLists = nullptr;	// [kLightSets][NUCLEUS_LIGHT_MAX]
 		struct ::NucleusLightCounters *counters = nullptr;	// [kLightSets]
+		struct ::NucleusLabelReport *gateReports = nullptr;	// [kLightSets]
 		u32 tilesX = 0;
 		u32 tiles = 0;
 		u32 jobsPerFrame = 0;

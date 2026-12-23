@@ -320,11 +320,11 @@ protected:
 		if (ok(r)) r = scene_.init(4, 4);
 		if (!ok(r))
 			return r;
-		reports_ = static_cast<NucleusLabelReport *>(memalign(128, 2 * sizeof(NucleusLabelReport)));
+		reports_ = static_cast<StripesReport *>(memalign(128, 2 * sizeof(StripesReport)));
 		counters_ = static_cast<u32 *>(memalign(128, 2 * 128));
 		if (!reports_ || !counters_)
 			return Result::ErrOutOfMemory;
-		memset(reports_, 0, 2 * sizeof(NucleusLabelReport));
+		memset(reports_, 0, 2 * sizeof(StripesReport));
 		memset(counters_, 0, 2 * 128);
 		for (Texture &t : textures_)
 			memset(t.data(), 0, t.sizeInBytes());
@@ -408,8 +408,8 @@ protected:
 			// How far the SPUs got: the label they write, the bands counted, band 0's report.
 			printf("spu_demo: spu done label 0x%x (GPU waits for 0x%x); bands counted %u; band 0: ran %u, read GPU "
 				   "word 0x%x, GPU label 0x%x\n",
-				   *renderer().labelAddress(kLabelSpuDone + set), value - 2, *counter, reports_[set].polls,
-				   reports_[set].label, reports_[set].pad[0]);
+				   *renderer().labelAddress(kLabelSpuDone + set), value - 2, *counter, reports_[set].ran,
+				   reports_[set].word, reports_[set].label);
 			fflush(stdout);
 			quit();
 			return;
@@ -470,7 +470,7 @@ protected:
 		y = t.printf(0, y, "PPU fence wait %llu us", static_cast<unsigned long long>(fenceWaitUs_));
 #endif
 		y = t.printf(0, y, "band 0 two frames ago (frame %u) read: GPU main-memory word %u, GPU label %u", value - 2,
-					 lastReport_.label, lastReport_.pad[0]);
+					 lastReport_.word, lastReport_.label);
 		y = t.printf(0, y, "barrier probe %s", probe_.barrierOk ? "ok" : "failed");
 		t.setColor(0.7f, 0.7f, 0.7f);
 		t.print(0, y, "START: quit");
@@ -484,9 +484,9 @@ private:
 	SpuProgram stripesProgram_;
 	SpuFence fences_[2];
 	SpuJob bandJobs_[2][kBands];
-	NucleusLabelReport *reports_ = nullptr;	// band 0's wait for the GPU, per descriptor set
+	StripesReport *reports_ = nullptr;	// band 0's wait for the GPU, per descriptor set
 	u32 *counters_ = nullptr;					// bands written, per descriptor set (128 bytes apart)
-	NucleusLabelReport lastReport_ = {};
+	StripesReport lastReport_ = {};
 	u64 fenceWaitUs_ = 0;
 	Texture textures_[2];			// the SPUs write one while the GPU may still draw the other
 	volatile u32 *gpuSignal_ = nullptr;	// host memory word the GPU writes (gpuWriteHostWord)

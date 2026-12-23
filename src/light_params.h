@@ -14,8 +14,9 @@
  * tile's nearest and farthest surface, the lights whose sphere reaches the tile's part of the view
  * frustum between them, then 4 pixels at a time, the same light model as the GPU.
  *
- * Synchronized without barriers: each job first waits until the GPU wrote value to ready_label_ea
- * (once the G-buffer copy landed); after its tiles landed it adds to the counter line, and the job
+ * The jobs start once the GPU wrote value to ready_label_ea (once the G-buffer copy landed): a
+ * label job waits for it, on one SPU, and a barrier holds these back until it finished, off their
+ * SPUs. With ready_label_ea set, each job waits for the label itself instead. After its tiles landed it adds to the counter line, and the job
  * that brings the count to jobs writes value to done_label_ea, which the GPU waits for. A job that
  * gives up waiting still lights its tiles (from whatever the buffer holds), so the GPU never
  * stalls, and fails with NUCLEUS_LIGHT_TIMEOUT.
@@ -75,7 +76,7 @@ typedef struct NucleusLightCounters {
 typedef struct NucleusLightParams {
 	uint64_t packed_ea;			/* the packed G-buffer: width x height, packed_pitch bytes per row */
 	uint64_t light_ea;			/* the light buffer: the same size, pitch bytes per row */
-	uint64_t ready_label_ea;	/* written value by the GPU */
+	uint64_t ready_label_ea;	/* written value by the GPU; 0: the job need not wait for it */
 	uint64_t done_label_ea;		/* written value by the job that finishes the frame */
 	uint64_t counters_ea;		/* NucleusLightCounters */
 	uint32_t value;				/* the frame's label value */

@@ -22,6 +22,7 @@
 #include <nucleus/primitives.hpp>
 #include <nucleus/renderer.hpp>
 #include <nucleus/shader.hpp>
+#include <nucleus/spu/label_job.h>
 #include "light_params.h"
 
 namespace nucleus {
@@ -56,13 +57,16 @@ constexpr f32 kShadowNormalOffset = 1.5f;
 constexpr f32 kShadowSlope = 1.5f;
 constexpr f32 kShadowUnits = 4.0f;
 
-// DeferredSpu: the GPU writes kLabelGBufferReady once the G-buffer copy landed (the jobs wait
-// until it reaches their frame's value, frameIndex + 1); the light job that finishes the frame
+// DeferredSpu: the GPU writes kLabelGBufferReady once the G-buffer copy landed (a job waits
+// until it reaches the frame's value, frameIndex + 1); the light job that finishes the frame
 // writes kLabelLightsDone + frameIndex % 2, which the GPU waits for exactly. Frame N + 1's jobs
 // can finish before the GPU reaches frame N's wait (it draws frame N + 1's G-buffer first), so
 // each light buffer has its own.
 constexpr u32 kLabelGBufferReady = Renderer::kEngineLabelFirst;
 constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;	// + light buffer (frameIndex % 2)
+// The light and AO jobs' queue groups, one per frame in flight: a label job in the group waits for
+// kLabelGBufferReady, then a barrier, then the jobs. So one SPU waits, not all of them.
+constexpr u32 kGroupLights = 5;		// + frameIndex % kLightSets
 constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
 // An AO job's scratch, at most (its band's rows follow): a job has MARS_JOB_LS_MAX (232.5 KB) for
 // its program (11 KB), scratch and stack (8 KB). Fewer, taller bands load and shade fewer margin
@@ -903,6 +907,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 #endif
 	if (ok(s)) s = BuiltinJobs::load(d.lightProgram, BuiltinJobs::Id::Light);
 	if (ok(s)) s = BuiltinJobs::load(d.aoProgram, BuiltinJobs::Id::Ao);
+	if (ok(s)) s = BuiltinJobs::load(d.gateProgram, BuiltinJobs::Id::Label);
 	for (SpuFence &f : d.fences)
 		if (ok(s)) s = f.init();
 	if (ok(s)) {
@@ -917,20 +922,25 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 		d.aoRows = (h2 + d.aoJobsPerFrame - 1) / d.aoJobsPerFrame;
 		d.aoScratch = NUCLEUS_AO_SCRATCH(w, d.aoRows);
 		constexpr u32 kSets = Deferred::kLightSets;
-		const u32 jobBytes = kSets * (d.jobsPerFrame + d.aoJobsPerFrame) * sizeof(SpuJob);
+		const u32 jobCount = kSets * (d.jobsPerFrame + d.aoJobsPerFrame + 1);
+		const u32 jobBytes = jobCount * sizeof(SpuJob);
 		const u32 listBytes = kSets * NUCLEUS_LIGHT_MAX * sizeof(NucleusLight);
-		d.spuMemory = memalign(128, jobBytes + listBytes + kSets * sizeof(NucleusLightCounters));
+		d.spuMemory = memalign(128, jobBytes + listBytes +
+								kSets * (sizeof(NucleusLightCounters) + sizeof(NucleusLabelReport)));
 		if (!d.spuMemory) {
 			s = Result::ErrOutOfMemory;
 		} else {
 			u8 *p = static_cast<u8 *>(d.spuMemory);
 			d.lightJobs = reinterpret_cast<SpuJob *>(p);
-			for (u32 i = 0; i < kSets * (d.jobsPerFrame + d.aoJobsPerFrame); ++i)
+			for (u32 i = 0; i < jobCount; ++i)
 				new (&d.lightJobs[i]) SpuJob();
 			d.aoJobs = d.lightJobs + kSets * d.jobsPerFrame;
+			d.gateJobs = d.aoJobs + kSets * d.aoJobsPerFrame;
 			d.lightLists = reinterpret_cast<NucleusLight *>(p + jobBytes);
 			d.counters = reinterpret_cast<NucleusLightCounters *>(p + jobBytes + listBytes);
 			memset(d.counters, 0, kSets * sizeof(NucleusLightCounters));
+			d.gateReports = reinterpret_cast<NucleusLabelReport *>(d.counters + kSets);
+			memset(d.gateReports, 0, kSets * sizeof(NucleusLabelReport));
 		}
 	}
 	if (!ok(s)) {
@@ -970,12 +980,15 @@ void Scene::releaseDeferredSpu()
 		f.release();
 	d.lightProgram.release();
 	d.aoProgram.release();
+	d.gateProgram.release();
 	free(d.spuMemory);
 	d.spuMemory = nullptr;
 	d.lightJobs = nullptr;
 	d.aoJobs = nullptr;
+	d.gateJobs = nullptr;
 	d.lightLists = nullptr;
 	d.counters = nullptr;
+	d.gateReports = nullptr;
 	d.jobs = nullptr;
 	d.packed.release();
 	for (u32 i = 0; i < 2; ++i) {
@@ -1130,9 +1143,10 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 		stats_.spuTiles = d.tiles;
 		stats_.spuTilesLit = c.tiles_lit;
 		stats_.spuTileLights = c.tile_lights;
-		stats_.spuTimeouts = c.timeouts;
+		const NucleusLabelReport &gate = d.gateReports[set];
+		stats_.spuTimeouts = c.timeouts + gate.timeout;
 		stats_.spuMs = static_cast<f32>(c.spu_ticks) / kTicksPerMs;
-		stats_.spuWaitMs = static_cast<f32>(c.wait_ticks) / kTicksPerMs;
+		stats_.spuWaitMs = static_cast<f32>(c.wait_ticks + gate.ticks) / kTicksPerMs;
 		stats_.spuAoMs = c.ao_jobs ? static_cast<f32>(c.ao_ticks) / kTicksPerMs : -1.0f;
 		// Diagnostics of the light job, for the first frames of the mode and then every 2 s.
 		static u32 logged = 0;
@@ -1153,6 +1167,7 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 	}
 #endif
 	memset(&d.counters[set], 0, sizeof(NucleusLightCounters));
+	memset(&d.gateReports[set], 0, sizeof(NucleusLabelReport));
 	return true;
 }
 
@@ -1185,6 +1200,23 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	// The AO jobs, if on, count into the frame's jobs: the last of all of them lets the GPU on.
 	const bool ao = aoOn_ && d.aoJobsPerFrame;
 	const u32 totalJobs = d.jobsPerFrame + (ao ? d.aoJobsPerFrame : 0);
+	// One job waits for the G-buffer copy, the others behind a barrier. If either is not queued,
+	// each waits for itself. Giving up, it lets them run all the same: the GPU never stalls.
+	const u32 group = kGroupLights + set;
+	const uintptr_t ready = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelGBufferReady));
+	bool gated = false;
+	SpuJob &gate = d.gateJobs[set];
+	gate.reset(d.gateProgram);
+	if (NucleusLabelParams *p = gate.params<NucleusLabelParams>()) {
+		p->label_ea = ready;
+		p->report_ea = reinterpret_cast<uintptr_t>(&d.gateReports[set]);
+		p->op = NUCLEUS_LABEL_WAIT;
+		p->value = value;
+		p->max_polls = kLightJobMaxPolls;
+		p->pad = 0;
+		gated = gate.valid() && ok(d.jobs->submit(gate, d.fences[set], group)) &&
+				ok(d.jobs->barrier(static_cast<u16>(1u << group)));
+	}
 	const SpuJob *batch[64];
 	u32 batched = 0;
 	for (u32 j = 0; j < d.jobsPerFrame; ++j) {
@@ -1198,7 +1230,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 			return false;
 		p->packed_ea = reinterpret_cast<uintptr_t>(d.packedHost[buffer].data());
 		p->light_ea = reinterpret_cast<uintptr_t>(d.lightHost[buffer].data());
-		p->ready_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelGBufferReady));
+		p->ready_label_ea = gated ? 0 : ready;
 		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + buffer));
 		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
 		p->value = value;
@@ -1218,7 +1250,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->half_res = halfResLights_ ? 1 : 0;
 		batch[batched++] = &job;
 		if (batched == 64 || j + 1 == d.jobsPerFrame) {
-			const Result r = d.jobs->submitList(batch, batched, d.fences[set]);
+			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
 			if (!ok(r)) {
 				printf("nucleus: light jobs not queued: %s; deferred lighting on the SPUs given up\n",
 					   resultString(r));
@@ -1238,7 +1270,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		const u32 first = j * d.aoRows, h2 = d.packedHost[buffer].height() / 2;
 		p->packed_ea = reinterpret_cast<uintptr_t>(d.packedHost[buffer].data());
 		p->ao_ea = reinterpret_cast<uintptr_t>(d.aoHost[buffer].data());
-		p->ready_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelGBufferReady));
+		p->ready_label_ea = gated ? 0 : ready;
 		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + buffer));
 		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
 		p->value = value;
@@ -1259,7 +1291,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->direct = ao_.direct < 0.0f ? 0.0f : ao_.direct > 1.0f ? 1.0f : ao_.direct;
 		batch[batched++] = &job;
 		if (batched == 64 || j + 1 == d.aoJobsPerFrame) {
-			const Result r = d.jobs->submitList(batch, batched, d.fences[set]);
+			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
 			if (!ok(r)) {
 				printf("nucleus: AO jobs not queued: %s; deferred lighting on the SPUs given up\n", resultString(r));
 				d.spuReady = false;

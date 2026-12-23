@@ -17,6 +17,14 @@
 
 #include <stdint.h>
 
+/* what a job puts to report_ea */
+typedef struct StripesReport {
+	uint32_t ran;			/* 1 */
+	uint32_t word;			/* the word at gpu_signal_ea */
+	uint32_t label;			/* the label at gpu_label_ea */
+	uint32_t pad;
+} __attribute__((aligned(16))) StripesReport;
+
 typedef struct StripesParams {
 	uint64_t out_ea;		/* the band's first row in the texture: 16-byte aligned */
 	uint64_t gpu_signal_ea;	/* a word in main memory the GPU writes (Renderer::gpuWriteHostWord) */

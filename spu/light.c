@@ -899,9 +899,9 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	uint32_t label, wait_start, start, i, x0 = 0, y0 = 0, rows = 0, nx0 = 0, ny0 = 0, nrows = 0;
 	uint32_t tiles_lit = 0, tile_lights = 0, timeout = 0;
 
-	/* the GPU has copied the frame's G-buffer */
+	/* the GPU has copied the frame's G-buffer: without a label, a barrier has seen to it */
 	wait_start = spu_readch(SPU_RdDec);
-	if (!nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label))
+	if (p->ready_label_ea && !nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label))
 		timeout = 1;
 	start = spu_readch(SPU_RdDec);
 	tiles_surface = culled_depth = culled_side = d_max = setup_ticks = shade_ticks = quad_setups = quad_lights = row_ticks = 0;

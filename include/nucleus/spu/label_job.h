@@ -9,8 +9,8 @@
  * as signed). Followed by a barrier, it holds back the jobs after it. The word is a GPU label
  * (Renderer::gpuWriteLabel) or one in main memory (Renderer::gpuWriteHostWord). Gives up after
  * about max_polls polls and fails with
- * NUCLEUS_LABEL_TIMEOUT. Puts the polls it made to report_ea, when not 0 (16 bytes): at the end,
- * and every 1024 polls while it waits.
+ * NUCLEUS_LABEL_TIMEOUT. Puts the polls it made and how long it waited to report_ea, when not 0
+ * (16 bytes): at the end, and every 1024 polls while it waits.
  *
  * NUCLEUS_LABEL_SIGNAL: writes value to the word, a GPU label (Renderer::labelAddress) or main
  * memory. After a barrier, it tells the GPU that the jobs before it finished
@@ -41,7 +41,8 @@ typedef struct NucleusLabelParams {
 typedef struct NucleusLabelReport {
 	uint32_t polls;			/* label reads until it reached value: 1 when it already had */
 	uint32_t label;			/* the label as last read */
-	uint32_t pad[2];
+	uint32_t ticks;			/* SPU time it waited (decrementer ticks, 79.8 MHz) */
+	uint32_t timeout;		/* 1: it gave up */
 } __attribute__((aligned(16))) NucleusLabelReport;
 
 #ifdef __cplusplus
