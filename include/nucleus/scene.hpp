@@ -119,7 +119,7 @@ struct SceneStats {
 	u32 spuTileLights = 0;		// lights summed over those tiles
 	u32 spuTimeouts = 0;		// jobs that gave up waiting for the GPU
 	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
-	f32 spuWaitMs = -1.0f;		// time the jobs waited for the G-buffer, summed (about)
+	f32 spuWaitMs = -1.0f;		// SPU time the light and AO jobs waited for the G-buffer, summed
 	f32 gpuParticlesMs = -1.0f;	// GPU time of the particle systems' quads (part of the total)
 	f32 gpuDecalsMs = -1.0f;	// GPU time of the decals (part of the total)
 	u32 decals = 0;				// decals drawn (in view)

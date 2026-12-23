@@ -52,7 +52,7 @@ static inline void nucleus_write_label(uint64_t ea, uint32_t value)
 
 /*
  * Polls the label at ea until it reaches value (wrap-safe: label - value >= 0 as signed), at most
- * max_polls times, about a microsecond apart. Returns the polls made, or 0 when it gave up;
+ * max_polls times, about two microseconds apart. Returns the polls made, or 0 when it gave up;
  * *last gets the label as last read (may be 0).
  */
 static inline uint32_t nucleus_wait_label(uint64_t ea, uint32_t value, uint32_t max_polls, uint32_t *last)

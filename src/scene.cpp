@@ -1132,7 +1132,7 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 		stats_.spuTileLights = c.tile_lights;
 		stats_.spuTimeouts = c.timeouts;
 		stats_.spuMs = static_cast<f32>(c.spu_ticks) / kTicksPerMs;
-		stats_.spuWaitMs = static_cast<f32>(c.wait_polls) * 0.001f;	// a poll is about a microsecond
+		stats_.spuWaitMs = static_cast<f32>(c.wait_ticks) / kTicksPerMs;
 		stats_.spuAoMs = c.ao_jobs ? static_cast<f32>(c.ao_ticks) / kTicksPerMs : -1.0f;
 		// Diagnostics of the light job, for the first frames of the mode and then every 2 s.
 		static u32 logged = 0;

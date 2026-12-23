@@ -344,7 +344,7 @@ static void blur_column(const float *const rows[RING], const float *const depth[
 }
 
 /* adds the job to the counter line atomically; returns the jobs finished with this one */
-static uint32_t count_job(uint64_t ea, uint32_t ticks, uint32_t polls, uint32_t timeout)
+static uint32_t count_job(uint64_t ea, uint32_t ticks, uint32_t wait_ticks, uint32_t timeout)
 {
 	static volatile NucleusLightCounters line;
 	uint32_t jobs;
@@ -357,11 +357,11 @@ static uint32_t count_job(uint64_t ea, uint32_t ticks, uint32_t polls, uint32_t 
 #ifdef NUCLEUS_DEBUG
 		line.ao_jobs += 1;
 		line.ao_ticks += ticks;
-		line.wait_polls += polls;
+		line.wait_ticks += wait_ticks;
 		line.timeouts += timeout;
 #else
 		(void)ticks;
-		(void)polls;
+		(void)wait_ticks;
 		(void)timeout;
 #endif
 		mfc_putllc(&line, ea, 0, 0);
@@ -382,7 +382,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	vu *normal = (vu *)(depth + loads * stride);
 	vu *stage[2], *out[2];
 	float *shaded, *ring;
-	uint32_t polls, label, start, i, timeout = 0;
+	uint32_t label, wait_start, start, i, timeout = 0;
 	int j;
 
 	stage[0] = normal + (p->rows + 2 * E) * quads;
@@ -393,11 +393,9 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	ring = shaded + rstride;
 
 	/* the GPU has copied the frame's G-buffer */
-	polls = nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label);
-	if (!polls) {
-		polls = max_polls;
+	wait_start = spu_readch(SPU_RdDec);
+	if (!nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label))
 		timeout = 1;
-	}
 	start = spu_readch(SPU_RdDec);
 
 	/* the band's rows, the blur's and the samples' margins: row i (half resolution first_row - MD
@@ -460,7 +458,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	wait_tags((1 << TAG_OUT) | (1 << (TAG_OUT + 1)));
 	mfc_sync(TAG_OUT);
 	wait_tags(1 << TAG_OUT);
-	if (count_job(p->counters_ea, start - spu_readch(SPU_RdDec), polls, timeout) == p->jobs)
+	if (count_job(p->counters_ea, start - spu_readch(SPU_RdDec), wait_start - start, timeout) == p->jobs)
 		nucleus_write_label(p->done_label_ea, p->value);
 	if (timeout)
 		marsJobFail(env, NUCLEUS_LIGHT_TIMEOUT);

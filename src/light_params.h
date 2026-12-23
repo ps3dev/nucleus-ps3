@@ -51,7 +51,7 @@ typedef struct NucleusLightCounters {
 	uint32_t tiles_lit;		/* tiles with a surface and at least one light */
 	uint32_t tile_lights;	/* lights summed over those tiles */
 	uint32_t spu_ticks;		/* SPU time of the jobs (decrementer ticks, 79.8 MHz), waits excluded */
-	uint32_t wait_polls;	/* polls of the ready label, summed */
+	uint32_t wait_ticks;	/* SPU time the jobs waited for the ready label */
 	uint32_t timeouts;		/* jobs that gave up waiting */
 	uint32_t tiles_surface;	/* tiles with a surface */
 	uint32_t d_min, d_max;	/* depth / zFar's smallest and largest over the surfaces, as half bits (d_min + 1; 0: unset) */
@@ -81,7 +81,7 @@ typedef struct NucleusLightParams {
 	uint32_t value;				/* the frame's label value */
 	uint32_t jobs;				/* the frame's jobs */
 	uint32_t pitch;				/* the light buffer's, a multiple of 128 */
-	uint32_t max_polls;			/* of the ready label, about a microsecond each */
+	uint32_t max_polls;			/* of the ready label, about two microseconds each */
 	uint16_t width, height;		/* width a multiple of NUCLEUS_LIGHT_TILE_W */
 	uint16_t tiles_x;			/* tiles per row */
 	uint16_t first_tile;		/* row-major */

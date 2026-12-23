@@ -840,8 +840,8 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 
 /* adds the job's numbers to the counter line atomically (without NUCLEUS_DEBUG only the job
  * count, which tells the last job); returns the jobs finished with this one */
-static uint32_t count_job(uint64_t ea, uint32_t tiles_lit, uint32_t tile_lights, uint32_t ticks, uint32_t polls,
-						  uint32_t timeout)
+static uint32_t count_job(uint64_t ea, uint32_t tiles_lit, uint32_t tile_lights, uint32_t ticks,
+						  uint32_t wait_ticks, uint32_t timeout)
 {
 	static volatile NucleusLightCounters line;
 	uint32_t jobs;
@@ -855,7 +855,7 @@ static uint32_t count_job(uint64_t ea, uint32_t tiles_lit, uint32_t tile_lights,
 		line.tiles_lit += tiles_lit;
 		line.tile_lights += tile_lights;
 		line.spu_ticks += ticks;
-		line.wait_polls += polls;
+		line.wait_ticks += wait_ticks;
 		line.timeouts += timeout;
 		line.tiles_surface += tiles_surface;
 		if (tiles_surface) {
@@ -880,7 +880,7 @@ static uint32_t count_job(uint64_t ea, uint32_t tiles_lit, uint32_t tile_lights,
 		(void)tiles_lit;
 		(void)tile_lights;
 		(void)ticks;
-		(void)polls;
+		(void)wait_ticks;
 		(void)timeout;
 #endif
 		mfc_putllc(&line, ea, 0, 0);
@@ -896,15 +896,13 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	vu *in[2] = { scratch, scratch + 2 * TILE_QUADS };
 	vu *out[2] = { scratch + 4 * TILE_QUADS, scratch + 5 * TILE_QUADS };
 	const uint32_t max_polls = p->max_polls ? p->max_polls : 1000000;
-	uint32_t polls, label, start, i, x0 = 0, y0 = 0, rows = 0, nx0 = 0, ny0 = 0, nrows = 0;
+	uint32_t label, wait_start, start, i, x0 = 0, y0 = 0, rows = 0, nx0 = 0, ny0 = 0, nrows = 0;
 	uint32_t tiles_lit = 0, tile_lights = 0, timeout = 0;
 
 	/* the GPU has copied the frame's G-buffer */
-	polls = nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label);
-	if (!polls) {
-		polls = max_polls;
+	wait_start = spu_readch(SPU_RdDec);
+	if (!nucleus_wait_label(p->ready_label_ea, p->value, max_polls, &label))
 		timeout = 1;
-	}
 	start = spu_readch(SPU_RdDec);
 	tiles_surface = culled_depth = culled_side = d_max = setup_ticks = shade_ticks = quad_setups = quad_lights = row_ticks = 0;
 	groups_tested = out_ticks = list_ticks = 0;
@@ -957,7 +955,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	wait_tags((1 << TAG_OUT) | (1 << (TAG_OUT + 1)));
 	mfc_sync(TAG_OUT);
 	wait_tags(1 << TAG_OUT);
-	if (count_job(p->counters_ea, tiles_lit, tile_lights, start - spu_readch(SPU_RdDec), polls, timeout) == p->jobs)
+	if (count_job(p->counters_ea, tiles_lit, tile_lights, start - spu_readch(SPU_RdDec), wait_start - start,
+				  timeout) == p->jobs)
 		nucleus_write_label(p->done_label_ea, p->value);
 	if (timeout)
 		marsJobFail(env, NUCLEUS_LIGHT_TIMEOUT);

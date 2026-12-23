@@ -36,7 +36,7 @@ u32 labelsUsed = 0;	// a bit per system slot
 
 constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
 constexpr f32 kMaxDt = 0.1f;
-constexpr u32 kMaxPolls = 1000000;	// waiting for the G-buffer copy: about a second
+constexpr u32 kMaxPolls = 1000000;	// waiting for the G-buffer copy: about two seconds
 
 } // namespace
 

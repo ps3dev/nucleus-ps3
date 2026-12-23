@@ -69,7 +69,7 @@ typedef struct NucleusParticleFrame {
 	float p00, p11;			/* the projection's scale: ndc = view xy * (p00, p11) / distance */
 	float z_far;			/* the packed depth's scale (view depth / z_far) */
 	float thickness;		/* surfaces are this thick (world units) */
-	uint32_t max_polls;		/* of the ready label, about a microsecond each */
+	uint32_t max_polls;		/* of the ready label, about two microseconds each */
 	uint32_t pad2[3];
 } NucleusParticleFrame;
 

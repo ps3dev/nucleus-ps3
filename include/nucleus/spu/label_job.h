@@ -33,7 +33,7 @@ typedef struct NucleusLabelParams {
 	uint64_t report_ea;		/* WAIT: 16-byte aligned, or 0 */
 	uint32_t op;			/* NUCLEUS_LABEL_* */
 	uint32_t value;
-	uint32_t max_polls;		/* WAIT: 0 for 1000000 (about a second) */
+	uint32_t max_polls;		/* WAIT: 0 for 1000000 (about two seconds) */
 	uint32_t pad;
 } NucleusLabelParams;
 
