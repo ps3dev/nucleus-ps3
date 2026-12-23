@@ -120,7 +120,8 @@ public:
 	void setSoftness(f32 distance) { softness_ = distance; }
 	f32 softness() const { return softness_; }
 
-	// Of the last frame whose jobs finished: particles living, the jobs' SPU time (summed over
+	// Of the newest frame whose jobs had finished at the last submit (up to three behind; nothing
+	// waits for them): particles living, the jobs' SPU time (summed over
 	// the SPUs, waits excluded), scene collisions, and jobs that gave up waiting for the G-buffer.
 	u32 alive() const { return alive_; }
 	f32 spuMs() const { return spuMs_; }

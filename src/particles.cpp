@@ -31,6 +31,7 @@ namespace {
 // The engine labels after Scene's: kSets per system, for up to 8 systems.
 constexpr u32 kLabelFirst = Renderer::kEngineLabelFirst + 8;
 constexpr u32 kSystems = 8;
+constexpr u32 kGroupFirst = 8;	// the systems' job queue groups: one each, to order its frames
 u32 labelsUsed = 0;	// a bit per system slot
 
 constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
@@ -148,26 +149,35 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 	if (!state_)
 		return false;
 
-	// The particles are stepped in place: the last frame's jobs come first. Normally long done.
-	if (lastSet_ >= 0 && submitted_[lastSet_]) {
-		if (!ok(fences_[lastSet_].wait(1000000))) {
-			printf("nucleus: particle jobs did not finish; the system stops\n");
-			submitted_[lastSet_] = false;
-			release();
-			return false;
-		}
-		submitted_[lastSet_] = false;
-		const NucleusParticleCounters &c = counters_[lastSet_];
+	const u32 frame = static_cast<u32>(renderer.frameIndex()), set = frame % kSets;
+	// The numbers of the newest frame whose jobs finished.
+	for (u32 age = 1; age <= kSets; ++age) {
+		const u32 s = (frame + kSets - age) % kSets;
+		if (!submitted_[s] || !fences_[s].done())
+			continue;
+		const NucleusParticleCounters &c = counters_[s];
 		alive_ = c.alive;
 		spuMs_ = static_cast<f32>(c.ticks) / kTicksPerMs;
 		sceneHits_ = c.hits;
 		sceneTimeouts_ = c.timeouts;
+		break;
 	}
 
-	const u32 set = static_cast<u32>(renderer.frameIndex() % kSets);
-	if (submitted_[set] && !ok(fences_[set].wait(1000000)))
+	// This set's last jobs finished long ago, normally: the GPU has drawn what they wrote.
+	if (submitted_[set] && !ok(fences_[set].wait(1000000))) {
+		printf("nucleus: particle jobs did not finish; the system stops\n");
+		release();
 		return false;
+	}
 	submitted_[set] = false;
+
+	// The particles are stepped in place: the last frame's jobs come first. The queue sees to it;
+	// waiting here would hold the CPU for most of the frame in DeferredSpu, where they follow the
+	// light jobs. It takes jobs in order, so nothing submitted later can keep these from an SPU.
+	const u32 group = kGroupFirst + (labels_ - kLabelFirst) / kSets;
+	if (lastSet_ >= 0 && submitted_[lastSet_] && (clear_ || !ok(jobs_->barrier(static_cast<u16>(1u << group)))) &&
+		!ok(fences_[lastSet_].wait(1000000)))
+		return false;
 
 	if (clear_) {
 		memset(state_, 0, capacity_ * 32);
@@ -279,7 +289,7 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 		p->pad = 0;
 		batch[batched++] = &job;
 		if (batched == 64 || j + 1 == jobs_n) {
-			const Result r = jobs_->submitList(batch, batched, fences_[set]);
+			const Result r = jobs_->submitList(batch, batched, fences_[set], group);
 			if (!ok(r)) {
 				printf("nucleus: particle jobs not queued: %s\n", resultString(r));
 				// Jobs already queued finish and count; the GPU must not wait for the rest.
