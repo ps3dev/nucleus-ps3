@@ -240,13 +240,14 @@ public:
 		m.sizeEnd = 0.45f;
 		m.colorStart = Color(0.55f, 0.55f, 0.58f, 0.6f);
 		m.colorEnd = Color(0.7f, 0.7f, 0.72f, 0.0f);
-		// Ground mist: large, faint, nearly still quads lying in the floor in front of the row; its
+		// Ground mist: large, faint, nearly still quads lying in the floor in front of the row (in
+		// the start view, out of the other bench views or far in them); its
 		// lines through the floor show what the soft fade takes away (--hard-particles).
 		if (ok(r))
 			r = mist_.init(renderer(), jobs_, 256, &smokeMat_);
 		mist_.setSoftness(softParticles_ ? 0.3f : 0.0f);
 		ParticleSystem::Emitter &g = mist_.emitter();
-		g.position = Point3(3.5f, -0.85f, 1.5f);
+		g.position = Point3(4.5f, -0.85f, 4.0f);	// out of the fence view, which it filled from close by
 		g.radius = 1.2f;
 		g.direction = Vector3(1.0f, 0.0f, 0.0f);
 		g.spread = 1.0f;

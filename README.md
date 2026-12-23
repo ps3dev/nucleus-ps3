@@ -419,22 +419,26 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
-scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 73747b7; post-processing (bloom,
+scene per frame, shaders compiled with the rsx-cgc of PSL1GHT dd80cf8; post-processing (bloom,
 tone mapping and fog) adds 2.55 ms in every view. With ambient occlusion in DeferredSpu (Forward
-and Deferred read its white texture):
+and Deferred read its white texture) and camera_demo's particles (sparks, colliding with the
+scene in DeferredSpu, smoke and mist; their share in the last column, about the same in every
+mode):
 
-| View | Forward | Deferred | DeferredSpu |
-|---|---|---|---|
-| field (43 lights in view) | 13.7 ms | 8.7 ms | 7.2 ms |
-| row (the start view) | 16.7 ms | 12.6 ms | 8.4 ms |
-| fence (low, under the spots) | 17.7 ms | 16.4 ms | 9.7 ms |
-| overview (from high above) | 11.7 ms | 10.3 ms | 8.1 ms |
-| close (low over the floor, in the cones) | 24.5 ms | 21.7 ms | 12.0 ms |
+| View | Forward | Deferred | DeferredSpu | of it particles |
+|---|---|---|---|---|
+| field (43 lights in view) | 14.1 ms | 9.4 ms | 8.0 ms | 0.8 ms |
+| row (the start view) | 17.7 ms | 13.7 ms | 9.4 ms | 1.0 ms |
+| fence (low, under the spots) | 18.8 ms | 17.3 ms | 10.8 ms | 1.1 ms |
+| overview (from high above) | 11.9 ms | 10.5 ms | 8.3 ms | 0.2 ms |
+| close (low over the floor, in the cones) | 24.8 ms | 21.7 ms | 12.3 ms | 0.3 ms |
 
+Without the particles (`--no-particles`) the scene took field 13.7 / 8.7 / 7.2, row 16.7 /
+12.6 / 8.4, fence 17.7 / 16.4 / 9.7, overview 11.7 / 10.3 / 8.1 and close 24.5 / 21.7 / 12.0 ms.
 DeferredSpu holds 60 Hz in every view, post-processing included. In the field view, Deferred
-is G-buffer 1.0 + lights 4.8 + shading 3.0 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
-1.4) + shading 4.5 ms, with the lights on 5 SPUs; shading
-includes the shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
+is G-buffer 1.0 + lights 4.7 + shading 3.7 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
+1.4) + shading 5.3 ms, with the lights on 5 SPUs; shading includes the particles and the
+shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
 spots' passes. The four spot lights cost about 2.3 ms in Forward (6.5 ms before the stencil
 masks) and 5 ms in Deferred (fence view), and nothing measurable in DeferredSpu (`--no-spots`
 leaves them out); their shadows add about 0.5 ms in Forward, 0.8–1.8 ms in Deferred and 0.9–4.6
@@ -549,14 +553,13 @@ sparks.update(dt);   // each update; the scene steps them by the time gathered w
 
 camera_demo's sparks (4096 slots, additive, bouncing off the floor and, in DeferredSpu, the
 scene), smoke (512, soft) and ground mist (256, soft) keep about 2,400 alive: 0.5 ms SPU time
-(0.7 ms with the sparks' scene collision, about 45 hits a frame; no GPU time: `--no-collision`
-compares) and, in the row view, 0.45 ms (Forward) to 0.93 ms
-(DeferredSpu) GPU time (`SceneStats::gpuParticlesMs`); the bench table above was measured
-without them (`--no-particles`). `--hard-particles` draws smoke and mist without the fade,
+(0.7–0.8 ms with the sparks' scene collision, 17–71 hits a frame; no GPU time: `--no-collision`
+compares) and 0.2 ms (overview) to 1.1 ms (fence) GPU time (`SceneStats::gpuParticlesMs`), as
+in the bench table above. `--hard-particles` draws smoke and mist without the fade,
 `--unlit-particles` with Unlit. Fill rate is the cost: large alpha-blended quads overlapping each
 other into the half-float frame. A first smoke, twice as large, cost the fence view 3.9 ms; a
-first mist, with two thirds more particles a third larger, cost the row view 1 ms instead of
-the mist's 0.3 ms now.
+first mist, with two thirds more particles a third larger, cost the row view 1 ms; lying close
+to the fence view, the mist took 1.7 ms more there than now.
 
 ### Models
 
