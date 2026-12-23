@@ -26,8 +26,9 @@
 //   ignored otherwise): every light on, the animation frozen, the camera visits kBenchStops views; at
 //   each it runs every lighting mode for kBenchLines perf lines, prints "bench: <view> <mode>
 //   gpu <ms>" and writes the frame to <dir>nucleus-bench-<view>-<mode>.ppm. After the first
-//   view (over the field, where the swarm lights most tiles) comes the SPU part of the L3
-//   dump. Then it quits.
+//   view (over the field, where the swarm lights most tiles) comes, with --bench-dump, the SPU
+//   part of the L3 dump (11 s of writing to the host, where the host connection has hung).
+//   Then it quits.
 //   --bench-stop <name>: the tour at that view only (field, row, fence, overview, close).
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
@@ -151,6 +152,7 @@ public:
 	}
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
 	void setBenchOnly(const char *name) { benchOnly_ = name; }
+	void setBenchDump() { benchDump_ = true; }
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
 	void setNoSpotMasks() { scene_.setSpotMasks(false); }
@@ -530,7 +532,7 @@ protected:
 		benchShot_ = false;
 		if (benchStep_ + 1 < kBenchModes) {
 			setBenchMode(benchStep_ + 1);
-		} else if (benchStop_ == 0 && !benchOnly_ && scene_.deferredSpuReady()) {
+		} else if (benchStop_ == 0 && benchDump_ && !benchOnly_ && scene_.deferredSpuReady()) {
 			benchStep_ = kBenchModes;	// the SPU frame's dump (a reference can be computed from it), then nextBenchStop()
 			startDump(kDumpSteps - 1);
 		} else {
@@ -1329,6 +1331,7 @@ private:
 	bool benchShot_ = false;
 	bool noSpots_ = false;
 	const char *benchOnly_ = nullptr;
+	bool benchDump_ = false;	// --bench-dump
 	bool noSpotShadows_ = false;
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
@@ -1353,6 +1356,8 @@ int main(int argc, const char **argv)
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--bench") == 0)
 			demo.setBench();
+		else if (strcmp(argv[i], "--bench-dump") == 0)
+			demo.setBenchDump();
 		else if (strcmp(argv[i], "--bench-stop") == 0 && i + 1 < argc)
 			demo.setBenchOnly(argv[++i]);
 		else if (strcmp(argv[i], "--dxt") == 0)
