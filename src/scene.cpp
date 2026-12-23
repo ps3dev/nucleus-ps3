@@ -1886,8 +1886,6 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
 	const Material *boundMaterial = nullptr;
 	MaterialState state;
 
-	if (blended)
-		drawBackground(renderer, state, view, projection);	// the blended objects go over it
 	for (u32 i = 0; i < drawCount_; ++i) {
 		if ((draws_[i].layer == LayerBlended) != blended)
 			continue;
@@ -1917,6 +1915,10 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
 		renderer.gpuMark(kGpuMarkParticles);
 		if (particleCount_)
 			drawParticles(renderer, state, view, projection);
+	} else {
+		// Here, not after the light passes: behind them (the spot masks clear the stencil) the full
+		// screen quad cost 0.24 ms more (camera_demo, row view).
+		drawBackground(renderer, state, view, projection);
 	}
 	resetMaterialState(renderer, state);
 }

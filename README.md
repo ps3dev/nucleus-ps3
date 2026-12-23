@@ -522,8 +522,8 @@ scorch.texture = &scorchTexture;           // alpha 0 along its borders
 scene.addDecal(&scorch);                   // up to 64; change it freely between frames
 ```
 
-- It multiplies the lit surface, after the light passes and before the background, blended objects
-  and particles: it takes the surface's light and shadows in every lighting mode, with one shader
+- It multiplies the lit surface, after the light passes and before the blended objects and
+  particles: it takes the surface's light and shadows in every lighting mode, with one shader
   and no light work of its own. So it can only darken and tint, not brighten.
 - `color` tints it (alpha: the opacity), `uvTransform` picks a part of an atlas, `orientation` turns
   the box. It fades towards the box's top and bottom (`edgeFade`) and on surfaces steep to its y

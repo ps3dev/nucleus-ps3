@@ -146,8 +146,8 @@ enum class LightingMode : u8 {
 // front-to-back depth), then blended (back to front only) -> base pass: draw, binding each
 // shader and material once per run; a shader that declares the ambient / directional light
 // constants gets them each frame right before it is bound; the opaque and alpha-tested layers
-// first -> point light passes (those objects only) -> decals -> the background, the blended layer
-// and the particles over all of it.
+// first, then the background -> point light passes (opaque and alpha-tested objects only) ->
+// decals -> the blended layer and the particles over all of it.
 //
 // Point lights (multi-pass forward): for each enabled point light whose sphere is in view, the
 // objects its sphere reaches are drawn again with their material's lightShader, blended
@@ -358,8 +358,8 @@ private:
 	bool spotCaster(const Point3 &centre, f32 radius) const;
 	static void skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius);
 	static void writePalette(const SceneNode *node, const Mesh &mesh, Vector4 *rows);
-	// The base pass: the opaque and alpha-tested layers, or (blended) what goes over them once
-	// they are lit: the background, the blended layer, the particles.
+	// The base pass: the opaque and alpha-tested layers and the background, or (blended) what goes
+	// over them once they are lit: the blended layer, the particles.
 	void drawQueue(Renderer &renderer, const Camera &camera, bool blended);
 	void drawDecals(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
 	void drawLightPasses(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
