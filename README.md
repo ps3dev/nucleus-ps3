@@ -494,8 +494,8 @@ post_.apply(renderer(), &camera_);	// then the overlay, untouched by it
   cycles a pixel with bloom, against 9: 0.72 ms more in every view of camera_demo. Without fog
   the pass is as before.
 - **FXAA** (`setFxaa(true)`, off by default): smooths edges in the tone-mapped image, one more
-  full-screen pass through an 8-bit target of its own (4 MB). About 2.4 ms: rsx-cgc schedules
-  it in 24 cycles a pixel, sce-cgc in 19.
+  full-screen pass through an 8-bit target of its own (4 MB). About 2.4 ms, 24
+  cycles a pixel.
 - A float target has no clear command: `Scene` fills the background, the pixels it drew nothing
   into, with the sky or the renderer's clear colour (a quad at the far plane after the opaque
   objects).

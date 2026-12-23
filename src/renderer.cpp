@@ -61,7 +61,7 @@ u32 alignUp(u32 v, u32 a) { return (v + a - 1) & ~(a - 1); }
 
 vu32 *label(u32 index) { return reinterpret_cast<vu32 *>(gcmGetLabelAddress(static_cast<u8>(index))); }
 
-// Shared with the vblank and flip handlers, which run on the GCM interrupt thread.
+// Shared with the vblank and flip handlers, which run on the graphics interrupt thread.
 struct FlipState {
 	volatile bool active;
 	volatile bool pending;		// a flip was issued and has not happened yet
