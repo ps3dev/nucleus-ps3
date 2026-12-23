@@ -1,0 +1,99 @@
+name: Build nucleus-ps3
+
+on: [ push, pull_request, workflow_dispatch ]
+
+permissions:
+  contents: read
+
+jobs:
+  build_nucleus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Newer than the one in the SDK below: nucleus follows PSL1GHT's master (rsx-cgc, librsx).
+      - name: Checkout PSL1GHT
+        uses: actions/checkout@v4
+        with:
+          repository: ps3dev/PSL1GHT
+          path: PSL1GHT
+
+      - name: Install packages
+        run: |
+          echo "sha_name=$(echo ${GITHUB_SHA} | cut -c1-8)" >> $GITHUB_ENV
+          sudo apt-get update
+          sudo apt-get -y install bison flex gcc libelf-dev make patch zlib1g-dev bzip2 pkg-config libgmp-dev libssl-dev python3
+
+      # Pre-built SDK: the newest ps3dev/ps3dev nightly (a pre-release) with a package for this
+      # runner: the compilers and portlibs (camera_demo links zlib).
+      - name: Download PS3DEV SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset="ps3dev-linux-${{ runner.arch }}.tar.gz"
+          release=$(gh api repos/ps3dev/ps3dev/releases --jq "
+            map(select(.prerelease and (.draft | not)))
+            | sort_by(.published_at) | reverse
+            | map(select(any(.assets[]; .name == \"$asset\")))
+            | .[0] // empty
+            | \"\\(.tag_name) \\(.assets[] | select(.name == \"$asset\") | .browser_download_url)\"")
+          if [ -z "$release" ]; then
+            echo "::error::no ps3dev/ps3dev pre-release has $asset"
+            exit 1
+          fi
+          set -- $release
+          echo "Using ps3dev $1: $2"
+          curl -fsSL "$2" | tar xz -C ./
+          ./ps3dev/ppu/bin/ppu-gcc --version | head -1
+          test -f ./ps3dev/portlibs/ppu/lib/libz.a
+          echo "PS3DEV=${GITHUB_WORKSPACE}/ps3dev" >> $GITHUB_ENV
+          echo "PSL1GHT=${GITHUB_WORKSPACE}/ps3dev" >> $GITHUB_ENV
+          echo "${GITHUB_WORKSPACE}/ps3dev/bin" >> $GITHUB_PATH
+          echo "${GITHUB_WORKSPACE}/ps3dev/ppu/bin" >> $GITHUB_PATH
+          echo "${GITHUB_WORKSPACE}/ps3dev/spu/bin" >> $GITHUB_PATH
+
+      # Replaces the SDK's PSL1GHT with the checkout's build.
+      - name: Build PSL1GHT
+        working-directory: PSL1GHT
+        run: |
+          make install-ctrl
+          make
+          make install
+
+      # Both builds, since NUCLEUS_DEBUG changes what is compiled. The release one last: it is
+      # what the artifact holds.
+      - name: Build nucleus-ps3 (DEBUG=1)
+        run: |
+          make -j$(nproc) DEBUG=1
+          make clean
+
+      - name: Build nucleus-ps3
+        run: make -j$(nproc)
+
+      - name: Validate outputs
+        run: |
+          set -euo pipefail
+          test -f lib/libnucleus.a
+          missing=0
+          for dir in samples/*/; do
+            self="${dir}$(basename "$dir").self"
+            if [ -f "$self" ]; then echo "ok      $self"; else echo "MISSING $self"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Install
+        run: |
+          make install INSTALL_DIR="$PWD/install"
+          test -f install/ppu/include/nucleus/nucleus.hpp
+
+      - name: Push artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nucleus-ps3_${{ env.sha_name }}
+          path: |
+            install/
+            samples/*/*.self
+          if-no-files-found: error
