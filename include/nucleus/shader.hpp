@@ -75,6 +75,9 @@ public:
 		// ... of sampler2D aoBuffer: ambient occlusion (Scene::setAmbientOcclusion), white
 		// without it.
 		s32 aoBuffer = -1;
+		// ... of sampler2D normalBuffer: the G-buffer's normals (the *Relief built-ins); -1 when
+		// absent.
+		s32 normalBuffer = -1;
 		// Shadows of the directional light (Scene::initShadows). Fragment program, per frame,
 		// zero without shadows (shaders/nucleus_lit.fcg): the rows from view space into light
 		// space, the cascades, their splits and the distance fade. Fragment texture unit of

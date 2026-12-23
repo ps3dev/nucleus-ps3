@@ -1,0 +1,57 @@
+// Decals with a normal map (BuiltinShaders::DecalRelief, Scene::drawDecalRelief): right after the
+// G-buffer pass, tilts the normals stored there by the decal's, so every light sees its cracks
+// and dents. Reads the target it draws into, each pixel its own texel, which no other fragment
+// of this decal writes; the scene lets the GPU finish drawing before each decal.
+// Where the surface lies in the decal: as in nucleus_decal.fcg. The normal needs no guess from
+// the depth here: the stored one, with the surface's own normal map and shininess, which stay.
+//   TEXCOORD6  the decal's x axis in view space; w: the strength (Decal::relief)
+//   TEXCOORD7  ... z axis
+// NUCLEUS_GBUFFER_PACKED (nucleus_decal_relief_packed.fcg): DeferredSpu's packed G-buffer.
+
+#include "nucleus_gbuffer_packed.cgh"
+
+void main(float4 color : COLOR0,
+		  float3 screen : TEXCOORD0,
+		  float4 ray : TEXCOORD1,
+		  float4 camera : TEXCOORD2,
+		  float4 scale : TEXCOORD3,
+		  float4 uvScale : TEXCOORD4,
+		  float2 fade : TEXCOORD5,
+		  float4 axisX : TEXCOORD6,
+		  float3 axisZ : TEXCOORD7,
+		  uniform sampler2D normalMap,
+		  uniform sampler2D depthBuffer,
+		  uniform sampler2D normalBuffer,
+		  out float4 oColor : COLOR0)
+{
+	const float4 z = tex2Dproj(depthBuffer, screen);
+	const float d = dot(z.arg, float3(65536.0f * 255.0f / 16777215.0f, 256.0f * 255.0f / 16777215.0f,
+									 255.0f / 16777215.0f));
+	const float3 p = camera.xyz + ray.xyz * (scale.w / ((d + camera.w) * screen.z));
+	const float3 q = abs(p * scale.xyz);	// 1 at the box's faces
+
+	const float4 g = tex2Dproj(normalBuffer, screen);
+#ifdef NUCLEUS_GBUFFER_PACKED
+	const float3 n = nucleusOctDecode(g.yz);
+#else
+	const float3 stored = g.xyz * 2.0f - 1.0f;
+	const float len = length(stored);	// the shininess
+	const float3 n = stored / max(len, 0.01f);
+#endif
+	const float up = dot(n, cross(axisZ, axisX.xyz));
+	const float w = color.a * saturate((1.0f - q.y) * ray.w) * saturate(up * fade.x + fade.y);
+	if (max(q.x, q.z) >= 1.0f || w <= 0.0f)
+		discard;
+
+	// The map's normal (bound biased: -1..1), its x along the decal's x, its y up the image, so
+	// along -z; laid onto the surface.
+	const float3 m = tex2D(normalMap, p.xz * uvScale.xy + uvScale.zw).xyz;
+	float3 t = (axisX.xyz * m.x - axisZ * m.y) * (w * axisX.w);
+	t -= n * dot(t, n);
+	const float3 r = n * lerp(1.0f, m.z, w) + t;
+#ifdef NUCLEUS_GBUFFER_PACKED
+	oColor = float4(g.x, nucleusOctEncode(r), g.w);
+#else
+	oColor = float4(normalize(r) * (len * 0.5f) + 0.5f, g.a);
+#endif
+}

@@ -1,0 +1,3 @@
+// nucleus_decal.vcg for the relief pass (nucleus_decal_relief.fcg).
+#define NUCLEUS_RELIEF
+#include "nucleus_decal.vcg"

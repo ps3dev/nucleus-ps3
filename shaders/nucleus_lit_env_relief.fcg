@@ -1,0 +1,4 @@
+// nucleus_lit_env.fcg with the normal from the G-buffer (nucleus_gbuffer_normal.cgh).
+#define NUCLEUS_GBUFFER_NORMAL
+#define NUCLEUS_ENV
+#include "nucleus_lit.fcg"

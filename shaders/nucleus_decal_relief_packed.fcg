@@ -1,0 +1,3 @@
+// nucleus_decal_relief.fcg for the packed G-buffer (DeferredSpu).
+#define NUCLEUS_GBUFFER_PACKED
+#include "nucleus_decal_relief.fcg"

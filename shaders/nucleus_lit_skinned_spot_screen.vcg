@@ -1,0 +1,4 @@
+// nucleus_lit_spot_screen.vcg with skinning.
+#define NUCLEUS_SPOT
+#define NUCLEUS_SPOT_SCREEN
+#include "nucleus_lit_skinned.vcg"

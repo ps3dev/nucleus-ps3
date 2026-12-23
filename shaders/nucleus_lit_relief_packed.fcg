@@ -1,0 +1,4 @@
+// nucleus_lit_relief.fcg for the packed G-buffer (DeferredSpu).
+#define NUCLEUS_GBUFFER_PACKED
+#define NUCLEUS_GBUFFER_NORMAL
+#include "nucleus_lit.fcg"

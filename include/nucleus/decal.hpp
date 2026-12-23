@@ -25,12 +25,23 @@ class Texture;
 //   scorch.size = Vector3(2, 0.5f, 2);        // height: 0.25 above and below it
 //   scorch.texture = &scorchTexture;          // alpha 0 along its borders
 //   scene.addDecal(&scorch);
+//
+// Relief (normalMap): the decal also bends the surface's normals, so cracks and dents catch the
+// light, from every light and in the reflections. In the deferred lighting modes only (they
+// store the normals): Forward draws just the texture. On top of the surface's own normal map; the
+// shape itself, its outline and its depth stay as they are. Materials with shaders of their own
+// (not BuiltinShaders Lit and its twins) take it from the light buffer's lights only.
 struct Decal {
 	Point3 position = Point3(0.0f);			// the box's centre
 	Quat orientation = Quat::identity();	// normalized; identity projects straight down
 	Vector3 size = Vector3(1.0f);			// the box's full edge lengths, above 0
-	const Texture *texture = nullptr;		// not owned; nullptr: not drawn
-	Color color = Colors::White;			// times the texture; a: the opacity
+	const Texture *texture = nullptr;		// not owned; nullptr: no colour, only the relief
+	// Tangent-space normals as Material::normalMap (Textures::createNormalMap), flat along its
+	// borders; read at the texture's coordinates. Not owned; nullptr: no relief. Its flat parts
+	// change nothing, whatever the texture's alpha.
+	const Texture *normalMap = nullptr;
+	f32 relief = 1.0f;						// the normal map's strength; 0: none
+	Color color = Colors::White;			// times the texture; a: the opacity, of the relief too
 	Vector4 uvTransform = Vector4(1.0f, 1.0f, 0.0f, 0.0f);	// uv * xy + zw: a part of an atlas
 	f32 edgeFade = 0.3f;	// fades out over this part of the half height towards top and bottom (0: hard)
 	// The angle between a surface's normal and the box's +y (radians, up to pi / 2): full up to

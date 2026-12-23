@@ -12,6 +12,8 @@
 //   TEXCOORD4  decal x, z -> uv: scale in xy, offset in zw
 //   TEXCOORD5  the angle fade: saturate(cos * x + y)
 //   COLOR0     the tint, a: the opacity
+// NUCLEUS_RELIEF (nucleus_decal_relief.vcg): also the box's x and z axes in view space as
+// TEXCOORD6 (w: the relief's strength) and TEXCOORD7.
 void main(float3 position : POSITION,
 		  uniform float4x4 modelViewProj,
 		  uniform float4 decalSize,
@@ -20,6 +22,12 @@ void main(float3 position : POSITION,
 		  uniform float4 decalFade,
 		  uniform float4 uvTransform,
 		  uniform float4 materialDiffuse,
+#ifdef NUCLEUS_RELIEF
+		  uniform float4 decalAxisX,
+		  uniform float4 decalAxisZ,
+		  out float4 oAxisX : TEXCOORD6,
+		  out float3 oAxisZ : TEXCOORD7,
+#endif
 		  out float4 oPosition : POSITION,
 		  out float4 oColor : COLOR0,
 		  out float3 oScreen : TEXCOORD0,
@@ -38,4 +46,8 @@ void main(float3 position : POSITION,
 	oScale = decalScale;
 	oUv = float4(decalScale.xz * 0.5f * uvTransform.xy, uvTransform.xy * 0.5f + uvTransform.zw);
 	oFade = decalFade.yz;
+#ifdef NUCLEUS_RELIEF
+	oAxisX = decalAxisX;
+	oAxisZ = decalAxisZ.xyz;
+#endif
 }

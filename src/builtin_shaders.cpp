@@ -6,6 +6,16 @@
 #include "nucleus_bloom_blur_fpo.h"
 #include "nucleus_decal_fpo.h"
 #include "nucleus_decal_vpo.h"
+#include "nucleus_decal_relief_fpo.h"
+#include "nucleus_decal_relief_packed_fpo.h"
+#include "nucleus_decal_relief_vpo.h"
+#include "nucleus_lit_env_relief_fpo.h"
+#include "nucleus_lit_env_relief_packed_fpo.h"
+#include "nucleus_lit_relief_fpo.h"
+#include "nucleus_lit_relief_packed_fpo.h"
+#include "nucleus_lit_skinned_spot_screen_vpo.h"
+#include "nucleus_lit_spot_relief_fpo.h"
+#include "nucleus_lit_spot_screen_vpo.h"
 #include "nucleus_unlit_soft_fpo.h"
 #include "nucleus_unlit_soft_vpo.h"
 #include "nucleus_bloom_down_fpo.h"
@@ -180,8 +190,46 @@ Result load(ShaderProgram &program, Id id)
 		return program.load("unlit_soft", nucleus_unlit_soft_vpo, nucleus_unlit_soft_fpo);
 	case Id::Decal:
 		return program.load("decal", nucleus_decal_vpo, nucleus_decal_fpo);
+	case Id::DecalRelief:
+		return program.load("decal_relief", nucleus_decal_relief_vpo, nucleus_decal_relief_fpo);
+	case Id::DecalReliefPacked:
+		return program.load("decal_relief_packed", nucleus_decal_relief_vpo, nucleus_decal_relief_packed_fpo);
+	case Id::LitRelief:
+		return program.load("lit_relief", nucleus_lit_vpo, nucleus_lit_relief_fpo);
+	case Id::LitReliefSkinned:
+		return program.load("lit_relief_skinned", nucleus_lit_skinned_vpo, nucleus_lit_relief_fpo);
+	case Id::LitEnvRelief:
+		return program.load("lit_env_relief", nucleus_lit_vpo, nucleus_lit_env_relief_fpo);
+	case Id::LitEnvReliefSkinned:
+		return program.load("lit_env_relief_skinned", nucleus_lit_skinned_vpo, nucleus_lit_env_relief_fpo);
+	case Id::LitReliefPacked:
+		return program.load("lit_relief_packed", nucleus_lit_vpo, nucleus_lit_relief_packed_fpo);
+	case Id::LitReliefPackedSkinned:
+		return program.load("lit_relief_packed_skinned", nucleus_lit_skinned_vpo, nucleus_lit_relief_packed_fpo);
+	case Id::LitEnvReliefPacked:
+		return program.load("lit_env_relief_packed", nucleus_lit_vpo, nucleus_lit_env_relief_packed_fpo);
+	case Id::LitEnvReliefPackedSkinned:
+		return program.load("lit_env_relief_packed_skinned", nucleus_lit_skinned_vpo,
+							nucleus_lit_env_relief_packed_fpo);
+	case Id::LitSpotRelief:
+		return program.load("lit_spot_relief", nucleus_lit_spot_screen_vpo, nucleus_lit_spot_relief_fpo);
+	case Id::LitSpotReliefSkinned:
+		return program.load("lit_spot_relief_skinned", nucleus_lit_skinned_spot_screen_vpo,
+							nucleus_lit_spot_relief_fpo);
 	}
 	return Result::ErrInvalidArgument;
+}
+
+ReliefTwin reliefTwin(const ShaderProgram &program)
+{
+	const void *fp = program.fragmentProgram();
+	if (fp == nucleus_lit_fpo || fp == nucleus_lit_nm_fpo)
+		return ReliefTwin::Lit;
+	if (fp == nucleus_lit_env_fpo || fp == nucleus_lit_env_nm_fpo)
+		return ReliefTwin::LitEnv;
+	if (fp == nucleus_lit_spot_fpo || fp == nucleus_lit_spot_nm_fpo)
+		return ReliefTwin::LitSpot;
+	return ReliefTwin::None;
 }
 
 } // namespace BuiltinShaders

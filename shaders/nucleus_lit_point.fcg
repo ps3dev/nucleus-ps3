@@ -14,8 +14,13 @@
 // to patch per light); it multiplies the material's diffuse colour as in the base pass.
 // NUCLEUS_NORMAL_MAP (nucleus_lit_point_nm.fcg): the normal from the normal map
 // (nucleus_normal_map.cgh).
+// NUCLEUS_GBUFFER_NORMAL (nucleus_lit_spot_relief.fcg): the normal from the G-buffer
+// (nucleus_gbuffer_normal.cgh).
 
 #include "nucleus_normal_map.cgh"
+#ifdef NUCLEUS_GBUFFER_NORMAL
+#include "nucleus_gbuffer_normal.cgh"
+#endif
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
@@ -34,12 +39,18 @@ void main(float3 viewPos : TEXCOORD0,
 		  float3 bitangent : TEXCOORD7,
 		  uniform sampler2D normalMap,
 #endif
+#ifdef NUCLEUS_GBUFFER_NORMAL
+		  float3 screen : TEXCOORD6,
+		  uniform sampler2D normalBuffer,
+#endif
 		  uniform sampler2D diffuseMap,
 		  out float4 oColor : COLOR0)
 {
 	float2 uv = uvs.xy;
 	float shininess = uvs.z;
-#ifdef NUCLEUS_NORMAL_MAP
+#if defined(NUCLEUS_GBUFFER_NORMAL)
+	float3 n = nucleusGBufferNormal(screen, normalBuffer);
+#elif defined(NUCLEUS_NORMAL_MAP)
 	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
 #else
 	float3 n = normalize(normal);

@@ -1,0 +1,4 @@
+// nucleus_lit_spot.vcg for nucleus_lit_spot_relief.fcg: also the pixel's position as TEXCOORD6.
+#define NUCLEUS_SPOT
+#define NUCLEUS_SPOT_SCREEN
+#include "nucleus_lit.vcg"

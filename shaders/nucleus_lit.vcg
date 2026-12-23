@@ -18,7 +18,8 @@
 // NUCLEUS_SPOT (nucleus_lit_spot.vcg, for the spot light pass): also the cone (lightSpot) as
 // TEXCOORD2, and the spot shadow map's coordinate as TEXCOORD8: the rows spotShadowX-W take
 // view space to the map (projective; (0, 0, 0, 1) without a shadow), spotShadowParams.x is the
-// normal offset per unit of distance from the light.
+// normal offset per unit of distance from the light. NUCLEUS_SPOT_SCREEN (nucleus_lit_spot_screen.vcg):
+// and the pixel's position (above) as TEXCOORD6.
 void main(float3 position : POSITION,
 		  float3 normal : NORMAL,
 		  float4 color : COLOR0,
@@ -44,6 +45,9 @@ void main(float3 position : POSITION,
 		  uniform float4 spotShadowParams,
 		  out float4 oLightSpot : TEXCOORD2,
 		  out float4 oShadow : TEXCOORD8,
+#ifdef NUCLEUS_SPOT_SCREEN
+		  out float3 oScreen : TEXCOORD6,
+#endif
 #else
 		  out float3 oScreen : TEXCOORD2,
 #endif
@@ -80,7 +84,7 @@ void main(float3 position : POSITION,
 	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
 #endif
 	oUv = float4(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w, envLod.x);
-#ifndef NUCLEUS_SPOT
+#if !defined(NUCLEUS_SPOT) || defined(NUCLEUS_SPOT_SCREEN)
 	oScreen = float3((oPosition.w + oPosition.x) * 0.5f, (oPosition.w - oPosition.y) * 0.5f, oPosition.w);
 #endif
 }

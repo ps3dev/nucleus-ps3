@@ -29,8 +29,13 @@
 // times the material's specular colour.
 // NUCLEUS_NORMAL_MAP (nucleus_lit_nm.fcg): the normal from the normal map; the shadow lookup
 // keeps the interpolated one (nucleus_normal_map.cgh).
+// NUCLEUS_GBUFFER_NORMAL (nucleus_lit_relief.fcg and its twins): the normal from the G-buffer
+// (nucleus_gbuffer_normal.cgh), again except for the shadow lookup.
 
 #include "nucleus_normal_map.cgh"
+#ifdef NUCLEUS_GBUFFER_NORMAL
+#include "nucleus_gbuffer_normal.cgh"
+#endif
 
 void main(float3 viewPos : TEXCOORD0,
 		  float3 normal : TEXCOORD1,
@@ -42,6 +47,9 @@ void main(float3 viewPos : TEXCOORD0,
 		  float3 tangent : TEXCOORD6,
 		  float3 bitangent : TEXCOORD7,
 		  uniform sampler2D normalMap,
+#endif
+#ifdef NUCLEUS_GBUFFER_NORMAL
+		  uniform sampler2D normalBuffer,
 #endif
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D lightBuffer,
@@ -70,7 +78,9 @@ void main(float3 viewPos : TEXCOORD0,
 {
 	float2 uv = uvs.xy;
 	float shininess = uvs.z;
-#ifdef NUCLEUS_NORMAL_MAP
+#if defined(NUCLEUS_GBUFFER_NORMAL)
+	float3 n = nucleusGBufferNormal(screen, normalBuffer);
+#elif defined(NUCLEUS_NORMAL_MAP)
 	float3 n = nucleusMapNormal(normal, tangent, bitangent, uv, normalMap);
 #else
 	float3 n = normalize(normal);
@@ -82,7 +92,9 @@ void main(float3 viewPos : TEXCOORD0,
 	float d = -viewPos.z;
 	float3 past = step(shadowSplits.xyz, float3(d, d, d));	// beyond splits 1, 2, 3
 	float4 c = shadowCascade0 + past.x * shadowCascade1 + past.y * shadowCascade2 + past.z * shadowCascade3;
-#ifdef NUCLEUS_NORMAL_MAP
+#if defined(NUCLEUS_GBUFFER_NORMAL)
+	float4 p = float4(viewPos + normalize(normal) * c.w, 1.0f);
+#elif defined(NUCLEUS_NORMAL_MAP)
 	float4 p = float4(viewPos + normal * c.w, 1.0f);
 #else
 	float4 p = float4(viewPos + n * c.w, 1.0f);

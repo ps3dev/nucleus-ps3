@@ -150,7 +150,31 @@ enum class Id {
 	//   uses modelViewProj, materialDiffuse, uvTransform, decalSize, decalCamera, decalScale,
 	//   decalFade, diffuseMap, depthBuffer
 	Decal,
+	// ... with a normal map (Decal::normalMap), drawn into the G-buffer it reads (normalBuffer):
+	// tilts the normals stored there. Packed: DeferredSpu's.
+	//   uses as Decal, but normalMap for diffuseMap, and decalAxisX, decalAxisZ, normalBuffer
+	DecalRelief,
+	DecalReliefPacked,
+	// Lit, LitEnv and LitSpot with the normal from the G-buffer (normalBuffer), for the deferred
+	// objects under such a decal; normal-mapped materials too (it is in the stored normal).
+	// Packed and LitSpotRelief: DeferredSpu's G-buffer.
+	//   uses as their plain twins, and normalBuffer
+	LitRelief,
+	LitReliefSkinned,
+	LitEnvRelief,
+	LitEnvReliefSkinned,
+	LitReliefPacked,
+	LitReliefPackedSkinned,
+	LitEnvReliefPacked,
+	LitEnvReliefPackedSkinned,
+	LitSpotRelief,
+	LitSpotReliefSkinned,
 };
+
+// Which relief shader stands in for a program: by its fragment program, so for Lit, LitEnv and
+// LitSpot with their normal-mapped and skinned twins; None for every other one.
+enum class ReliefTwin { None, Lit, LitEnv, LitSpot };
+ReliefTwin reliefTwin(const ShaderProgram &program);
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).
 Result load(ShaderProgram &program, Id id);

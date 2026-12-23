@@ -123,6 +123,8 @@ struct SceneStats {
 	f32 gpuParticlesMs = -1.0f;	// GPU time of the particle systems' quads (part of the total)
 	f32 gpuDecalsMs = -1.0f;	// GPU time of the decals (part of the total)
 	u32 decals = 0;				// decals drawn (in view)
+	u32 reliefDecals = 0;		// ... with relief, drawn into the G-buffer (in gpuGBufferMs)
+	u32 reliefDraws = 0;		// objects under those, drawn with the G-buffer's normal
 	f32 spuAoMs = -1.0f;		// SPU time of the AO jobs (setAmbientOcclusion), summed; -1: none ran
 };
 
@@ -342,6 +344,7 @@ private:
 		u32 palette;	// skinned: first row in palette_
 		u32 jointCount;	// 0: not skinned
 		bool deferred;	// lit through the G-buffer and light buffer
+		bool relief;	// ... and under a decal with relief: takes the G-buffer's normal
 	};
 
 	void link(SceneNode *node, SceneNode *parent);
@@ -481,12 +484,27 @@ private:
 	u32 baseDepthFunc_ = GCM_LESS;		// the base pass's depth test (LEQUAL after a G-buffer)
 	void drawBackground(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
 	void drawParticles(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
+	// What both decal shaders take: decalSize, decalCamera, decalScale, decalFade.
+	struct DecalShader {
+		ShaderProgram program;
+		rsxProgramConst *consts[4] = {};
+		s32 depthUnit = -1;
+	};
+	static Result loadDecalShader(DecalShader &shader, u32 id);
+	void beginDecals(Renderer &renderer, DecalShader &shader);
+	void endDecals(Renderer &renderer);
+	void setDecal(gcmContextData *ctx, const DecalShader &shader, const Decal &decal, const Camera &camera) const;
+	void prepareRelief(const class Frustum &frustum);
+	bool underRelief(const Point3 &centre, f32 radius) const;
+	void drawDecalRelief(Renderer &renderer, const Camera &camera);
+	ShaderProgram *reliefShader(ShaderProgram *shader, const DrawItem &item);
+
 	const Decal *decals_[kMaxDecals] = {};
 	u32 decalCount_ = 0;
 	Mesh decalBox_;					// a unit cube
-	ShaderProgram decalShader_;		// Decal; not valid: no decals
-	rsxProgramConst *decalConsts_[4] = {};	// decalSize, decalCamera, decalScale, decalFade
-	s32 decalDepthUnit_ = -1;
+	DecalShader decalShader_;		// Decal; not valid: no decals
+	const Decal *relief_[kMaxDecals] = {};	// this frame's decals with relief, in view
+	u32 reliefCount_ = 0;
 	ShaderProgram skyShader_;	// Sky
 	rsxProgramConst *skyMatrix_ = nullptr;
 	rsxProgramConst *skyParams_ = nullptr;
@@ -511,6 +529,8 @@ private:
 		Texture normal;		// G-buffer: normal (its length: shininess), alpha
 		Texture lightBuffer;	// point light sum
 		ShaderProgram gbuffer[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
+		DecalShader reliefDecal;
+		ShaderProgram relief[4];	// base pass from the stored normal: + 1: skinned, + 2: environment
 		ShaderProgram lightShader;
 		ShaderProgram spotShader;	// lightShader for spot lights (same texture units)
 		ShaderProgram spotShadowShader;	// ... for shadowed spot lights
@@ -529,6 +549,9 @@ private:
 		ShaderProgram clearPackedShader;	// clears it (no clear command for float targets)
 		ShaderProgram lightPackedShader;	// the GPU's light pass from it (setSpuLightsOnGpu, debug)
 		ShaderProgram spotPackedShader;		// ... for spot lights
+		DecalShader reliefDecalPacked;
+		ShaderProgram reliefPacked[4];	// as relief
+		ShaderProgram reliefSpot[2];	// the shadowed spots' forward pass; + 1: skinned
 		s32 packedUnit = -1;
 		bool spuReady = false;
 		// The light job, on the application's queue. Its descriptors, light lists and counters

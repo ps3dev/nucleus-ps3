@@ -168,6 +168,7 @@ Result ShaderProgram::finishSetup()
 	standard_.deferredParams = fragmentConst("deferredParams");
 	standard_.lightBuffer = textureUnit("lightBuffer");
 	standard_.aoBuffer = textureUnit("aoBuffer");
+	standard_.normalBuffer = textureUnit("normalBuffer");
 	standard_.shadowX = fragmentConst("shadowX");
 	standard_.shadowY = fragmentConst("shadowY");
 	standard_.shadowZ = fragmentConst("shadowZ");

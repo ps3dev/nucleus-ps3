@@ -1,0 +1,6 @@
+// nucleus_lit_spot.fcg with the normal from the packed G-buffer (nucleus_gbuffer_normal.cgh): only
+// DeferredSpu draws forward passes over deferred objects, for the shadowed spot lights.
+#define NUCLEUS_GBUFFER_PACKED
+#define NUCLEUS_GBUFFER_NORMAL
+#define NUCLEUS_SPOT
+#include "nucleus_lit_point.fcg"

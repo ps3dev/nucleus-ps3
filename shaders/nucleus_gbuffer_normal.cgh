@@ -1,0 +1,18 @@
+// The surface's normal from the G-buffer, for the lit variants built with NUCLEUS_GBUFFER_NORMAL
+// defined (the *_relief shaders): objects under a decal with relief (Decal::normalMap), which
+// writes its bumps into the G-buffer. So every light sees them, not only those the light pass
+// or the SPUs add. The stored normal has the material's normal map in it already.
+// screen: the pixel's position, projective, 0..1, top down (nucleus_lit.vcg).
+// NUCLEUS_GBUFFER_PACKED: from DeferredSpu's packed G-buffer (nucleus_gbuffer_packed.cgh).
+
+#include "nucleus_gbuffer_packed.cgh"
+
+float3 nucleusGBufferNormal(float3 screen, sampler2D normalBuffer)
+{
+	float4 g = tex2Dproj(normalBuffer, screen);
+#ifdef NUCLEUS_GBUFFER_PACKED
+	return nucleusOctDecode(g.yz);
+#else
+	return normalize(g.xyz - 0.5f);	// its length holds the shininess
+#endif
+}

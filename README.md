@@ -530,11 +530,29 @@ scene.addDecal(&scorch);                   // up to 64; change it freely between
   axis (`fadeStart`, `fadeEnd`), so nothing smears down a wall. The surface's normal comes from
   the depth buffer; single pixels along the edges of objects in front can miss the decal.
 - Moving objects passing through the box get it too.
+- `normalMap` gives it relief: cracks and dents that catch the light of every lamp and the sun, in
+  `Deferred` and `DeferredSpu` (`Forward` stores no normals and draws only the texture). `relief` sets
+  the strength; without a `texture` the decal is relief only.
 
-The shader takes 23 fragment cycles on each pixel the box covers. camera_demo's five decals (scorch
+```cpp
+Decal crack;
+crack.position = Point3(2, -1, 3);
+crack.size = Vector3(3, 0.4f, 3);
+crack.texture = &crackTexture;             // the dark core; may be nullptr
+crack.normalMap = &crackNormals;           // flat along its borders (Textures::createNormalMap)
+scene.addDecal(&crack);
+```
+
+The relief goes into the G-buffer's normals, on top of the surface's own normal map. Objects
+touched by such a decal then take their normal from there in the later passes too; that works
+for the built-in `Lit` shaders, while materials with shaders of their own get it only from the
+light buffer's lights.
+
+The shader takes 23 fragment cycles on each pixel the box covers. camera_demo's first five decals (scorch
 marks around the sparks, a ring painted over a cube's edge) cost 0.03 ms (field) to 0.11 ms (fence)
-of GPU time (`SceneStats::gpuDecalsMs`). Select + Circle toggles them, `--no-decals` starts
-without them.
+of GPU time (`SceneStats::gpuDecalsMs`). Relief takes another 27 cycles on those pixels;
+two cracks and a patch of dents cost about 0.3 ms in all (row view, `DeferredSpu`). Select + Circle toggles them, `--no-decals`
+starts without them, `--no-relief` leaves them flat.
 
 ### Particles
 

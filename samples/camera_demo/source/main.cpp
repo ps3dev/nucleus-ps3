@@ -63,7 +63,8 @@
 //   off the floor (a collision plane) and, in deferred-spu, off whatever the camera sees (the
 //   G-buffer copy); --no-collision leaves the latter out.
 //   Decals (Scene::addDecal): scorch marks where the sparks land, and a painted ring over the edge
-//   of a cube in the field. Select + Circle toggles them; --no-decals starts without them.
+//   of a cube in the field; cracks and dents in the floor, with relief in the deferred modes.
+//   Select + Circle toggles them; --no-decals starts without them, --no-relief leaves them flat.
 //   --half-lights: deferred-spu lights at half resolution (Scene::setHalfResolutionLights).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
@@ -177,6 +178,7 @@ public:
 	void setNoAo() { aoOn_ = false; }
 	void setNoParticles() { particlesOn_ = false; }
 	void setNoDecals() { decalsOn_ = false; }
+	void setNoRelief() { relief_ = false; }
 	void setHardParticles() { softParticles_ = false; }
 	void setUnlitParticles() { unlitParticles_ = true; }
 	void setNoSceneCollision() { sceneCollision_ = false; }
@@ -197,6 +199,10 @@ public:
 	{
 		for (Decal &d : decals_)
 			d.visible = decalsOn_;
+		for (Decal &d : reliefDecals_) {
+			d.visible = decalsOn_;
+			d.relief = relief_ ? 1.0f : 0.0f;
+		}
 	}
 
 	// Scorch marks under the fountain of sparks and where some land, and a red ring painted across
@@ -250,6 +256,99 @@ public:
 		ring.color = Color(0.9f, 0.08f, 0.05f, 0.9f);
 		for (const Decal &d : decals_)
 			scene_.addDecal(&d);
+		return initReliefDecals();
+	}
+
+	// Two cracks in the floor, dark and with relief, and a patch of dents with relief only.
+	Result initReliefDecals()
+	{
+		constexpr s32 kSize = 512;
+		constexpr u32 kPixels = kSize * kSize;
+		f32 *heights = static_cast<f32 *>(malloc(kPixels * sizeof(f32)));
+		u32 *pixels = static_cast<u32 *>(malloc(kPixels * sizeof(u32)));
+		Result r = heights && pixels ? Result::Ok : Result::ErrOutOfMemory;
+		if (ok(r)) {
+			// Grooves wandering outwards from the middle, narrowing, with side branches; all of it
+			// inside the border, where the map must be flat. Sloping sides, dark only along the
+			// bottom, so that the slopes show the light.
+			std::fill(heights, heights + kPixels, 0.0f);
+			std::fill(pixels, pixels + kPixels, 0x0c0a08u);
+			u32 seed = 7;
+			const auto random = [&seed]() {	// -1..1
+				seed = seed * 1664525u + 1013904223u;
+				return static_cast<f32>(seed >> 16) / 32767.5f - 1.0f;
+			};
+			const auto crack = [&](f32 x, f32 y, f32 angle, f32 length, f32 width) {
+				f32 turn = 0.0f;
+				for (f32 t = 0.0f; t < length; t += 1.0f) {
+					if (static_cast<s32>(t) % 14 == 0)
+						turn = random() * 0.9f;
+					x += cosf(angle + turn);
+					y += sinf(angle + turn);
+					const f32 w = 3.0f + width * (1.0f - t / length);
+					const s32 reach = static_cast<s32>(w) + 1;
+					const s32 cx = static_cast<s32>(x), cy = static_cast<s32>(y);
+					for (s32 py = std::max(cy - reach, 8); py <= std::min(cy + reach, kSize - 9); ++py) {
+						for (s32 px = std::max(cx - reach, 8); px <= std::min(cx + reach, kSize - 9); ++px) {
+							const f32 dx = static_cast<f32>(px) - x, dy = static_cast<f32>(py) - y;
+							const f32 depth = 1.0f - sqrtf(dx * dx + dy * dy) / w;	// 1 at the bottom
+							if (depth <= 0.0f)
+								continue;
+							f32 &h = heights[py * kSize + px];
+							h = std::min(h, -depth * w);
+							const u32 alpha = static_cast<u32>(std::min(std::max(depth * 2.5f - 1.25f, 0.0f), 1.0f) * 230.0f);
+							u32 &pixel = pixels[py * kSize + px];
+							pixel = std::max(pixel >> 24, alpha) << 24 | 0x0c0a08u;
+						}
+					}
+				}
+			};
+			for (u32 i = 0; i < 7; ++i) {
+				const f32 a = static_cast<f32>(i) * 0.9f + random() * 0.3f, half = kSize * 0.5f;
+				crack(half, half, a, 190.0f + 40.0f * random(), 13.0f);
+				const f32 from = 70.0f + 25.0f * random();
+				crack(half + cosf(a) * from, half + sinf(a) * from, a + (i % 2 ? 0.8f : -0.8f), 90.0f, 7.0f);
+			}
+			r = Textures::createNormalMap(crackNormalTex_, heights, kSize, kSize, 1.0f);
+			if (ok(r))
+				r = crackTex_.create(pixels, kSize, kSize);
+		}
+		if (ok(r)) {
+			// Round dents: bowls with a raised rim.
+			static const f32 kDents[6][3] = {	// x, y, radius
+				{ 0.35f, 0.38f, 0.17f }, { 0.68f, 0.3f, 0.12f }, { 0.62f, 0.66f, 0.2f },
+				{ 0.27f, 0.72f, 0.11f }, { 0.47f, 0.13f, 0.07f }, { 0.85f, 0.52f, 0.07f },
+			};
+			for (s32 y = 0; y < kSize; ++y) {
+				for (s32 x = 0; x < kSize; ++x) {
+					f32 h = 0.0f;
+					for (const f32 *d : kDents) {
+						const f32 dx = static_cast<f32>(x) / kSize - d[0], dy = static_cast<f32>(y) / kSize - d[1];
+						const f32 t = (dx * dx + dy * dy) / (d[2] * d[2]);
+						if (t < 1.0f)
+							h += d[2] * kSize * (1.0f - t) * (1.0f - t) * (1.6f * t - 0.4f);
+					}
+					heights[y * kSize + x] = h;
+				}
+			}
+			r = Textures::createNormalMap(dentNormalTex_, heights, kSize, kSize, 1.0f);
+		}
+		free(heights);
+		free(pixels);
+		if (!ok(r))
+			return r;
+		static const f32 kPlaces[kReliefDecals][4] = {	// x, z, size, turn
+			{ 2.6f, 3.6f, 3.4f, 0.0f }, { 3.6f, -2.0f, 2.4f, 2.0f }, { 1.2f, 7.6f, 2.6f, 0.5f },
+		};
+		for (u32 i = 0; i < kReliefDecals; ++i) {
+			Decal &d = reliefDecals_[i];
+			d.position = Point3(kPlaces[i][0], -1.0f, kPlaces[i][1]);
+			d.size = Vector3(kPlaces[i][2], 0.4f, kPlaces[i][2]);
+			d.orientation = Quat::rotationY(kPlaces[i][3]);
+			d.texture = i < 2 ? &crackTex_ : nullptr;
+			d.normalMap = i < 2 ? &crackNormalTex_ : &dentNormalTex_;
+			scene_.addDecal(&d);
+		}
 		return Result::Ok;
 	}
 
@@ -631,6 +730,9 @@ protected:
 		particleTex_.release();
 		scorchTex_.release();
 		ringTex_.release();
+		crackTex_.release();
+		crackNormalTex_.release();
+		dentNormalTex_.release();
 		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
 		gridNormalTex_.release();
@@ -988,7 +1090,8 @@ protected:
 						 sparks_.sceneTimeouts() ? "  TIMEOUTS" : "");
 		else
 			y = t.print(0, y, "particles: off");
-		y = t.printf(0, y, "decals: %u drawn, %.2f ms GPU time", st.decals, st.gpuDecalsMs > 0.0f ? st.gpuDecalsMs : 0.0f);
+		y = t.printf(0, y, "decals: %u drawn, %.2f ms GPU time; %u with relief, over %u objects", st.decals,
+					 st.gpuDecalsMs > 0.0f ? st.gpuDecalsMs : 0.0f, st.reliefDecals, st.reliefDraws);
 #else
 		// The stats and times are measured in debug builds only: just the mode.
 		y = t.print(0, y, scene_.lightingMode() == LightingMode::Forward	 ? "FORWARD"
@@ -1347,7 +1450,13 @@ private:
 	Decal decals_[kDecals];
 	Texture scorchTex_;
 	Texture ringTex_;
+	static constexpr u32 kReliefDecals = 3;
+	Decal reliefDecals_[kReliefDecals];
+	Texture crackTex_;
+	Texture crackNormalTex_;
+	Texture dentNormalTex_;
 	bool decalsOn_ = true;
+	bool relief_ = true;
 	Material sparkMat_;
 	Material smokeMat_;
 	Texture gridTex_;
@@ -1462,6 +1571,8 @@ int main(int argc, const char **argv)
 			demo.setNoParticles();
 		else if (strcmp(argv[i], "--no-decals") == 0)
 			demo.setNoDecals();
+		else if (strcmp(argv[i], "--no-relief") == 0)
+			demo.setNoRelief();
 		else if (strcmp(argv[i], "--hard-particles") == 0)
 			demo.setHardParticles();
 		else if (strcmp(argv[i], "--unlit-particles") == 0)
