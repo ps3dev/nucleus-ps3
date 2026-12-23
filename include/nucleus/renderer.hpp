@@ -228,13 +228,13 @@ public:
 	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
 	// work (after waiting for the back buffer, before the flip); a split frame (splitFrame) also
 	// gets kGpuMarkSplit at the end of its first part and kGpuMarkResume at the start of its
-	// second. Marks 1-6 and 10-13 are free to use (Scene uses 1-6 and 10, PostProcess 12 and
-	// 13). Between marks of the two parts of a split frame lies the next frame's first part.
+	// second. Marks 1-6 and 10-15 are free to use (Scene uses 1-6, 10, 11, 14 and 15, PostProcess
+	// 12 and 13). Between marks of the two parts of a split frame lies the next frame's first part.
 	// gpuFrameMs() is the frame's own work, split or not; gpuIdleMs() the time the GPU had
 	// nothing to do before it began (from the end of the work before: waiting for the back
 	// buffer to leave the screen, or for commands).
 	// NUCLEUS_DEBUG builds only: otherwise gpuMark does nothing and gpuMs returns -1.
-	static constexpr u32 kGpuMarks = 14;
+	static constexpr u32 kGpuMarks = 16;
 	static constexpr u32 kGpuMarkFrameStart = 0;
 	static constexpr u32 kGpuMarkSplit = 7;
 	static constexpr u32 kGpuMarkResume = 8;

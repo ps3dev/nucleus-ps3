@@ -1,0 +1,30 @@
+// Decals (BuiltinShaders::Decal): what the decal multiplies the lit surface behind the box's back
+// face with: 1 outside the box, the texture times the tint inside, blended by alpha. The depth
+// buffer is read as A8R8G8B8 (Renderer::bindDepthTexture). Inputs: nucleus_decal.vcg.
+void main(float4 color : COLOR0,
+		  float3 screen : TEXCOORD0,
+		  float4 ray : TEXCOORD1,
+		  float4 camera : TEXCOORD2,
+		  float4 scale : TEXCOORD3,
+		  float4 uvScale : TEXCOORD4,
+		  float2 fade : TEXCOORD5,
+		  uniform sampler2D diffuseMap,
+		  uniform sampler2D depthBuffer,
+		  out float4 oColor : COLOR0)
+{
+	const float4 z = tex2Dproj(depthBuffer, screen);
+	const float d = dot(z.arg, float3(65536.0f * 255.0f / 16777215.0f, 256.0f * 255.0f / 16777215.0f,
+									 255.0f / 16777215.0f));
+	const float3 p = camera.xyz + ray.xyz * (scale.w / ((d + camera.w) * screen.z));
+
+	// The surface's normal from the position's change to the next pixels, turned to the camera:
+	// the decal lies on surfaces facing its +y, not on walls (it would smear down them) or undersides.
+	const float3 n = cross(ddx(p), ddy(p));
+	const float up = (dot(n, ray.xyz) < 0.0f ? n.y : -n.y) / sqrt(dot(n, n) + 1e-30f);
+
+	const float3 q = abs(p * scale.xyz);	// 1 at the box's faces
+	const float inside = max(q.x, q.z) < 1.0f ? 1.0f : 0.0f;
+	const float4 t = tex2D(diffuseMap, p.xz * uvScale.xy + uvScale.zw) * color;
+	const float a = t.a * inside * saturate((1.0f - q.y) * ray.w) * saturate(up * fade.x + fade.y);
+	oColor = float4(lerp(float3(1.0f, 1.0f, 1.0f), t.rgb, a), 1.0f);
+}

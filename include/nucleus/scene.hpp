@@ -19,6 +19,7 @@ struct NucleusLightCounters;
 namespace nucleus {
 
 class Camera;
+struct Decal;
 class Material;
 class Mesh;
 class ParticleSystem;
@@ -104,7 +105,7 @@ struct SceneStats {
 	f32 gpuGBufferMs = -1.0f;	// G-buffer pass (DeferredSpu: with the copy into main memory)
 	f32 gpuCopyMs = -1.0f;		// DeferredSpu: the G-buffer's copy into main memory
 	f32 gpuLightsMs = -1.0f;	// deferred light pass
-	f32 gpuShadingMs = -1.0f;	// base pass and forward light passes
+	f32 gpuShadingMs = -1.0f;	// base pass, forward light passes, decals, blended objects, particles
 	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
 	f32 gpuShadowMs = -1.0f;	// the shadow maps (part of gpuShadingMs; Deferred: the spot maps in gpuGBufferMs)
 	f32 gpuLightPassesMs = -1.0f;	// the forward light passes after the base pass (part of gpuShadingMs)
@@ -120,6 +121,8 @@ struct SceneStats {
 	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
 	f32 spuWaitMs = -1.0f;		// time the jobs waited for the G-buffer, summed (about)
 	f32 gpuParticlesMs = -1.0f;	// GPU time of the particle systems' quads (part of the total)
+	f32 gpuDecalsMs = -1.0f;	// GPU time of the decals (part of the total)
+	u32 decals = 0;				// decals drawn (in view)
 	f32 spuAoMs = -1.0f;		// SPU time of the AO jobs (setAmbientOcclusion), summed; -1: none ran
 };
 
@@ -142,8 +145,9 @@ enum class LightingMode : u8 {
 // matrices of skinned draws -> sort draws into layers: opaque, then alpha-tested (both by shader, material,
 // front-to-back depth), then blended (back to front only) -> base pass: draw, binding each
 // shader and material once per run; a shader that declares the ambient / directional light
-// constants gets them each frame right before it is bound -> point light passes (opaque and
-// alpha-tested objects only).
+// constants gets them each frame right before it is bound; the opaque and alpha-tested layers
+// first -> point light passes (those objects only) -> decals -> the background, the blended layer
+// and the particles over all of it.
 //
 // Point lights (multi-pass forward): for each enabled point light whose sphere is in view, the
 // objects its sphere reaches are drawn again with their material's lightShader, blended
@@ -308,6 +312,13 @@ public:
 	bool addParticles(ParticleSystem *system);
 	void removeParticles(ParticleSystem *system);
 
+	// Decals (nucleus/decal.hpp): drawn over the lit opaque and alpha-tested objects, before the
+	// blended ones, in the order added, up to kMaxDecals. Not owned: change them freely between
+	// frames, remove one before it goes. False when full or already added.
+	static constexpr u32 kMaxDecals = 64;
+	bool addDecal(const Decal *decal);
+	void removeDecal(const Decal *decal);
+
 	// Lights for every lit shader the scene draws; change them freely between frames.
 	Lighting &lighting() { return lighting_; }
 	const Lighting &lighting() const { return lighting_; }
@@ -347,7 +358,10 @@ private:
 	bool spotCaster(const Point3 &centre, f32 radius) const;
 	static void skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius);
 	static void writePalette(const SceneNode *node, const Mesh &mesh, Vector4 *rows);
-	void drawQueue(Renderer &renderer, const Camera &camera);
+	// The base pass: the opaque and alpha-tested layers, or (blended) what goes over them once
+	// they are lit: the background, the blended layer, the particles.
+	void drawQueue(Renderer &renderer, const Camera &camera, bool blended);
+	void drawDecals(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
 	void drawLightPasses(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
 	void drawGBuffer(Renderer &renderer, const Camera &camera);
 	void drawDeferredLights(Renderer &renderer, const Camera &camera, const class Frustum &frustum);
@@ -467,6 +481,12 @@ private:
 	u32 baseDepthFunc_ = GCM_LESS;		// the base pass's depth test (LEQUAL after a G-buffer)
 	void drawBackground(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
 	void drawParticles(Renderer &renderer, MaterialState &state, const Matrix4 &view, const Matrix4 &projection);
+	const Decal *decals_[kMaxDecals] = {};
+	u32 decalCount_ = 0;
+	Mesh decalBox_;					// a unit cube
+	ShaderProgram decalShader_;		// Decal; not valid: no decals
+	rsxProgramConst *decalConsts_[4] = {};	// decalSize, decalCamera, decalScale, decalFade
+	s32 decalDepthUnit_ = -1;
 	ShaderProgram skyShader_;	// Sky
 	rsxProgramConst *skyMatrix_ = nullptr;
 	rsxProgramConst *skyParams_ = nullptr;

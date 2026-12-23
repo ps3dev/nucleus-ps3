@@ -145,6 +145,11 @@ enum class Id {
 	// (Renderer::bindDepthTexture) and softParams for a particle system's material.
 	//   uses as Unlit, and softParams, depthBuffer
 	UnlitSoft,
+	// Decals, used by Scene::addDecal: on the back faces of the decal's box (a unit cube), the
+	// surface behind them from depthBuffer (Renderer::bindDepthTexture), multiplied by diffuseMap.
+	//   uses modelViewProj, materialDiffuse, uvTransform, decalSize, decalCamera, decalScale,
+	//   decalFade, diffuseMap, depthBuffer
+	Decal,
 };
 
 // Sets up program with the built-in shader (ShaderProgram::load on the linked-in binaries).

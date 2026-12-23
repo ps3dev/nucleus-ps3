@@ -509,6 +509,33 @@ Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky
 reflection, its ambient light and the fog. `--no-post`, `--no-bloom`, `--fxaa`, `--no-sky` and
 `--no-fog` set how it starts.
 
+### Decals
+
+A `Decal` projects a texture onto whatever opaque surfaces lie inside its box: scorch marks, dirt,
+cracks, stains.
+
+```cpp
+Decal scorch;                              // yours: keep it while it is in the scene
+scorch.position = Point3(0, -1, 0);        // the box's centre, on the floor
+scorch.size = Vector3(2, 0.4f, 2);         // full edge lengths; projects along the box's y, down
+scorch.texture = &scorchTexture;           // alpha 0 along its borders
+scene.addDecal(&scorch);                   // up to 64; change it freely between frames
+```
+
+- It multiplies the lit surface, after the light passes and before the background, blended objects
+  and particles: it takes the surface's light and shadows in every lighting mode, with one shader
+  and no light work of its own. So it can only darken and tint, not brighten.
+- `color` tints it (alpha: the opacity), `uvTransform` picks a part of an atlas, `orientation` turns
+  the box. It fades towards the box's top and bottom (`edgeFade`) and on surfaces steep to its y
+  axis (`fadeStart`, `fadeEnd`), so nothing smears down a wall. The surface's normal comes from
+  the depth buffer; single pixels along the edges of objects in front can miss the decal.
+- Moving objects passing through the box get it too.
+
+The shader takes 23 fragment cycles on each pixel the box covers. camera_demo's five decals (scorch
+marks around the sparks, a ring painted over a cube's edge) cost 0.03 ms (field) to 0.11 ms (fence)
+of GPU time (`SceneStats::gpuDecalsMs`). Select + Circle toggles them, `--no-decals` starts
+without them.
+
 ### Particles
 
 `ParticleSystem` simulates particles on the SPUs: they move, die and are born there, and the

@@ -14,6 +14,7 @@
 #include <nucleus/builtin_jobs.hpp>
 #include <nucleus/builtin_shaders.hpp>
 #include <nucleus/camera.hpp>
+#include <nucleus/decal.hpp>
 #include <nucleus/frustum.hpp>
 #include <nucleus/material.hpp>
 #include <nucleus/mesh.hpp>
@@ -44,8 +45,10 @@ constexpr u32 kGpuMarkLights = 3;
 constexpr u32 kGpuMarkSceneEnd = 4;
 constexpr u32 kGpuMarkCopy = 5;	// DeferredSpu: G-buffer drawn, its copy into main memory starts
 constexpr u32 kGpuMarkShadows = 6;	// the shadow map drawn
-constexpr u32 kGpuMarkBase = 10;	// the base pass drawn, the forward light passes start
-constexpr u32 kGpuMarkParticles = 11;	// the base pass's particles start (they end at kGpuMarkBase)
+constexpr u32 kGpuMarkBase = 10;	// the opaque objects drawn, the forward light passes start
+constexpr u32 kGpuMarkParticles = 11;	// the particles start (they end at kGpuMarkSceneEnd)
+constexpr u32 kGpuMarkPasses = 14;	// the light passes drawn, the decals start
+constexpr u32 kGpuMarkDecals = 15;	// the decals drawn
 
 // Against surfaces shadowing themselves: the receivers look up their position moved along the
 // normal by this many texels of their cascade, the casters draw with slope-scaled polygon offset.
@@ -326,6 +329,16 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 		if (!skyReady_)
 			skyShader_.release();
 	}
+	// The decals' box and shader; without them there are no decals.
+	if (ok(Primitives::createCube(decalBox_)) && ok(BuiltinShaders::load(decalShader_, BuiltinShaders::Id::Decal))) {
+		static const char *const kNames[4] = { "decalSize", "decalCamera", "decalScale", "decalFade" };
+		for (u32 i = 0; i < 4; ++i)
+			decalConsts_[i] = decalShader_.vertexConst(kNames[i]);
+		decalDepthUnit_ = decalShader_.textureUnit("depthBuffer");
+	} else {
+		decalBox_.release();
+		decalShader_.release();
+	}
 
 	capacity_ = maxNodes;
 	maxDraws_ = maxDraws;
@@ -343,6 +356,7 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 
 void Scene::release()
 {
+	decalCount_ = 0;
 	particleCount_ = 0;
 	for (u32 i = 0; i < kMaxParticleSystems; ++i)
 		particles_[i] = nullptr;
@@ -368,6 +382,8 @@ void Scene::release()
 	skyShader_.release();
 	skyReady_ = false;
 	sky_ = nullptr;
+	decalBox_.release();
+	decalShader_.release();
 	releaseDeferred();
 	releaseShadows();
 	releaseSpotShadows();
@@ -609,8 +625,9 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 		stats_.gpuTotalMs = stats_.gpuGBufferMs + renderer.gpuMs(Renderer::kGpuMarkResume, kGpuMarkSceneEnd);
 	}
 	stats_.gpuCopyMs = renderer.gpuMs(kGpuMarkCopy, kGpuMarkGBuffer);
-	stats_.gpuLightPassesMs = renderer.gpuMs(kGpuMarkBase, kGpuMarkSceneEnd);
-	stats_.gpuParticlesMs = renderer.gpuMs(kGpuMarkParticles, kGpuMarkBase);
+	stats_.gpuLightPassesMs = renderer.gpuMs(kGpuMarkBase, kGpuMarkPasses);
+	stats_.gpuDecalsMs = renderer.gpuMs(kGpuMarkPasses, kGpuMarkDecals);
+	stats_.gpuParticlesMs = renderer.gpuMs(kGpuMarkParticles, kGpuMarkSceneEnd);
 #endif
 	renderer.gpuMark(kGpuMarkScene);
 
@@ -711,12 +728,17 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	if (shadowFrame_ || spotMapsHere)
 		renderer.gpuMark(kGpuMarkShadows);
 	baseDepthFunc_ = deferredFrame_ && !split ? GCM_LEQUAL : GCM_LESS;
-	drawQueue(renderer, camera);
-	if (deferredFrame_ && !split)
-		rsxSetDepthFunc(renderer.context(), GCM_LESS);
+	drawQueue(renderer, camera, false);
 	NUCLEUS_STAT(stats_.drawn = drawCount_);
 	renderer.gpuMark(kGpuMarkBase);
 	drawLightPasses(renderer, camera, frustum);
+	renderer.gpuMark(kGpuMarkPasses);
+	// The surfaces are fully lit: the decals multiply them.
+	drawDecals(renderer, camera, frustum);
+	renderer.gpuMark(kGpuMarkDecals);
+	rsxSetDepthFunc(renderer.context(), static_cast<u16>(baseDepthFunc_));
+	drawQueue(renderer, camera, true);
+	rsxSetDepthFunc(renderer.context(), GCM_LESS);
 	renderer.gpuMark(kGpuMarkSceneEnd);
 }
 
@@ -1853,7 +1875,7 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 	node->mesh_->draw(renderer);
 }
 
-void Scene::drawQueue(Renderer &renderer, const Camera &camera)
+void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
 {
 	gcmContextData *ctx = renderer.context();
 	const Matrix4 view = camera.view();
@@ -1864,17 +1886,14 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 	const Material *boundMaterial = nullptr;
 	MaterialState state;
 
-	bool background = false;
+	if (blended)
+		drawBackground(renderer, state, view, projection);	// the blended objects go over it
 	for (u32 i = 0; i < drawCount_; ++i) {
+		if ((draws_[i].layer == LayerBlended) != blended)
+			continue;
 		const Material &mat = *draws_[i].node->material_;
 		ShaderProgram *shader = baseShader(mat);
 
-		if (!background && draws_[i].layer == LayerBlended) {
-			drawBackground(renderer, state, view, projection);	// blended objects go over it
-			background = true;
-			boundShader = nullptr;
-			boundMaterial = nullptr;
-		}
 		if (mat.blend != state.blend) {
 			applyBlend(ctx, mat.blend);
 			state.blend = mat.blend;
@@ -1894,11 +1913,11 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera)
 		}
 		drawItem(ctx, *shader, draws_[i], view, projection, boundMaterial, renderer);
 	}
-	if (!background)
-		drawBackground(renderer, state, view, projection);
-	renderer.gpuMark(kGpuMarkParticles);
-	if (particleCount_)
-		drawParticles(renderer, state, view, projection);
+	if (blended) {
+		renderer.gpuMark(kGpuMarkParticles);
+		if (particleCount_)
+			drawParticles(renderer, state, view, projection);
+	}
 	resetMaterialState(renderer, state);
 }
 
@@ -1959,6 +1978,90 @@ void Scene::drawParticles(Renderer &renderer, MaterialState &state, const Matrix
 								   Vector4(soft ? 1.0f / ps.softness() : 0.0f, soft ? 0.0f : 1.0f, depthZ, depthW));
 		}
 		ps.draw(renderer);
+	}
+}
+
+// After the light passes, in their colour target: dst * src, no depth writes.
+void Scene::drawDecals(Renderer &renderer, const Camera &camera, const Frustum &frustum)
+{
+	if (!decalCount_ || !decalShader_.valid())
+		return;
+	gcmContextData *ctx = renderer.context();
+	const Matrix4 projection = camera.projection();
+	const Matrix4 viewProj = projection * camera.view();
+	const f32 depthZ = (projection.getCol2().getZ() - 1.0f) * 0.5f;
+	const f32 depthW = projection.getCol3().getZ() * 0.5f;
+	const ShaderProgram::StandardParams &p = decalShader_.standardParams();
+	u32 drawn = 0;
+	for (u32 i = 0; i < decalCount_; ++i) {
+		const Decal &decal = *decals_[i];
+		if (!decal.visible || !decal.texture || !decal.texture->valid() ||
+			!frustum.intersectsSphere(decal.position, static_cast<f32>(length(decal.size)) * 0.5f))
+			continue;
+		if (drawn++ == 0) {
+			rsxSetBlendFunc(ctx, GCM_DST_COLOR, GCM_ZERO, GCM_ZERO, GCM_ONE);
+			rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
+			rsxSetBlendEnable(ctx, GCM_TRUE);
+			rsxSetDepthWriteEnable(ctx, GCM_FALSE);
+			// The back faces, where the surface lies in front of them: right with the camera inside
+			// the box too. Depth cull would drop just those pixels.
+			rsxSetCullFace(ctx, GCM_CULL_FRONT);
+			rsxSetCullFaceEnable(ctx, GCM_TRUE);
+			rsxSetDepthFunc(ctx, GCM_GEQUAL);
+			renderer.setZCull(false, false);
+			renderer.invalidateTextureCache();	// the depth buffer was just drawn
+			decalShader_.setFrame(renderer.frameIndex());
+			decalShader_.bind(ctx);
+			renderer.bindDepthTexture(static_cast<u32>(decalDepthUnit_));
+		}
+		const f32 sx = decal.size.getX(), sy = decal.size.getY(), sz = decal.size.getZ();
+		const Matrix4 model = Matrix4::translation(Vector3(decal.position)) * Matrix4::rotation(decal.orientation) *
+							  Matrix4::scale(decal.size);
+		const Vector3 eye = rotate(conj(decal.orientation), camera.position() - decal.position);
+		const f32 cosStart = cosf(decal.fadeStart), cosEnd = cosf(decal.fadeEnd);
+		const f32 slope = 1.0f / std::max(cosStart - cosEnd, 1e-3f);
+		decalShader_.setVertexConst(ctx, p.modelViewProj, viewProj * model);
+		decalShader_.setVertexConst(ctx, p.materialDiffuse,
+									Vector4(decal.color.r, decal.color.g, decal.color.b, decal.color.a));
+		decalShader_.setVertexConst(ctx, p.uvTransform, decal.uvTransform);
+		decalShader_.setVertexConst(ctx, decalConsts_[0], Vector4(decal.size, 0.0f));
+		decalShader_.setVertexConst(ctx, decalConsts_[1], Vector4(eye, depthZ));
+		decalShader_.setVertexConst(ctx, decalConsts_[2], Vector4(2.0f / sx, 2.0f / sy, 2.0f / sz, depthW));
+		decalShader_.setVertexConst(ctx, decalConsts_[3],
+									Vector4(1.0f / std::max(decal.edgeFade, 1e-3f), slope, -cosEnd * slope, 0.0f));
+		decal.texture->bind(renderer, static_cast<u32>(p.diffuseMap));
+		decalBox_.draw(renderer);
+	}
+	if (!drawn)
+		return;
+	NUCLEUS_STAT(stats_.decals = drawn);
+	rsxSetBlendEnable(ctx, GCM_FALSE);
+	rsxSetDepthWriteEnable(ctx, GCM_TRUE);
+	rsxSetDepthFunc(ctx, GCM_LESS);
+	renderer.setCullMode(renderer.cullMode());
+	renderer.setZCull(true, false);
+}
+
+bool Scene::addDecal(const Decal *decal)
+{
+	if (!decal || decalCount_ == kMaxDecals)
+		return false;
+	for (u32 i = 0; i < decalCount_; ++i)
+		if (decals_[i] == decal)
+			return false;
+	decals_[decalCount_++] = decal;
+	return true;
+}
+
+void Scene::removeDecal(const Decal *decal)
+{
+	for (u32 i = 0; i < decalCount_; ++i) {
+		if (decals_[i] == decal) {
+			for (u32 k = i + 1; k < decalCount_; ++k)
+				decals_[k - 1] = decals_[k];
+			decals_[--decalCount_] = nullptr;
+			return;
+		}
 	}
 }
 

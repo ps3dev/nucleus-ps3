@@ -62,13 +62,15 @@
 //   fade, --unlit-particles with Unlit (for measuring the soft shader's cost). The sparks bounce
 //   off the floor (a collision plane) and, in deferred-spu, off whatever the camera sees (the
 //   G-buffer copy); --no-collision leaves the latter out.
+//   Decals (Scene::addDecal): scorch marks where the sparks land, and a painted ring over the edge
+//   of a cube in the field. Select + Circle toggles them; --no-decals starts without them.
 //   --half-lights: deferred-spu lights at half resolution (Scene::setHalfResolutionLights).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
 //   L3: boost (held), screenshot (click), Select + L3: dump light buffers   R3: reset camera   D-pad left: forward / deferred   D-pad right: textures (with normal maps / without / off)
 //   Circle: directional light (shadows / no shadows / off)   Cross: point lights (12 / 112 / off)   D-pad up/down: shininess
 //   Select + D-pad right: post-processing (tone mapping + bloom / + FXAA / tone mapping / off)   Select + D-pad up/down: exposure
-//   Select + D-pad left: sky (on / off)   Select + Triangle: ambient occlusion (on / off)   Select + Square: particles
+//   Select + D-pad left: sky (on / off)   Select + Triangle: ambient occlusion (on / off)   Select + Square: particles   Select + Circle: decals
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
 #include <math.h>
@@ -174,6 +176,7 @@ public:
 	void setNoFog() { fogOn_ = false; }
 	void setNoAo() { aoOn_ = false; }
 	void setNoParticles() { particlesOn_ = false; }
+	void setNoDecals() { decalsOn_ = false; }
 	void setHardParticles() { softParticles_ = false; }
 	void setUnlitParticles() { unlitParticles_ = true; }
 	void setNoSceneCollision() { sceneCollision_ = false; }
@@ -188,6 +191,66 @@ public:
 			else
 				ps->clear();
 		}
+	}
+
+	void applyDecals()
+	{
+		for (Decal &d : decals_)
+			d.visible = decalsOn_;
+	}
+
+	// Scorch marks under the fountain of sparks and where some land, and a red ring painted across
+	// the floor and the top of a cube (its sides stay clean: the angle fade).
+	Result initDecals()
+	{
+		constexpr u32 kSize = 256;
+		u32 *pixels = static_cast<u32 *>(malloc(kSize * kSize * sizeof(u32)));
+		if (!pixels)
+			return Result::ErrOutOfMemory;
+		// Dark in the middle, streaks outwards, gone before the border.
+		for (u32 y = 0; y < kSize; ++y) {
+			for (u32 x = 0; x < kSize; ++x) {
+				const f32 u = (static_cast<f32>(x) + 0.5f) / kSize * 2.0f - 1.0f;
+				const f32 v = (static_cast<f32>(y) + 0.5f) / kSize * 2.0f - 1.0f;
+				const f32 r = sqrtf(u * u + v * v), a = atan2f(v, u);
+				const f32 edge = 0.72f + 0.1f * sinf(a * 5.0f + 1.0f) + 0.08f * sinf(a * 13.0f) + 0.05f * sinf(a * 31.0f + 2.0f);
+				const f32 t = std::min(std::max((edge - r) / 0.55f, 0.0f), 1.0f);
+				const f32 alpha = t * t * (3.0f - 2.0f * t);
+				const u32 burnt = static_cast<u32>(4.0f + 45.0f * std::min(r, 1.0f));	// nearly black (the lamps light the floor far past white), brownish outwards
+				pixels[y * kSize + x] = static_cast<u32>(alpha * 255.0f + 0.5f) << 24 | burnt << 16 | (burnt * 3 / 4) << 8 |
+										burnt / 2;
+			}
+		}
+		Result r = scorchTex_.create(pixels, kSize, kSize);
+		for (u32 y = 0; y < kSize && ok(r); ++y) {
+			for (u32 x = 0; x < kSize; ++x) {
+				const f32 u = static_cast<f32>(x) + 0.5f - kSize * 0.5f, v = static_cast<f32>(y) + 0.5f - kSize * 0.5f;
+				const f32 d = fabsf(sqrtf(u * u + v * v) - 100.0f);
+				pixels[y * kSize + x] = static_cast<u32>(std::min(std::max(16.0f - d, 0.0f), 1.0f) * 255.0f) << 24 | 0xffffffu;
+			}
+		}
+		if (ok(r))
+			r = ringTex_.create(pixels, kSize, kSize);
+		free(pixels);
+		if (!ok(r))
+			return r;
+		static const f32 kScorch[kDecals - 1][4] = {	// x, z, size, turn
+			{ 0.0f, -1.8f, 2.8f, 0.0f }, { 1.5f, -1.2f, 0.9f, 1.0f }, { -1.3f, -2.4f, 1.1f, 2.5f }, { 0.7f, -0.4f, 0.7f, 4.0f },
+		};
+		for (u32 i = 0; i < kDecals - 1; ++i) {
+			decals_[i].position = Point3(kScorch[i][0], -1.0f, kScorch[i][1]);
+			decals_[i].size = Vector3(kScorch[i][2], 0.4f, kScorch[i][2]);
+			decals_[i].orientation = Quat::rotationY(kScorch[i][3]);
+			decals_[i].texture = &scorchTex_;
+		}
+		Decal &ring = decals_[kDecals - 1];
+		ring.position = Point3(5.6f, -0.5f, 5.6f);	// the cube at (5, 5), its top at y = 0
+		ring.size = Vector3(2.4f, 1.6f, 2.4f);
+		ring.texture = &ringTex_;
+		ring.color = Color(0.9f, 0.08f, 0.05f, 0.9f);
+		for (const Decal &d : decals_)
+			scene_.addDecal(&d);
+		return Result::Ok;
 	}
 
 	Result initParticles()
@@ -435,6 +498,9 @@ protected:
 			applySky();
 		}
 		applyAo();
+		if (!ok(initDecals()))
+			printf("camera_demo: no decals\n");
+		applyDecals();
 		if (jobs_.ready() && !ok(initParticles()))
 			printf("camera_demo: no particles\n");
 		applyParticles();
@@ -563,6 +629,8 @@ protected:
 		smoke_.release();
 		mist_.release();
 		particleTex_.release();
+		scorchTex_.release();
+		ringTex_.release();
 		jobs_.release();	// after the scene: its light jobs run on it
 		gridTex_.release();
 		gridNormalTex_.release();
@@ -633,7 +701,10 @@ protected:
 			textures_ = (textures_ + 1) % 3;
 			applyTextures();
 		}
-		if (in.pressed(BtnCircle)) {
+		if (in.pressed(BtnCircle) && in.held(BtnSelect)) {
+			decalsOn_ = !decalsOn_;
+			applyDecals();
+		} else if (in.pressed(BtnCircle)) {
 			// directional light with shadows -> without -> off; the spot lights' shadows follow
 			DirectionalLight &d = scene_.lighting().directional;
 			if (d.enabled && d.castShadows) {
@@ -821,6 +892,7 @@ protected:
 		add(perf_.particles, sparks_.spuMs() + smoke_.spuMs() + mist_.spuMs());
 		add(perf_.particlesGpu, st.gpuParticlesMs);
 		add(perf_.passes, st.gpuLightPassesMs);
+		add(perf_.decals, st.gpuDecalsMs);
 		add(perf_.gpuFrame, renderer().gpuFrameMs());
 		add(perf_.gpuIdle, renderer().gpuIdleMs());
 		add(perf_.post, post_.gpuMs(renderer()));
@@ -832,11 +904,11 @@ protected:
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
-			   "%u spot maps, %u casters; light passes %.2f) | gpu frame %.2f idle %.2f"
+			   "%u spot maps, %u casters; light passes %.2f, decals %.3f of %u) | gpu frame %.2f idle %.2f"
 			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f particles %.2f gpu %.2f (%u, hits %u) tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
-			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n,
+			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n, perf_.decals / n, st.decals,
 			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
 			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive() + mist_.alive(),
 			   sparks_.sceneHits(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
@@ -916,6 +988,7 @@ protected:
 						 sparks_.sceneTimeouts() ? "  TIMEOUTS" : "");
 		else
 			y = t.print(0, y, "particles: off");
+		y = t.printf(0, y, "decals: %u drawn, %.2f ms GPU time", st.decals, st.gpuDecalsMs > 0.0f ? st.gpuDecalsMs : 0.0f);
 #else
 		// The stats and times are measured in debug builds only: just the mode.
 		y = t.print(0, y, scene_.lightingMode() == LightingMode::Forward	 ? "FORWARD"
@@ -1270,6 +1343,11 @@ private:
 	bool unlitParticles_ = false;	// measuring: smoke and mist on Unlit
 	bool sceneCollision_ = true;
 	Texture particleTex_;
+	static constexpr u32 kDecals = 5;
+	Decal decals_[kDecals];
+	Texture scorchTex_;
+	Texture ringTex_;
+	bool decalsOn_ = true;
 	Material sparkMat_;
 	Material smokeMat_;
 	Texture gridTex_;
@@ -1313,7 +1391,7 @@ private:
 	f32 shininess_ = 32.0f;
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
-		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0;
+		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0, decals = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1382,6 +1460,8 @@ int main(int argc, const char **argv)
 			demo.setNoAo();
 		else if (strcmp(argv[i], "--no-particles") == 0)
 			demo.setNoParticles();
+		else if (strcmp(argv[i], "--no-decals") == 0)
+			demo.setNoDecals();
 		else if (strcmp(argv[i], "--hard-particles") == 0)
 			demo.setHardParticles();
 		else if (strcmp(argv[i], "--unlit-particles") == 0)

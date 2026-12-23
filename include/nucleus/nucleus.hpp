@@ -22,6 +22,7 @@
 #include <nucleus/frustum.hpp>
 #include <nucleus/light.hpp>
 #include <nucleus/material.hpp>
+#include <nucleus/decal.hpp>
 #include <nucleus/scene.hpp>
 #include <nucleus/particles.hpp>
 #include <nucleus/post_process.hpp>

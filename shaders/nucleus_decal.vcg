@@ -1,0 +1,41 @@
+// Decals (BuiltinShaders::Decal, Scene::addDecal): the back faces of the decal's box, a unit cube.
+// The fragment program finds the surface the pixel shows from the depth buffer, in decal space:
+// world units along the box's axes, its centre at 0. The point on the box and the surface lie on
+// one ray from the camera, so with their view distances wBox (w of the clip position) and d
+//   surface = camera + (box - camera) * d / wBox
+// Everything goes over as interpolants (constants interpolate to themselves): no fragment ucode
+// is patched per decal.
+//   TEXCOORD0  the pixel's place in the depth buffer, projective, z = wBox (nucleus_unlit_soft.vcg)
+//   TEXCOORD1  box - camera; w: the edge fade, 1 / its part of the half height
+//   TEXCOORD2  the camera; w: (P22 - 1) / 2
+//   TEXCOORD3  2 / the box's size; w: P23 / 2 (view distance = w / (depth + (P22 - 1) / 2))
+//   TEXCOORD4  decal x, z -> uv: scale in xy, offset in zw
+//   TEXCOORD5  the angle fade: saturate(cos * x + y)
+//   COLOR0     the tint, a: the opacity
+void main(float3 position : POSITION,
+		  uniform float4x4 modelViewProj,
+		  uniform float4 decalSize,
+		  uniform float4 decalCamera,
+		  uniform float4 decalScale,
+		  uniform float4 decalFade,
+		  uniform float4 uvTransform,
+		  uniform float4 materialDiffuse,
+		  out float4 oPosition : POSITION,
+		  out float4 oColor : COLOR0,
+		  out float3 oScreen : TEXCOORD0,
+		  out float4 oRay : TEXCOORD1,
+		  out float4 oCamera : TEXCOORD2,
+		  out float4 oScale : TEXCOORD3,
+		  out float4 oUv : TEXCOORD4,
+		  out float2 oFade : TEXCOORD5)
+{
+	const float4 p = mul(modelViewProj, float4(position, 1.0f));
+	oPosition = p;
+	oColor = materialDiffuse;
+	oScreen = float3(p.xy * float2(0.5f, -0.5f) + p.w * 0.5f, p.w);
+	oRay = float4(position * decalSize.xyz - decalCamera.xyz, decalFade.x);
+	oCamera = decalCamera;
+	oScale = decalScale;
+	oUv = float4(decalScale.xz * 0.5f * uvTransform.xy, uvTransform.xy * 0.5f + uvTransform.zw);
+	oFade = decalFade.yz;
+}
