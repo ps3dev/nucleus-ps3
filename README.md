@@ -41,8 +41,8 @@ samples/model_demo/     glTF models: textures, a normal map, alpha, an animated 
 samples/spu_demo/       SPU jobs: a PPU/SPU benchmark, then a texture SPUs write each frame
 samples/audio_demo/     audio: 3D sounds circling the camera, effects, reverb, streamed music
                         (WAV and VAG)
-samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 and 1000 falling boxes and
-                        balls, on the SPUs or the PPU
+samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 and 1000 falling boxes,
+                        balls and capsules, on the SPUs or the PPU
 ```
 
 ## Building
@@ -251,8 +251,8 @@ Each frame, `run()`:
   - An optional tangent stream (xyz, w = handedness) serves normal maps; `computeTangents()`
     makes one from the uvs.
   - Skinned meshes add up to 4 joints per vertex, and up to 128 joints.
-  - `Primitives::createCube`, `Plane`, `Sphere`, `Cylinder`, `Cone` and `Torus` make shapes,
-    with tangents.
+  - `Primitives::createCube`, `Plane`, `Sphere`, `Capsule`, `Cylinder`, `Cone` and
+    `Torus` make shapes, with tangents.
 - `ShaderProgram` is a Cg vertex and fragment pair.
   - `BuiltinShaders::load()` loads the built-ins: `Unlit`, `Normals`, `Lit` (ambient +
     directional), `LitEnv` (+ sky ambient and the environment's reflection), `LitPoint` (one
@@ -704,7 +704,7 @@ fence.wait();
 
 ### Physics
 
-`PhysicsWorld` moves rigid bodies: spheres, boxes and planes that fall, collide, slide, stack and
+`PhysicsWorld` moves rigid bodies: spheres, capsules, boxes and planes that fall, collide, slide, stack and
 come to rest, up to 1024 of them.
 
 ```cpp
@@ -722,6 +722,13 @@ world.step(dt);                                  // in Application::onFixedUpdat
 world.updateNodes(alpha);                        // in Application::onRender, before scene.render()
 for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, damage
     play(world.hits()[i].position, world.hits()[i].speed);
+
+PhysicsBody man = PhysicsBody::capsule(0.3f, 0.6f, 80.0f);     // radius, half its straight part, kg
+man.upright = true;                              // nothing turns him but the game
+const BodyId player = world.add(man);
+PhysicsRayHit hit;                               // the first body on a line: here the ground below
+if (world.rayCast(world.position(player), below, hit, player)) // ... but for the one asking
+    land(hit.body, hit.position, hit.normal);
 ```
 
 - On the SPUs a step runs beside the frame, and the next `step()` takes its result: everything is
@@ -734,6 +741,9 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, dam
 - The same input gives the same result, whatever the number of SPUs. The PPU's differs from the
   SPUs', which round differently: a stack stands the same, but bodies tumbling over each other
   end up elsewhere.
+- `rayCast()` is answered at once, by the PPU, for where `position()` says the bodies are. A body
+  that the line starts in is not hit, and none is woken. A line across the scene takes the PPU
+  0.015 ms with 512 bodies and 0.026 ms with 1000.
 - A body of mass 0 is fixed; with a velocity it moves and carries what stands on it.
 - A body slower than `PhysicsConfig::sleepSpeed` for half a second sleeps: it stays where it is
   and costs little. Whatever comes near wakes it before it is hit, and so do changes to it or to
@@ -756,8 +766,8 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, dam
   close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (5.4 ms of SPU time a step,
   1.5 at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
   `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
-- Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
-  in a step can pass through another.
+- Not there: triangle meshes, joints, a character controller (steps, slopes). A body moving more
+  than its own size in a step can pass through another.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.
 
 ### Audio
