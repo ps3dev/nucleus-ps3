@@ -3,7 +3,10 @@
 //   wall:     120 bricks; throw balls at them
 //   pyramid:  15 rows of boxes, 120 in all
 //   rain:     512 boxes and balls falling into a pit
-//   storm:    1000 of them, into a larger one: about as many bodies as a world takes
+//   capsules: 512 capsules, balls and boxes falling into it; some of the capsules stay upright
+//   storm:    1000 boxes and balls, into a larger one: about as many bodies as a world takes
+//
+//   A yellow dot marks what the camera looks at (PhysicsWorld::rayCast).
 //
 //   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
 //   R3: reset camera   D-pad left / right: scene   Cross: throw a ball   Circle: start over
@@ -13,7 +16,8 @@
 //   --bench: every scene on the SPUs, then on the PPU, kBenchSteps steps each, one a frame
 //   (the storm on the SPUs only)
 //   (debug builds only, make DEBUG=1). Prints a "physics:" line each: times per step, how far the
-//   bodies sank into the floor, how fast they still move, and the PPU's places against the SPUs';
+//   bodies sank into the floor, how fast they still move, the PPU's places against the SPUs', and
+//   what a line through the bodies takes;
 //   writes the last frame to <dir>nucleus-physics-<scene>-<spu|ppu>.png, then quits.
 //   <dir>: where to, with a trailing slash (default /host_root/tmp/)
 
@@ -34,9 +38,10 @@ namespace {
 
 using namespace nucleus;
 
-constexpr u32 kScenes = 4;
-const char *const kSceneNames[kScenes] = {"wall", "pyramid", "rain", "storm"};
-constexpr u32 kRain = 512, kStorm = 1000;
+constexpr u32 kScenes = 5;
+const char *const kSceneNames[kScenes] = {"wall", "pyramid", "rain", "capsules", "storm"};
+constexpr u32 kFalling[kScenes] = {0, 0, 512, 512, 1000};
+constexpr u32 kCapsules = 3, kStorm = 4;	// scenes
 constexpr u32 kBalls = 24;			// thrown: the oldest goes for a new one
 constexpr u32 kBodies = PhysicsWorld::kMaxBodies;
 constexpr u32 kColors = 6;
@@ -46,8 +51,11 @@ const Color kPalette[kColors] = {
 };
 constexpr f32 kPit = 7.0f;			// half its width
 constexpr f32 kStormPit = 9.5f;
+constexpr f32 kThinnest = 0.17f;	// capsule's radius
+constexpr f32 kLook = 100.0f;		// how far the camera's line goes
 constexpr f32 kPitWall = 1.5f;		// half its walls' height
 constexpr u32 kBenchSteps = 480;
+constexpr f32 kCapsuleLength = 2.0f;	// half of it without the ends, in radii
 
 class PhysicsDemo : public Application {
 public:
@@ -68,6 +76,7 @@ protected:
 		Result r = BuiltinShaders::load(lit_, BuiltinShaders::Id::Lit);
 		if (ok(r)) r = Primitives::createCube(cube_, 2.0f);		// scaled by the half extents
 		if (ok(r)) r = Primitives::createSphere(sphere_, 1.0f, 16, 10);
+		if (ok(r)) r = Primitives::createCapsule(capsule_, 1.0f, kCapsuleLength, 12, 8);
 		if (ok(r)) r = Primitives::createPlane(plane_, 80.0f, 80.0f);
 		if (ok(r))
 			r = Textures::createChecker(checker_, 256, 8, Color(0.62f, 0.62f, 0.6f), Color(0.5f, 0.5f, 0.5f));
@@ -90,9 +99,14 @@ protected:
 			colorMat_[i].diffuse = kPalette[i];
 			colorMat_[i].specular = Color(0.15f, 0.15f, 0.15f);
 		}
+		markMat_.shader = &lit_;
+		markMat_.diffuse = Color(1.0f, 0.95f, 0.1f);
+		markMat_.castShadows = false;
 		SceneNode *floor = scene_.createNode();
-		if (!floor)
+		mark_ = scene_.createNode();
+		if (!floor || !mark_)
 			return Result::ErrOutOfMemory;
+		mark_->setRenderable(&sphere_, &markMat_);
 		floor->setRenderable(&plane_, &floorMat_);
 		Lighting &l = scene_.lighting();
 		l.ambient = Color(0.3f, 0.32f, 0.38f);
@@ -114,6 +128,7 @@ protected:
 		jobs_.release();
 		checker_.release();
 		plane_.release();
+		capsule_.release();
 		sphere_.release();
 		cube_.release();
 		lit_.release();
@@ -152,6 +167,14 @@ protected:
 	void onRender(f32 alpha) override
 	{
 		world_.updateNodes(bench_ || paused_ ? 1.0f : alpha);
+		const Vector3 ahead = rotate(camera_.orientation(), Vector3(0.0f, 0.0f, -1.0f));
+		PhysicsRayHit hit;
+		const bool seen = world_.rayCast(camera_.position(), camera_.position() + ahead * kLook, hit);
+		mark_->setVisible(seen);
+		if (seen) {
+			mark_->setPosition(Vector3(hit.position));
+			mark_->setScale(Vector3(0.004f * kLook * hit.fraction + 0.02f));
+		}
 		scene_.render(renderer(), camera_);
 
 		DebugText &t = debugText();
@@ -161,6 +184,8 @@ protected:
 		y = t.printf(0, y, "nucleus physics_demo - %s on the %s%s", kSceneNames[shown_], onSpus_ ? "SPUs" : "PPU",
 					 paused_ ? " (paused)" : "");
 		y = t.printf(0, y, "bodies %u, asleep %u  pairs %u  contacts %u  hits %u", p.bodies, p.asleep, p.pairs, p.contacts, world_.hitCount());
+		if (seen)
+			y = t.printf(0, y, "looking at body %u, %.2f m away", hit.body & 0xffff, kLook * hit.fraction);
 #ifdef NUCLEUS_DEBUG
 		if (onSpus_)
 			y = t.printf(0, y, "a step: SPUs %.2f ms (solver %.2f), PPU %.2f ms, of it waiting %.2f", p.spuMs, p.solveMs,
@@ -186,9 +211,9 @@ private:
 		slot.node = scene_.createNode();
 		if (!slot.node)
 			return false;
-		const bool sphere = b.shape == PhysicsShape::Sphere;
-		slot.node->setRenderable(sphere ? &sphere_ : &cube_, &material);
-		slot.node->setScale(b.size);
+		const bool sphere = b.shape == PhysicsShape::Sphere, capsule = b.shape == PhysicsShape::Capsule;
+		slot.node->setRenderable(sphere ? &sphere_ : capsule ? &capsule_ : &cube_, &material);
+		slot.node->setScale(capsule ? Vector3(b.size.getX()) : b.size);
 		b.node = slot.node;
 		slot.id = world_.add(b);
 		if (slot.id == kNoBody) {
@@ -246,8 +271,8 @@ private:
 										 0.4f + 0.8f * static_cast<f32>(row), 0.0f),
 								  Vector3(0.4f), row);
 		} else {
-			const u32 many = which == 2 ? kRain : kStorm, row = which == 2 ? 8 : 11;	// a row's bodies
-			const f32 pit = which == 2 ? kPit : kStormPit;
+			const u32 many = kFalling[which], row = which == kStorm ? 11 : 8;	// a row's bodies
+			const f32 pit = which == kStorm ? kStormPit : kPit, layer = which == kCapsules ? 2.0f : 1.3f;
 			for (u32 i = 0; i < 4; ++i) {
 				const f32 side = i % 2 ? 1.0f : -1.0f;
 				const bool x = i < 2;
@@ -258,12 +283,20 @@ private:
 			}
 			seed_ = 11;
 			for (u32 i = 0; i < many; ++i) {
-				const Point3 at(1.0f - pit + 1.7f * static_cast<f32>(i % row), 1.0f + 1.3f * static_cast<f32>(i / (row * row)),
+				const Point3 at(1.0f - pit + 1.7f * static_cast<f32>(i % row), 1.0f + layer * static_cast<f32>(i / (row * row)),
 								1.0f - pit + 1.7f * static_cast<f32>(i / row % row));
 				PhysicsBody b = i % 4 == 0 ? PhysicsBody::sphere(random(0.25f, 0.45f), 200.0f)
 										   : PhysicsBody::box(Vector3(random(0.25f, 0.45f), random(0.25f, 0.45f), random(0.25f, 0.45f)), 200.0f);
+				if (which == kCapsules && i % 4 != 3) {		// every fourth stays a box, or a ball
+					const bool upright = i % 16 == 5;		// a person
+					const f32 radius = upright ? 0.3f : random(kThinnest, 0.25f);
+					b = i % 8 == 0 ? PhysicsBody::sphere(random(0.25f, 0.45f), 200.0f)
+								   : PhysicsBody::capsule(radius, kCapsuleLength * radius, upright ? 80.0f : 200.0f);
+					b.upright = upright;
+				}
 				b.position = at;
-				b.rotation = Quat(random(-1.0f, 1.0f), random(-1.0f, 1.0f), random(-1.0f, 1.0f), 1.0f);
+				if (!b.upright)
+					b.rotation = Quat(random(-1.0f, 1.0f), random(-1.0f, 1.0f), random(-1.0f, 1.0f), 1.0f);
 				all &= add(b, colorMat_[i % kColors]);
 			}
 		}
@@ -333,14 +366,15 @@ private:
 	{
 		world_.finish();
 		f32 sunk = 0.0f, fastest = 0.0f, mean = 0.0f, apart = 0.0f;
+		const f32 thin = shown_ == kCapsules ? kThinnest : 0.25f;
 		u32 lost = 0;
 		for (u32 i = 0; i < count_; ++i) {
 			const Body &b = shownBodies_[i];
 			const Point3 at = world_.position(b.id);
 			const f32 speed = length(world_.velocity(b.id));
 			const f32 y = at.getY();
-			// Nothing is thinner than 0.25 either way: its centre is at least as high.
-			sunk = 0.25f - y > sunk ? 0.25f - y : sunk;
+			// Nothing is thinner either way: its centre is at least as high.
+			sunk = thin - y > sunk ? thin - y : sunk;
 			lost += !(y > 0.0f && y < 30.0f && length(Vector3(at)) < 100.0f);
 			fastest = speed > fastest ? speed : fastest;
 			mean += speed / static_cast<f32>(count_);
@@ -361,7 +395,32 @@ private:
 		if (!onSpus_)
 			printf(" farthest from the SPUs' %.4f m", apart);
 		printf("\n");
+		if (onSpus_)
+			benchRays();
 		screenshot();
+	}
+
+	// Lines across the scene, from one side to the other.
+	void benchRays()
+	{
+		constexpr u32 kRays = 512;
+		static Point3 from[kRays], to[kRays];
+		for (u32 i = 0; i < kRays; ++i) {
+			from[i] = Point3(random(-12.0f, 12.0f), random(0.5f, 6.0f), 14.0f);
+			to[i] = Point3(random(-12.0f, 12.0f), random(-1.0f, 4.0f), -14.0f);
+		}
+		u32 hits = 0;
+		u64 most = 0;
+		const u64 start = Clock::now();
+		for (u32 i = 0; i < kRays; ++i) {
+			PhysicsRayHit hit;
+			const u64 before = Clock::now();
+			hits += world_.rayCast(from[i], to[i], hit) ? 1 : 0;
+			const u64 took = Clock::now() - before;
+			most = took > most ? took : most;
+		}
+		printf("physics: %s: a line takes %.4f ms (most %.4f), %u of %u hit\n", kSceneNames[shown_],
+			   Clock::toSeconds(Clock::now() - start) * 1000.0 / kRays, Clock::toSeconds(most) * 1000.0, hits, kRays);
 	}
 
 	void screenshot()
@@ -398,9 +457,10 @@ private:
 	Camera camera_;
 	FlyCameraController fly_;
 	ShaderProgram lit_;
-	Mesh cube_, sphere_, plane_;
+	Mesh cube_, sphere_, capsule_, plane_;
 	Texture checker_;
-	Material floorMat_, wallMat_, colorMat_[kColors];
+	Material floorMat_, wallMat_, markMat_, colorMat_[kColors];
+	SceneNode *mark_ = nullptr;	// where the camera's line ends
 	Body shownBodies_[kBodies];
 	Vector3 places_[kBodies];	// --bench: the SPUs' result
 	u32 count_ = 0;				// in shownBodies_

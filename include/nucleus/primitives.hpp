@@ -30,6 +30,11 @@ Result createSphere(Mesh &mesh, f32 radius = 0.5f, u32 slices = 24, u32 stacks =
 Result createCylinder(Mesh &mesh, f32 radius = 0.5f, f32 height = 1.0f, u32 slices = 24,
 					  const Color &color = Colors::White);
 
+// Capsule along Y: a cylinder of 2 * halfHeight between two half spheres. slices around Y (>= 3),
+// stacks over both half spheres (>= 2, even).
+Result createCapsule(Mesh &mesh, f32 radius = 0.25f, f32 halfHeight = 0.5f, u32 slices = 24, u32 stacks = 12,
+					 const Color &color = Colors::White);
+
 // Cone along Y: apex at +height/2, capped base at -height/2.
 Result createCone(Mesh &mesh, f32 radius = 0.5f, f32 height = 1.0f, u32 slices = 24,
 				  const Color &color = Colors::White);

@@ -235,6 +235,45 @@ Result createSphere(Mesh &mesh, f32 radius, u32 slices, u32 stacks, const Color 
 	return b.upload(mesh);
 }
 
+Result createCapsule(Mesh &mesh, f32 radius, f32 halfHeight, u32 slices, u32 stacks, const Color &color)
+{
+	if (slices < 3 || stacks < 2 || stacks % 2 || halfHeight < 0.0f)
+		return Result::ErrInvalidArgument;
+	const u32 cols = slices + 1, rows = stacks + 2;		// the equator twice: at both ends of the cylinder
+	if (cols * rows > kMaxVertices)
+		return Result::ErrInvalidArgument;
+
+	Builder b(cols * rows, slices * stacks * 6, color);
+	if (!b.ok())
+		return Result::ErrOutOfMemory;
+
+	// As createSphere, pulled apart at the equator. v: along the surface from pole to pole.
+	const f32 length = kPi * radius + 2.0f * halfHeight;
+	for (u32 i = 0; i < rows; ++i) {
+		const bool upper = i <= stacks / 2;
+		const f32 phi = kPi * static_cast<f32>(upper ? i : i - 1) / static_cast<f32>(stacks);
+		const f32 sp = sinf(phi), cp = cosf(phi);
+		const f32 y = radius * cp + (upper ? halfHeight : -halfHeight);
+		const f32 v = (radius * phi + (upper ? 0.0f : 2.0f * halfHeight)) / length;
+		for (u32 j = 0; j < cols; ++j) {
+			const f32 u = static_cast<f32>(j) / static_cast<f32>(slices);
+			const f32 theta = u * 2.0f * kPi;
+			const f32 nx = sp * sinf(theta), nz = sp * cosf(theta);
+			b.vertex(radius * nx, y, radius * nz, nx, cp, nz, u, v);
+		}
+	}
+	for (u32 i = 0; i + 1 < rows; ++i) {
+		for (u32 j = 0; j < slices; ++j) {
+			const u32 a = i * cols + j, bb = a + 1, d = a + cols, c = d + 1;
+			if (i != 0)
+				b.triangle(a, d, bb);
+			if (i != rows - 2)
+				b.triangle(bb, d, c);
+		}
+	}
+	return b.upload(mesh);
+}
+
 Result createCylinder(Mesh &mesh, f32 radius, f32 height, u32 slices, const Color &color)
 {
 	if (slices < 3)
