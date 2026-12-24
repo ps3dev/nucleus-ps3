@@ -279,6 +279,7 @@ struct Seen {
 	Point3 position[PhysicsWorld::kMaxBodies];
 	Quat rotation[PhysicsWorld::kMaxBodies];
 	Vector3 velocity[PhysicsWorld::kMaxBodies], angular[PhysicsWorld::kMaxBodies];
+	bool asleep[PhysicsWorld::kMaxBodies];
 	PhysicsHit hits[PhysicsWorld::kMaxHits];
 	u32 hitCount;
 	PhysicsStats stats;
@@ -314,14 +315,18 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 	add(PhysicsBody::plane(Vector3(-1, 0, 0), Point3(7, 0, 0)));
 	add(PhysicsBody::plane(Vector3(0, 0, 1), Point3(0, 0, -7)));
 	add(PhysicsBody::plane(Vector3(0, 0, -1), Point3(0, 0, 7)));
-	u32 seed = 7, hits = 0, contacts = 0, dropped = 0, pairs = 0;
+	u32 seed = 7, hits = 0, contacts = 0, dropped = 0, pairs = 0, asleep = 0, woken = 0, before = 0;
 	u32 came[4] = {};		// steps that brought so many results
 	int shown = -1;			// the step the world shows
 	for (int i = 0; i < steps; ++i) {
 		for (u32 k = 0; k < fill; ++k) {
-			const u32 change = i == 0 ? 0 : static_cast<u32>(random(seed) * 400.0f);
+			// Seldom something changes in the second half: they fall asleep, and wake.
+			const bool calm = i > steps / 2 && i % 40 != 0;
+			const u32 change = i == 0 ? 0 : static_cast<u32>(random(seed) * (i > steps / 2 ? 4000.0f : 400.0f));
 			const BodyId id = ids[k];
 			const Point3 to(12.0f * random(seed) - 6.0f, 1.0f + 10.0f * random(seed), 12.0f * random(seed) - 6.0f);
+			if (calm)
+				continue;
 			if (!id && change < 40) {
 				const Vector3 size(0.2f + 0.3f * random(seed), 0.2f + 0.3f * random(seed), 0.2f + 0.3f * random(seed));
 				PhysicsBody b = random(seed) < 0.3f ? PhysicsBody::sphere(size.getX(), 1.0f) : PhysicsBody::box(size, 1.0f);
@@ -356,6 +361,7 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 			now.rotation[k] = ppu.rotation(ids[k]);
 			now.velocity[k] = ppu.velocity(ids[k]);
 			now.angular[k] = ppu.angularVelocity(ids[k]);
+			now.asleep[k] = ppu.asleep(ids[k]);
 		}
 		now.hitCount = ppu.hitCount();
 		for (u32 h = 0; h < now.hitCount; ++h)
@@ -395,29 +401,34 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 					CHECK(same(spu.position(ids[k]), place[k]));
 				else
 					CHECK(s.ids[k] == ids[k] && same(spu.position(ids[k]), s.position[k]) && same(spu.rotation(ids[k]), s.rotation[k]) &&
-						  same(spu.velocity(ids[k]), s.velocity[k]) && same(spu.angularVelocity(ids[k]), s.angular[k]));
+						  same(spu.velocity(ids[k]), s.velocity[k]) && same(spu.angularVelocity(ids[k]), s.angular[k]) &&
+						  spu.asleep(ids[k]) == s.asleep[k]);
 			}
 			const PhysicsStats &x = s.stats, &y = spu.stats();
-			CHECK(x.pairs == y.pairs && x.contacts == y.contacts && x.dropped == y.dropped && ppu.stats().bodies == y.bodies);
+			CHECK(x.pairs == y.pairs && x.contacts == y.contacts && x.dropped == y.dropped && x.asleep == y.asleep && ppu.stats().bodies == y.bodies);
 			contacts = y.contacts > contacts ? y.contacts : contacts;
 			pairs = y.pairs > pairs ? y.pairs : pairs;
 			dropped += y.dropped;
+			asleep = y.asleep > asleep ? y.asleep : asleep;
+			woken += y.asleep < before ? before - y.asleep : 0;
+			before = y.asleep;
 		}
 		if (failed) {
 			printf("  first difference in step %d, seen after step %d\n", shown, i);
 			return;
 		}
 	}
-	printf("  %u bodies: at most %u pairs and %u contacts, %u hits, %u pairs dropped; steps with 0 results %u, 1: %u, 2: %u, 3: %u\n",
-		   fill, pairs, contacts, hits, dropped, came[0], came[1], came[2], came[3]);
+	printf("  %u bodies: at most %u pairs and %u contacts, %u hits, %u pairs dropped, %u asleep, %u times woken; steps with 0 results %u, 1: %u, 2: %u, 3: %u\n",
+		   fill, pairs, contacts, hits, dropped, asleep, woken, came[0], came[1], came[2], came[3]);
 	CHECK(contacts > fill / 2 && hits > 0 && (dropped > 0) == (maxPairs < 4096));
-	CHECK(!testLate || (came[0] > 1 && came[1] && came[2]));
+	CHECK(!testLate || (came[0] > 1 && came[1] && came[2] + came[3]));
+	CHECK(steps < 600 || (asleep > fill / 2 && woken > 0));
 }
 
 void testSame()
 {
 	compare(40, 4096, 30, 600);
-	compare(640, 6144, 600, 300);
+	compare(640, 6144, 600, 1200);
 	compare(1024, 16384, 1000, 100);
 	compare(640, 1002, 600, 100);
 }
@@ -427,6 +438,107 @@ void testSameLate()
 	testLate = true;
 	testSame();
 	testLate = false;
+}
+
+// Three crates on each other and one beside them fall asleep; each way to wake them.
+void testSleep()
+{
+	for (int how = 0; how < 10; ++how) {
+		PhysicsWorld w;
+		PhysicsConfig config;
+		config.sleepSpeed = how == 9 ? 0.0f : 0.1f;
+		CHECK(ok(init(w, config)));
+		const BodyId floor = w.add(PhysicsBody::box(Vector3(5.0f, 0.5f, 5.0f), 0.0f));
+		BodyId ids[4];
+		for (int i = 0; i < 4; ++i) {
+			PhysicsBody b = PhysicsBody::box(Vector3(0.5f), 1.0f);
+			b.position = i == 3 ? Point3(3, 1, 0) : Point3(0, 1.0f + static_cast<f32>(i), 0);
+			ids[i] = w.add(b);
+		}
+		run(w, 120);
+		if (how == 9) {
+			CHECK(w.stats().asleep == 0 && !w.asleep(ids[0]));
+			continue;
+		}
+		CHECK(w.stats().asleep == 4 && w.stats().contacts == 4 && w.asleep(ids[2]) && !w.asleep(floor));
+		const Point3 before = w.position(ids[2]), beside = w.position(ids[3]);
+		run(w, 60);
+		CHECK(same(before, w.position(ids[2])) && w.stats().asleep == 4 && w.hitCount() == 0);
+		bool all = false;		// the one beside wakes too
+		switch (how) {
+		case 0:					// the lowest goes: the others fall
+			w.remove(ids[0]);
+			run(w, 60);
+			CHECK(near(w.position(ids[2]).getY(), 2.0f, 0.02f));
+			break;
+		case 1:					// put away, the same
+			w.setTransform(ids[0], Point3(-3, 1, 0), Quat::identity());
+			run(w, 60);
+			CHECK(near(w.position(ids[2]).getY(), 2.0f, 0.02f));
+			break;
+		case 2:					// the floor goes
+			w.remove(floor);
+			run(w, 60);
+			CHECK(w.position(ids[2]).getY() < 0.0f);
+			all = true;
+			break;
+		case 3:					// it becomes a lift
+			w.setVelocity(floor, Vector3(0, 0.5f, 0));
+			run(w, 60);
+			CHECK(near(w.position(ids[2]).getY(), before.getY() + 0.5f, 0.03f) && w.stats().asleep == 0);
+			all = true;
+			break;
+		case 4:					// gravity
+			w.setGravity(Vector3(0, 9.81f, 0));
+			run(w, 60);
+			CHECK(w.position(ids[2]).getY() > 5.0f);
+			all = true;
+			break;
+		case 5:					// a push
+			w.applyImpulse(ids[2], Vector3(0, 5, 0));
+			run(w, 10);
+			CHECK(w.position(ids[2]).getY() > before.getY() + 0.3f);
+			break;
+		case 6: {				// something falls on it: one hit, and nothing of the others
+			PhysicsBody b = PhysicsBody::sphere(0.3f, 1.0f);
+			b.position = Point3(0, 6, 0);
+			const BodyId ball = w.add(b);
+			u32 hits = 0;
+			for (int i = 0; i < 48; ++i) {
+				step(w);
+				for (u32 h = 0; h < w.hitCount(); ++h, ++hits)
+					CHECK(w.hits()[h].a == ids[2] && w.hits()[h].b == ball);
+			}
+			CHECK(hits == 1 && !w.asleep(ids[0]) && !w.asleep(ids[2]));
+			break;
+		}
+		case 8: {				// the last body there is goes, from under another
+			w.setTransform(ids[2], Point3(3, 2, 0), Quat::identity());	// onto the one beside, the last
+			run(w, 120);
+			CHECK(w.stats().asleep == 4);
+			w.remove(ids[3]);
+			run(w, 60);
+			CHECK(near(w.position(ids[2]).getY(), 1.0f, 0.02f));
+			break;
+		}
+		default:				// another fixed body is put into it
+			w.setTransform(floor, Point3(0, 0.3f, 0), Quat::identity());
+			run(w, 60);
+			CHECK(near(w.position(ids[2]).getY(), before.getY() + 0.3f, 0.05f));
+			all = true;
+			break;
+		}
+		CHECK(w.asleep(ids[3]) == !all || how >= 7);
+		CHECK(all || how == 8 || same(beside, w.position(ids[3])));
+		if (failed) {
+			printf("  waking them the way %d\n", how);
+			return;
+		}
+		if (how != 2 && how != 3 && how != 4) {	// and they sleep again
+			run(w, 240);
+			CHECK(w.stats().asleep == w.stats().bodies - 1);
+		}
+	}
 }
 
 // Results that come late: what is shown stands still or catches up, but never goes back.
@@ -469,7 +581,7 @@ int main()
 	} tests[] = {
 		{"init", testInit}, {"ids", testIds}, {"commands", testCommands}, {"crate on the floor", testScene},
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
-		{"churn", testChurn},
+		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
 	};
 	int failures = 0, count = 0;

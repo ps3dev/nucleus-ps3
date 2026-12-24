@@ -13,7 +13,7 @@
 static PhysBody bodies[MAX_BODIES];
 static uint32_t body_count;
 static PhysWork work;
-static PhysStep step = { { 0.0f, -10.0f, 0.0f }, 1.0f / 60.0f };
+static PhysStep step = { { 0.0f, -10.0f, 0.0f }, 1.0f / 60.0f, 0.0f, 0, 0, 0 };	/* nothing sleeps */
 static int failures, checks, verbose;
 
 #define CHECK(cond, ...) \
@@ -56,11 +56,15 @@ static void reset(void)
 		work.old = xcalloc(MAX_PAIRS, sizeof(PhysManifold));
 		work.solver_bodies = xcalloc(MAX_BODIES, sizeof(PhysSolverBody));
 		work.constraints = xcalloc(MAX_PAIRS, sizeof(PhysConstraint));
+		work.groups.parent = xcalloc(MAX_BODIES, sizeof(uint16_t));
+		work.groups.state = xcalloc(MAX_BODIES, 1);
 		work.max_pairs = MAX_PAIRS;
 	}
 	work.manifold_count = 0;
 	step.gravity[0] = step.gravity[2] = 0.0f;
 	step.gravity[1] = -10.0f;
+	step.still_speed = 0.0f;
+	step.wake = step.touched = 0;
 }
 
 static PhysBody *add(uint32_t shape, PhysV3 at, PhysV3 size, float mass)
@@ -672,6 +676,72 @@ static int test_pile(void)
 	return failed;
 }
 
+/* 512 bodies come to rest, all but a few asleep, none of them in the air; and they are not moved */
+static int test_pile_asleep(void)
+{
+	static PhysBody before[MAX_BODIES];
+	int failed = 0, i, k, asleep = 0, held = 0, moved = 0;
+
+	pile();
+	step.still_speed = 0.1f;
+	for (i = 0; i < 900; i++) {
+		memcpy(before, bodies, sizeof(before));
+		phys_step(bodies, body_count, &step, &work);
+		for (k = 0; k < (int)body_count; k++)
+			moved += (bodies[k].flags & PHYS_BODY_ASLEEP) && memcmp(bodies[k].position, before[k].position, 12) != 0;
+	}
+	for (i = 0; i < (int)body_count; i++) {
+		int touching = 0;
+
+		if (!(bodies[i].flags & PHYS_BODY_ASLEEP))
+			continue;
+		asleep++;
+		for (k = 0; k < (int)work.manifold_count; k++)
+			touching |= work.manifolds[k].a == i || work.manifolds[k].b == i;
+		held += touching;
+	}
+	INFO("%d asleep after 15 s", asleep);
+	CHECK(asleep > 460, "%d asleep", asleep);
+	CHECK(held == asleep, "%d of %d touch something", held, asleep);
+	CHECK(moved == 0, "%d times one moved asleep", moved);
+	return failed;
+}
+
+/* a wall of bricks, asleep or not when the ball comes, gives way the same */
+static int test_hit_asleep(void)
+{
+	float ball[2] = { 0, 0 }, wall[2] = { 0, 0 }, top[2] = { 0, 0 };
+	int failed = 0, i, k;
+
+	for (k = 0; k < 2; k++) {
+		PhysBody *b;
+		uint32_t asleep = 0;
+
+		reset();
+		step.still_speed = k ? 0.1f : 0.0f;
+		add_plane(pv3(0, 1, 0), 0);
+		for (i = 0; i < 25; i++)
+			add_box(pv3(1.02f * (float)(i % 5) - 2.04f, 0.25f + 0.5f * (float)(i / 5), 0), pv3(0.5f, 0.25f, 0.25f), 1.0f);
+		run(3.0f);
+		for (i = 1; i < 26; i++)
+			asleep += (bodies[i].flags & PHYS_BODY_ASLEEP) != 0;
+		CHECK(asleep == (k ? 25u : 0u), "%u asleep", asleep);
+		b = add_sphere(pv3(0, 1.25f, 5), 0.4f, 5.0f);
+		pv_store(b->velocity, pv3(0, 1, -15));
+		run(0.5f);
+		ball[k] = b->velocity[2];
+		for (i = 1; i < 26; i++) {
+			wall[k] += bodies[i].velocity[2];
+			top[k] = pf_max(top[k], -bodies[i].velocity[2]);
+		}
+	}
+	INFO("ball %.2f and %.2f m/s, momentum of the wall %.2f and %.2f, fastest %.2f and %.2f", ball[0], ball[1], wall[0], wall[1],
+		 top[0], top[1]);
+	CHECK(fabsf(ball[0] - ball[1]) < 1.0f && fabsf(wall[0] - wall[1]) < 0.15f * fabsf(wall[0]), "%f %f, %f %f", ball[0], ball[1],
+		  wall[0], wall[1]);
+	return failed;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -692,6 +762,8 @@ int main(int argc, char **argv)
 		{ "box and sphere", test_box_sphere },
 		{ "pairs in ranges", test_pair_ranges },
 		{ "pile of 512", test_pile },
+		{ "pile of 512, asleep", test_pile_asleep },
+		{ "ball into a sleeping wall", test_hit_asleep },
 	};
 	size_t i;
 

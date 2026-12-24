@@ -34,7 +34,7 @@ typedef struct PhysSolverBody {
 	PhysV3 dp;				/* moved since the step began */
 	float angular_keep;
 	PhysV3 dr;				/* turned since: a rotation vector, small */
-	float pad0;
+	uint32_t asleep;		/* stays where it is */
 	PhysV3 gravity;			/* the velocity a substep adds */
 	float pad1;
 	PhysM3 inertia;			/* inverse, in the world's axes */
@@ -89,9 +89,14 @@ static inline void phys_solver_body(const PhysBody *b, const PhysStep *step, Phy
 	s->dp = s->dr = pv3(0.0f, 0.0f, 0.0f);
 	s->gravity = pv_scale(pv_load(step->gravity), b->inv_mass > 0.0f ? h * b->gravity_scale : 0.0f);
 	s->inertia = pm_rotate_diag(&r, b->inv_inertia);
-	s->pad0 = s->pad1 = s->pad2[0] = s->pad2[1] = s->pad2[2] = 0.0f;
+	s->asleep = b->flags & PHYS_BODY_ASLEEP;
+	s->pad1 = s->pad2[0] = s->pad2[1] = s->pad2[2] = 0.0f;
 	for (i = 0; i < 4; i++)
 		s->rotation[i] = b->rotation[i];
+	if (s->asleep) {	/* to those awake it is as good as fixed */
+		s->inv_mass = 0.0f;
+		s->inertia.c[0] = s->inertia.c[1] = s->inertia.c[2] = pv3(0.0f, 0.0f, 0.0f);
+	}
 }
 
 static inline PhysV3 phys_relative(const PhysSolverBody *a, const PhysSolverBody *b, PhysV3 ra, PhysV3 rb)
@@ -157,12 +162,16 @@ static inline void phys_apply(PhysSolverBody *a, PhysSolverBody *b, PhysV3 ra, P
 
 static inline void phys_begin_substep(PhysSolverBody *s)
 {
+	if (s->asleep)
+		return;
 	s->v = pv_scale(pv_add(s->v, s->gravity), s->linear_keep);
 	s->w = pv_scale(s->w, s->angular_keep);
 }
 
 static inline void phys_end_substep(PhysSolverBody *s, float h)
 {
+	if (s->asleep)
+		return;
 	s->dp = pv_madd(s->dp, s->v, h);
 	s->dr = pv_madd(s->dr, s->w, h);
 	pq_integrate(s->rotation, s->w, h);
@@ -257,6 +266,11 @@ static inline void phys_bounce(PhysConstraint *c, uint32_t count, PhysSolverBody
 	}
 }
 
+static inline int phys_is_of(const PhysConstraint *c, const PhysManifold *m)
+{
+	return c->a == m->a && c->b == m->b;
+}
+
 /* the impulses, for the next step */
 static inline void phys_store(const PhysConstraint *c, PhysManifold *m)
 {
@@ -269,16 +283,21 @@ static inline void phys_store(const PhysConstraint *c, PhysManifold *m)
 	}
 }
 
-static inline void phys_store_body(const PhysSolverBody *s, PhysBody *b)
+/* of an active body */
+static inline void phys_store_body(const PhysSolverBody *s, const PhysStep *step, PhysBody *b)
 {
+	const float limit = step->still_speed * step->still_speed;
 	uint32_t i;
 
+	if (s->asleep)
+		return;
+	b->still = pv_dot(s->v, s->v) < limit && pv_dot(s->w, s->w) < limit ? b->still + step->dt : 0.0f;
 	pv_store(b->position, pv_add(pv_load(b->position), s->dp));
 	pv_store(b->velocity, s->v);
 	pv_store(b->angular, s->w);
 	for (i = 0; i < 4; i++)
 		b->rotation[i] = s->rotation[i];
-	b->flags &= ~(uint32_t)PHYS_BODY_FRESH;
+	b->flags &= ~(uint32_t)(PHYS_BODY_FRESH | PHYS_BODY_PLACED);
 }
 
 #endif

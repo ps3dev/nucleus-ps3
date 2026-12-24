@@ -157,7 +157,7 @@ protected:
 		t.setColor(0.1f, 0.1f, 0.15f);
 		y = t.printf(0, y, "nucleus physics_demo - %s on the %s%s", kSceneNames[shown_], onSpus_ ? "SPUs" : "PPU",
 					 paused_ ? " (paused)" : "");
-		y = t.printf(0, y, "bodies %u  pairs %u  contacts %u  hits %u", p.bodies, p.pairs, p.contacts, world_.hitCount());
+		y = t.printf(0, y, "bodies %u, asleep %u  pairs %u  contacts %u  hits %u", p.bodies, p.asleep, p.pairs, p.contacts, world_.hitCount());
 #ifdef NUCLEUS_DEBUG
 		if (onSpus_)
 			y = t.printf(0, y, "a step: SPUs %.2f ms (solver %.2f), PPU %.2f ms, of it waiting %.2f", p.spuMs, p.solveMs,
@@ -342,8 +342,8 @@ private:
 			else
 				apart = length(Vector3(at) - places_[i]) > apart ? static_cast<f32>(length(Vector3(at) - places_[i])) : apart;
 		}
-		printf("physics: %s %s: bodies %u pairs %u contacts %u dropped %u\n", kSceneNames[shown_], onSpus_ ? "spu" : "ppu",
-			   count_, sums_.pairs, sums_.contacts, sums_.dropped);
+		printf("physics: %s %s: bodies %u pairs %u contacts %u dropped %u asleep %u\n", kSceneNames[shown_], onSpus_ ? "spu" : "ppu",
+			   count_, sums_.pairs, sums_.contacts, sums_.dropped, world_.stats().asleep);
 		printf("physics: %s %s: ppu %.2f ms (most %.2f)", kSceneNames[shown_], onSpus_ ? "spu" : "ppu", sums_.mean(0), sums_.most[0]);
 		if (onSpus_)
 			printf(" wait %.2f (%.2f) spus %.2f (%.2f) solver %.2f (%.2f)", sums_.mean(1), sums_.most[1], sums_.mean(2),

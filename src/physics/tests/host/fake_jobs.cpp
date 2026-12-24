@@ -15,6 +15,7 @@
 extern "C" {
 void job_changes(const marsJobEnv *env, const marsJob *job);
 void job_pairs(const marsJobEnv *env, const marsJob *job);
+void job_sleep(const marsJobEnv *env, const marsJob *job);
 void job_contacts(const marsJobEnv *env, const marsJob *job);
 void job_solve(const marsJobEnv *env, const marsJob *job);
 uint32_t test_dma_mask;
@@ -23,7 +24,7 @@ uint32_t test_dma_mask;
 namespace {
 
 typedef void (*JobMain)(const marsJobEnv *, const marsJob *);
-JobMain kMains[4] = {job_changes, job_pairs, job_contacts, job_solve};
+JobMain kMains[5] = {job_changes, job_pairs, job_sleep, job_contacts, job_solve};
 
 void check(bool good, const char *what)
 {

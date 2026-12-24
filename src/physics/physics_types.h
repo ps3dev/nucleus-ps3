@@ -4,9 +4,9 @@
 /*
  * The physics core's data, shared by the PPU, the SPU jobs and the tests on the PC. Plain C.
  *
- * A step (physics_step.h) has three phases: find the pairs of bodies whose bounds overlap
- * (physics_pairs.h), find each pair's contact points (physics_contacts.h), solve the velocities
- * and move the bodies (physics_solve.h). Units: metres, kilograms, seconds, radians.
+ * A step (physics_step.h) has four phases: find the pairs of bodies whose bounds overlap
+ * (physics_pairs.h), let what rests sleep (physics_sleep.h), find each pair's contact points
+ * (physics_contacts.h), solve the velocities and move the bodies (physics_solve.h). Units: metres, kilograms, seconds, radians.
  */
 
 #include <stdint.h>
@@ -23,6 +23,8 @@ extern "C" {
 #define PHYS_SUBSTEPS	4
 /* points closer than this become contacts before they touch */
 #define PHYS_MARGIN		0.02f
+/* how long, in seconds, a body has to be still before it may sleep */
+#define PHYS_STILL_TIME	0.5f
 
 /* 128 bytes. inv_mass 0: nothing moves it but its own velocity */
 typedef struct PhysBody {
@@ -30,7 +32,7 @@ typedef struct PhysBody {
 	float inv_mass;
 	float rotation[4];		/* unit quaternion, x y z w */
 	float velocity[3];
-	float friction;
+	uint32_t flags;			/* PHYS_BODY_* */
 	float angular[3];		/* angular velocity, world axes */
 	float restitution;
 	float size[3];
@@ -40,8 +42,9 @@ typedef struct PhysBody {
 	float linear_damping;	/* fraction of the velocity lost per second, for small values */
 	float angular_damping;
 	float gravity_scale;
-	uint32_t flags;			/* PHYS_BODY_* */
-	uint32_t pad[4];
+	float friction;
+	float still;			/* for how long, in seconds */
+	uint32_t pad[3];
 } __attribute__((aligned(16))) PhysBody;
 
 /* the first half of a PhysBody: what a step changes, and the PPU reads */
@@ -50,13 +53,15 @@ typedef struct PhysPose {
 	float inv_mass;
 	float rotation[4];
 	float velocity[3];
-	float friction;
+	uint32_t flags;
 	float angular[3];
 	float restitution;
 } __attribute__((aligned(16))) PhysPose;
 
 #define PHYS_BODY_ACTIVE	1	/* else the slot is free */
 #define PHYS_BODY_FRESH		2	/* added since the last step: takes nothing over from its slot's last body */
+#define PHYS_BODY_PLACED	4	/* put somewhere else since the last step */
+#define PHYS_BODY_ASLEEP	8
 
 /* a body's bounds, grown by the contact margin: 32 bytes */
 typedef struct PhysBounds {
@@ -107,6 +112,10 @@ typedef struct PhysHit {
 typedef struct PhysStep {
 	float gravity[3];
 	float dt;
+	float still_speed;		/* m/s, and the radians/s of turning: slower is still. 0: nothing sleeps */
+	uint32_t wake;			/* everything: gravity is another */
+	uint32_t touched;		/* the game removed or placed bodies since the last step */
+	uint32_t pad;
 } PhysStep;
 
 #ifdef __cplusplus

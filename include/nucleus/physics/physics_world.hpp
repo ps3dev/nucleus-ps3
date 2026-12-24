@@ -12,6 +12,7 @@ struct PhysChange;
 struct PhysFrame;
 struct PhysHit;
 struct PhysPose;
+struct PhysStep;
 struct PhysWork;
 
 namespace nucleus {
@@ -89,12 +90,16 @@ struct PhysicsConfig {
 	u32 maxPairs = 4096;		// pairs of bodies near each other: about 6 per body in a pile
 	Vector3 gravity = Vector3(0.0f, -9.81f, 0.0f);
 	f32 hitSpeed = 0.5f;		// slower meetings are not reported as hits
+	// A body slower than this (m/s, and radians/s) for half a second sleeps: it stays where it is and
+	// costs little, until something near it moves or the game changes it. 0: none does.
+	f32 sleepSpeed = 0.1f;
 	SpuJobs *jobs = nullptr;	// runs the steps; nullptr: the PPU does. Must outlive the world's use
 	u32 group = 0;				// of the jobs' queue, for this world alone
 };
 
 struct PhysicsStats {
 	u32 bodies = 0;
+	u32 asleep = 0;
 	u32 pairs = 0;			// near each other
 	u32 contacts = 0;		// touching
 	u32 dropped = 0;		// pairs left out for want of maxPairs: these pass through each other
@@ -132,13 +137,14 @@ public:
 	// A push, in kg m/s: at the centre, or at a point in the world, which also turns the body.
 	void applyImpulse(BodyId id, const Vector3 &impulse);
 	void applyImpulse(BodyId id, const Vector3 &impulse, const Point3 &point);
-	void setGravity(const Vector3 &gravity) { gravity_ = gravity; }
+	void setGravity(const Vector3 &gravity);
 
 	// The last step's; of no body: 0 and no rotation.
 	Point3 position(BodyId id) const;
 	Quat rotation(BodyId id) const;
 	Vector3 velocity(BodyId id) const;
 	Vector3 angularVelocity(BodyId id) const;
+	bool asleep(BodyId id) const;
 	SceneNode *node(BodyId id) const;
 	void *user(BodyId id) const;
 
@@ -170,6 +176,7 @@ private:
 		u16 generation;		// of its BodyId
 		bool used;
 		bool plane;
+		bool asleep;
 		u32 placedStep;		// the step that knows its place: earlier ones' results do not replace it
 		u32 addedStep;		// ... that knows the body
 	};
@@ -180,16 +187,18 @@ private:
 		::PhysPose *poses;			// [maxBodies_]
 		::PhysChange *changes;		// [maxChanges_]
 		::PhysBody *added;			// [maxBodies_]
-		SpuJob *jobs;				// [2 * kJobs + 2]
+		SpuJob *jobs;				// [kStepJobs]
 	};
 
 	static constexpr u32 kJobs = 8;	// of a phase at most (PHYS_JOBS_MAX)
+	static constexpr u32 kStepJobs = 2 * kJobs + 3;
 	static constexpr u32 kHitsRoom = 3 * kMaxHits;	// step() takes two steps at most, finish() one more
 
 	s32 find(BodyId id) const;
 	BodyId idOf(u32 index) const { return static_cast<u32>(slots_[index].generation) << 16 | (index + 1); }
 	::PhysChange *change(BodyId id, u32 what);
 	void makeChanges();
+	void describe(::PhysStep &s, f32 dt);
 	bool queueStep(f32 dt);
 	bool takeStep(bool wait);
 	void publish(u32 step, const void *poses, u32 stride, u32 count, const ::PhysHit *hits, u32 hitCount);
@@ -208,8 +217,11 @@ private:
 	u32 hitCount_ = 0;
 	u32 end_ = 0;					// slots in use lie below
 	f32 hitSpeed_ = 0.5f;
+	f32 sleepSpeed_ = 0.1f;
+	bool wake_ = false;				// all: gravity changed since the last step
+	bool touched_ = false;			// bodies were removed or placed since
 	SpuJobs *jobs_ = nullptr;
-	SpuProgram programs_[4];
+	SpuProgram programs_[5];
 	SpuFence fences_[2];
 	u32 group_ = 0;
 	u32 step_ = 0;					// the last one

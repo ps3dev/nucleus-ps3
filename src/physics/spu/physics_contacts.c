@@ -62,20 +62,22 @@ static const PhysManifold *old_find(Old *o, uint32_t key)
 typedef struct Out {
 	PhysManifold *manifolds;		/* [2][PHYS_OUT_CHUNK] */
 	PhysConstraint *constraints;
-	uint32_t which, held;
-	uint32_t next;					/* index in main memory */
+	uint32_t which;
+	uint32_t held, next;			/* contacts; next: the index in main memory */
+	uint32_t awake, next_awake;		/* constraints: held no more than the contacts */
 } Out;
 
 static void flush(const PhysFrame *f, Out *o)
 {
-	if (o->held) {
+	if (o->held)
 		phys_put(o->manifolds + o->which * PHYS_OUT_CHUNK, f->manifolds_ea + o->next * sizeof(PhysManifold),
 				 o->held * sizeof(PhysManifold), TAG_OUT + o->which);
-		phys_put(o->constraints + o->which * PHYS_OUT_CHUNK, f->constraints_ea + o->next * sizeof(PhysConstraint),
-				 o->held * sizeof(PhysConstraint), TAG_OUT + o->which);
-	}
+	if (o->awake)
+		phys_put(o->constraints + o->which * PHYS_OUT_CHUNK, f->constraints_ea + o->next_awake * sizeof(PhysConstraint),
+				 o->awake * sizeof(PhysConstraint), TAG_OUT + o->which);
 	o->next += o->held;
-	o->held = 0;
+	o->next_awake += o->awake;
+	o->held = o->awake = 0;
 	o->which ^= 1;
 	phys_wait(1u << (TAG_OUT + o->which));
 }
@@ -89,7 +91,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	PhysManifold *manifolds = (PhysManifold *)(bodies + n);
 	PhysResult last __attribute__((aligned(16)));
 	Old old = { f->old_ea, 0, 0, 0, 0, manifolds };
-	Out out = { manifolds + PHYS_OLD_CHUNK, (PhysConstraint *)(manifolds + PHYS_OLD_CHUNK + 2 * PHYS_OUT_CHUNK), 0, 0, 0 };
+	Out out = { manifolds + PHYS_OLD_CHUNK, (PhysConstraint *)(manifolds + PHYS_OLD_CHUNK + 2 * PHYS_OUT_CHUNK), 0, 0, 0, 0, 0 };
 	PhysPair *pairs = (PhysPair *)(out.constraints + 2 * PHYS_OUT_CHUNK);
 	PhysCount counts[PHYS_JOBS_MAX] __attribute__((aligned(16)));
 	PhysCount count __attribute__((aligned(16))) = { 0, 0, 0, 0 };
@@ -112,7 +114,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 		total = f->max_pairs;
 	first = total * index / f->contact_jobs;
 	end = total * (index + 1) / f->contact_jobs;
-	count.first = out.next = first;
+	count.first = out.next = out.next_awake = first;
 
 	/* the lists one after the other are all the pairs, in order: [first, end) of them are ours */
 	for (i = 0; i < f->pair_jobs && base < end; base += counts[i++].count) {
@@ -128,21 +130,30 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 			for (k = skip; k < skip + some; k++) {
 				const uint16_t a = pairs[k].a, b = pairs[k].b;
 				const uint32_t key = (uint32_t)a << 16 | b;
+				const PhysManifold *last_one;
 				PhysManifold *m = &out.manifolds[out.which * PHYS_OUT_CHUNK + out.held];
 
 				if (!sought) {
 					old_seek(&old, key);
 					sought = 1;
 				}
-				phys_collide(&bodies[a], &bodies[b], a, b, phys_carry(&bodies[a], &bodies[b], old_find(&old, key)), m);
-				if (!m->count)
-					continue;
-				if (a != last_a)
-					phys_solver_body(&bodies[a], &f->step, &sa);
-				last_a = a;
-				phys_solver_body(&bodies[b], &f->step, &sb);
-				phys_constraint(m, &sa, &sb, pv_load(bodies[a].position), pv_load(bodies[b].position), &f->step,
-								&out.constraints[out.which * PHYS_OUT_CHUNK + out.held]);
+				last_one = phys_carry(&bodies[a], &bodies[b], old_find(&old, key));
+				if (phys_pair_asleep(&bodies[a], &bodies[b])) {
+					phys_keep(last_one, m);
+					if (!m->count)
+						continue;
+				} else {
+					phys_collide(&bodies[a], &bodies[b], a, b, last_one, m);
+					if (!m->count)
+						continue;
+					if (a != last_a)
+						phys_solver_body(&bodies[a], &f->step, &sa);
+					last_a = a;
+					phys_solver_body(&bodies[b], &f->step, &sb);
+					phys_constraint(m, &sa, &sb, pv_load(bodies[a].position), pv_load(bodies[b].position), &f->step,
+									&out.constraints[out.which * PHYS_OUT_CHUNK + out.awake++]);
+					count.awake++;
+				}
 				count.count++;
 				if (++out.held == PHYS_OUT_CHUNK)
 					flush(f, &out);

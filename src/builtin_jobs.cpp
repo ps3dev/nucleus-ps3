@@ -9,6 +9,7 @@
 #include "physics_changes_job.h"
 #include "physics_contacts_job.h"
 #include "physics_pairs_job.h"
+#include "physics_sleep_job.h"
 #include "physics_solve_job.h"
 #include "transform_job.h"
 
@@ -32,6 +33,8 @@ Result load(SpuProgram &program, Id id)
 		return program.init(physics_changes_job, physics_changes_job_size);
 	case Id::PhysicsPairs:
 		return program.init(physics_pairs_job, physics_pairs_job_size);
+	case Id::PhysicsSleep:
+		return program.init(physics_sleep_job, physics_sleep_job_size);
 	case Id::PhysicsContacts:
 		return program.init(physics_contacts_job, physics_contacts_job_size);
 	case Id::PhysicsSolve:

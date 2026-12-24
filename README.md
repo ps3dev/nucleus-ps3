@@ -735,20 +735,25 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, dam
   SPUs', which round differently: a stack stands the same, but bodies tumbling over each other
   end up elsewhere.
 - A body of mass 0 is fixed; with a velocity it moves and carries what stands on it.
-- SPU time per step in `physics_demo --bench` (debug builds; mean, longest), and the PPU's
-  without jobs:
+- A body slower than `PhysicsConfig::sleepSpeed` for half a second sleeps: it stays where it is
+  and costs little. Whatever comes near wakes it before it is hit, and so do changes to it or to
+  what it touches, a fixed body moving near it, and `setGravity()`. 0: nothing sleeps.
+- SPU time per step in `physics_demo --bench` (debug builds; mean over 8 s, longest), and the
+  PPU's without jobs:
 
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
   |---|---|---|---|---|
-  | wall, 120 bricks | 319 | 3.3 ms (3.8) | 2.4 ms (2.9) | 7.4 ms (8.5) |
-  | pyramid, 120 boxes | 225 | 2.8 ms (2.8) | 2.0 ms (2.1) | 6.2 ms (6.6) |
-  | rain, 512 boxes and balls | 1283 | 8.9 ms (10.5) | 4.5 ms (5.7) | 18.7 ms (23.3) |
+  | wall, 120 bricks | 319 | 0.9 ms (3.9) | 0.5 ms (2.9) | 3.0 ms (8.6) |
+  | pyramid, 120 boxes | 225 | 0.5 ms (2.9) | 0.2 ms (2.1) | 0.9 ms (6.9) |
+  | rain, 512 boxes and balls | 1293 | 9.0 ms (11.3) | 4.4 ms (6.0) | 19.7 ms (24.8) |
 
-  With the jobs a step takes the PPU 0.1 to 0.2 ms on average.
-- Beside `DeferredSpu`: camera_demo's close view, its heaviest, keeps 60 Hz with 512 bodies
-  simulated (10.9 ms of SPU time a step) and 24 crates drawn. The PPU spends 0.2 ms a step and
-  never waits, but the lights keep the SPUs busy: most steps are seen two steps later instead of
-  one. `--bench --boxes` (debug builds) measures it.
+  The rain comes to rest only at the end of it, and then takes 4.4 ms. With the jobs a step takes
+  the PPU 0.1 to 0.2 ms on average.
+- Beside `DeferredSpu` give the world's queue one SPU (`SpuJobsConfig::spuCount`): with more, a
+  step queued behind an unfinished one can get stuck until the lights are done. So camera_demo's
+  close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (11 ms of SPU time a step, 4.4
+  at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
+  `--bench --boxes` (debug builds) measures it.
 - Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
   in a step can pass through another.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

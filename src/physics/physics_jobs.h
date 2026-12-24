@@ -8,9 +8,11 @@
  *   changes   one job, if there are any: the game's changes to the bodies
  *   pairs     pair_jobs jobs: each works out every body's bounds and finds the pairs of its share
  *             of rows, into a list of its own
+ *   sleep     one job, unless nothing may sleep: which bodies sleep in this step
  *   contacts  contact_jobs jobs: each takes its share of all those pairs, finds their contacts and
  *             makes them ready for the solver. A share starts in manifolds and constraints where
- *             it does among the pairs, so there are gaps between the jobs' contacts
+ *             it does among the pairs, so there are gaps between the jobs' contacts. Those of
+ *             sleeping bodies are only kept: they have no constraint
  *   solve     one job: solves, moves the bodies, and closes the gaps in manifolds; copies what
  *             the PPU reads of the bodies, since the next step may follow at once
  *
@@ -35,6 +37,7 @@ typedef struct PhysFrame {
 	uint64_t old_result_ea;		/* the last step's PhysResult: how many those are */
 	uint64_t constraints_ea;	/* PhysConstraint[max_pairs] */
 	uint64_t pair_counts_ea;	/* PhysCount[pair_jobs] */
+	uint64_t sleep_count_ea;	/* PhysCount: the ticks only */
 	uint64_t contact_counts_ea;	/* PhysCount[contact_jobs] */
 	uint64_t hits_ea;			/* PhysHit[PHYS_HITS_MAX] */
 	uint64_t result_ea;			/* PhysResult */
@@ -49,7 +52,7 @@ typedef struct PhysFrame {
 	uint32_t contact_jobs;
 	float hit_speed;
 	PhysStep step;
-	uint32_t pad[3];
+	uint32_t pad[1];
 } __attribute__((aligned(16))) PhysFrame;
 
 typedef struct PhysJob {
@@ -62,7 +65,7 @@ typedef struct PhysCount {
 	uint32_t first;				/* contacts: where its run starts */
 	uint32_t count;				/* pairs: found, also those there was no room for */
 	uint32_t ticks;				/* its SPU time (debug builds) */
-	uint32_t pad;
+	uint32_t awake;				/* contacts: those to solve, constraints from first on */
 } __attribute__((aligned(16))) PhysCount;
 
 typedef struct PhysResult {
@@ -71,7 +74,8 @@ typedef struct PhysResult {
 	uint32_t contacts;
 	uint32_t hits;
 	uint32_t ticks;				/* the solve job's SPU time (debug builds) */
-	uint32_t pad[3];
+	uint32_t asleep;			/* bodies */
+	uint32_t pad[2];
 } __attribute__((aligned(16))) PhysResult;
 
 /* the jobs' buffers */
@@ -89,6 +93,9 @@ typedef struct PhysResult {
 #define PHYS_PAIRS_SCRATCH(bodies)														\
 	((bodies) * sizeof(PhysBounds) + 2 * PHYS_BODY_CHUNK * sizeof(PhysBody) +			\
 	 (PHYS_PAIRS_FLUSH + PHYS_BODIES_MAX) * sizeof(PhysPair))
+#define PHYS_SLEEP_SCRATCH(bodies)														\
+	(2 * PHYS_BODY_CHUNK * sizeof(PhysBody) + PHYS_OLD_CHUNK * sizeof(PhysManifold) +	\
+	 PHYS_PAIRS_CHUNK * sizeof(PhysPair) + (bodies) * (sizeof(uint16_t) + sizeof(uint8_t)))
 #define PHYS_CONTACTS_SCRATCH(bodies)													\
 	((bodies) * sizeof(PhysBody) + PHYS_OLD_CHUNK * sizeof(PhysManifold) +				\
 	 2 * PHYS_OUT_CHUNK * (sizeof(PhysManifold) + sizeof(PhysConstraint)) +				\
@@ -98,7 +105,7 @@ typedef struct PhysResult {
 	 PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK * (sizeof(PhysConstraint) + sizeof(PhysManifold)) +	\
 	 PHYS_BODY_CHUNK * (sizeof(PhysBody) + sizeof(PhysPose)) + PHYS_HITS_MAX * sizeof(PhysHit))
 
-PHYS_STATIC_ASSERT(sizeof(PhysFrame) % 16 == 0 && sizeof(PhysFrame) == 160, "PhysFrame is DMAed: keep its size");
+PHYS_STATIC_ASSERT(sizeof(PhysFrame) % 16 == 0 && sizeof(PhysFrame) == 176, "PhysFrame is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysCount) == 16 && sizeof(PhysResult) == 32, "DMAed: keep the sizes");
 
 /* the first row of the pairs job k of jobs: row i is compared with the count - 1 - i after it, and

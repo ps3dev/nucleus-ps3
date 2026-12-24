@@ -29,6 +29,7 @@ enum class Id {
 	// The phases of a PhysicsWorld's step: PhysJob (src/physics/physics_jobs.h).
 	PhysicsChanges,
 	PhysicsPairs,
+	PhysicsSleep,
 	PhysicsContacts,
 	PhysicsSolve,
 };

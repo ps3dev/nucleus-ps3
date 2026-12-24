@@ -755,7 +755,11 @@ protected:
 	{
 		if (!jobs_.ready())
 			return Result::ErrNotInitialized;
-		Result r = boxQueue_.init(jobs_, SpuJobsConfig());
+		// One SPU: with more, a step queued behind an unfinished one is spread over SPUs that leave
+		// for the lights with its jobs in hand, and it waits until the lights are done.
+		SpuJobsConfig queue;
+		queue.spuCount = 1;
+		Result r = boxQueue_.init(jobs_, queue);
 		if (!ok(r))
 			return r;
 		PhysicsConfig config;
@@ -1208,9 +1212,9 @@ protected:
 			const f32 steps = perf_.steps ? static_cast<f32>(perf_.steps) : 1.0f;
 			const PhysicsStats &p = world_.stats();
 			printf("perf: physics %s: %u steps, %u contacts: spu %.2f ms a step (max %.2f), ppu %.2f, of it waiting %.2f (max "
-				   "%.2f), %u late; frame %.2f max %.2f, GPU waited for the lights %.2f\n",
+				   "%.2f), %u late, %u asleep; frame %.2f max %.2f, GPU waited for the lights %.2f\n",
 				   boxStep_ == 0 ? "off" : boxStep_ == 1 ? "unseen" : "with crates", perf_.steps, p.contacts, perf_.physics / steps,
-				   perf_.physicsMax, perf_.physicsPpu / steps, perf_.physicsWait / steps, perf_.physicsWaitMax, perf_.physicsLate,
+				   perf_.physicsMax, perf_.physicsPpu / steps, perf_.physicsWait / steps, perf_.physicsWaitMax, perf_.physicsLate, p.asleep,
 				   perf_.frame / n, perf_.frameMax, perf_.lights / n);
 		}
 		const f32 gpuMs = perf_.total / n;

@@ -5,6 +5,7 @@
 
 #include "physics_contacts.h"
 #include "physics_pairs.h"
+#include "physics_sleep.h"
 #include "physics_solve.h"
 
 /* the memory a step works in; the arrays' sizes in brackets */
@@ -15,6 +16,7 @@ typedef struct PhysWork {
 	PhysManifold *old;				/* [max_pairs]: the last step's */
 	PhysSolverBody *solver_bodies;	/* [bodies] */
 	PhysConstraint *constraints;	/* [max_pairs] */
+	PhysGroups groups;
 	uint32_t max_pairs;
 	uint32_t pair_count;			/* found, max_pairs at most */
 	uint32_t manifold_count;		/* touching */
@@ -65,7 +67,7 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	const float h = step->dt / PHYS_SUBSTEPS;
 	const uint32_t old_count = work->manifold_count;
 	PhysManifold *swap = work->old;
-	uint32_t i, s, n;
+	uint32_t i, s, n, awake;	/* contacts to solve */
 
 	work->old = work->manifolds;
 	work->manifolds = swap;
@@ -76,39 +78,53 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	work->pair_count = n < work->max_pairs ? n : work->max_pairs;
 	work->dropped = n - work->pair_count;
 
-	for (i = 0, n = 0; i < work->pair_count; i++) {
-		const uint16_t a = work->pairs[i].a, b = work->pairs[i].b;
+	if (step->still_speed > 0.0f) {
+		for (i = 0; i < count; i++)
+			phys_group_body(&bodies[i], i, step, &work->groups);
+		phys_group_pairs(&work->groups, work->pairs, work->pair_count);
+		if (step->touched)
+			phys_group_touched(&work->groups, count, work->old, old_count);
+		phys_group_close(&work->groups, count);
+		for (i = 0; i < count; i++)
+			phys_group_apply(&work->groups, i, &bodies[i]);
+	}
 
-		phys_collide(&bodies[a], &bodies[b], a, b,
-					 phys_carry(&bodies[a], &bodies[b], phys_find_old(work->old, old_count, a, b)), &work->manifolds[n]);
-		if (work->manifolds[n].count)
+	for (i = 0; i < count; i++)
+		phys_solver_body(&bodies[i], step, &work->solver_bodies[i]);
+	for (i = 0, n = 0, awake = 0; i < work->pair_count; i++) {
+		const uint16_t a = work->pairs[i].a, b = work->pairs[i].b;
+		const PhysManifold *old = phys_carry(&bodies[a], &bodies[b], phys_find_old(work->old, old_count, a, b));
+		PhysManifold *m = &work->manifolds[n];
+
+		if (phys_pair_asleep(&bodies[a], &bodies[b])) {
+			phys_keep(old, m);
+		} else {
+			phys_collide(&bodies[a], &bodies[b], a, b, old, m);
+			if (m->count)
+				phys_constraint(m, &work->solver_bodies[a], &work->solver_bodies[b], pv_load(bodies[a].position),
+								pv_load(bodies[b].position), step, &work->constraints[awake++]);
+		}
+		if (m->count)
 			n++;
 	}
 	work->manifold_count = n;
 
-	for (i = 0; i < count; i++)
-		phys_solver_body(&bodies[i], step, &work->solver_bodies[i]);
-	for (i = 0; i < n; i++) {
-		const PhysManifold *m = &work->manifolds[i];
-
-		phys_constraint(m, &work->solver_bodies[m->a], &work->solver_bodies[m->b], pv_load(bodies[m->a].position),
-						pv_load(bodies[m->b].position), step, &work->constraints[i]);
-	}
 	for (s = 0; s < PHYS_SUBSTEPS; s++) {
 		for (i = 0; i < count; i++)
 			phys_begin_substep(&work->solver_bodies[i]);
-		phys_warm_start(work->constraints, n, work->solver_bodies);
-		phys_solve(work->constraints, n, work->solver_bodies, h, 1);
+		phys_warm_start(work->constraints, awake, work->solver_bodies);
+		phys_solve(work->constraints, awake, work->solver_bodies, h, 1);
 		for (i = 0; i < count; i++)
 			phys_end_substep(&work->solver_bodies[i], h);
-		phys_solve(work->constraints, n, work->solver_bodies, h, 0);
+		phys_solve(work->constraints, awake, work->solver_bodies, h, 0);
 	}
-	phys_bounce(work->constraints, n, work->solver_bodies);
-	for (i = 0; i < n; i++)
-		phys_store(&work->constraints[i], &work->manifolds[i]);
+	phys_bounce(work->constraints, awake, work->solver_bodies);
+	for (i = 0, s = 0; i < n && s < awake; i++)	/* the constraints are some of the contacts, in their order */
+		if (phys_is_of(&work->constraints[s], &work->manifolds[i]))
+			phys_store(&work->constraints[s++], &work->manifolds[i]);
 	for (i = 0; i < count; i++)
 		if (bodies[i].flags & PHYS_BODY_ACTIVE)
-			phys_store_body(&work->solver_bodies[i], &bodies[i]);
+			phys_store_body(&work->solver_bodies[i], step, &bodies[i]);
 }
 
 #endif

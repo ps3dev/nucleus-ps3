@@ -31,11 +31,13 @@ static inline void phys_change(PhysBody *b, const PhysChange *c)
 {
 	const PhysV3 v = pv_load(c->v);
 
+	b->still = 0.0f;
 	switch (c->change) {
 	case PHYS_REMOVE:
 		memset(b, 0, sizeof(*b));
 		break;
 	case PHYS_PLACE:
+		b->flags |= PHYS_BODY_PLACED;
 		if (b->shape == PHYS_PLANE) {
 			b->size_w = pv_dot(pv_load(b->size), v);
 		} else {

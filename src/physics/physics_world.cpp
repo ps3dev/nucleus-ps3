@@ -36,11 +36,12 @@ Vector3 vector(const f32 *p) { return Vector3(p[0], p[1], p[2]); }
 
 u64 ea(const void *p) { return reinterpret_cast<uintptr_t>(p); }
 
-// The frame, then what the jobs count: PhysCount[2][PHYS_JOBS_MAX], PhysResult.
-constexpr u32 kFrameBytes = sizeof(PhysFrame) + 2 * PHYS_JOBS_MAX * sizeof(PhysCount) + sizeof(PhysResult);
+// The frame, then what the jobs count: PhysCount[2][PHYS_JOBS_MAX], the sleep
+// job's PhysCount, PhysResult.
+constexpr u32 kFrameBytes = sizeof(PhysFrame) + (2 * PHYS_JOBS_MAX + 1) * sizeof(PhysCount) + sizeof(PhysResult);
 
 PhysCount *counts(PhysFrame *f) { return reinterpret_cast<PhysCount *>(f + 1); }
-PhysResult *result(PhysFrame *f) { return reinterpret_cast<PhysResult *>(counts(f) + 2 * PHYS_JOBS_MAX); }
+PhysResult *result(PhysFrame *f) { return reinterpret_cast<PhysResult *>(counts(f) + 2 * PHYS_JOBS_MAX + 1); }
 
 constexpr f32 kTicksPerMs = 79800.0f;	// the SPUs' decrementer
 
@@ -101,6 +102,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	const u32 atConstraints = place(pairs, sizeof(PhysConstraint)), atSlots = place(bodies, sizeof(Slot));
 	const u32 atChanges = place(changes, sizeof(PhysChange)), atHits = place(kHitsRoom, sizeof(PhysicsHit));
 	const u32 atFound = place(kMaxHits, sizeof(PhysHit));
+	const u32 atParents = place(bodies, sizeof(u16)), atStates = place(bodies, 1);
 	const u32 atQueued = bytes;		// with jobs: twice the same
 	if (config.jobs)
 		for (u32 i = 0; i < 2; ++i) {
@@ -109,7 +111,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 			place(bodies, sizeof(PhysPose));
 			place(changes, sizeof(PhysChange));
 			place(bodies, sizeof(PhysBody));
-			place(2 * kJobs + 2, sizeof(SpuJob));
+			place(kStepJobs, sizeof(SpuJob));
 		}
 
 	memory_ = memalign(128, bytes);
@@ -126,6 +128,8 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	work_->old = reinterpret_cast<PhysManifold *>(p + atOld);
 	work_->solver_bodies = reinterpret_cast<PhysSolverBody *>(p + atSolver);
 	work_->constraints = reinterpret_cast<PhysConstraint *>(p + atConstraints);
+	work_->groups.parent = reinterpret_cast<u16 *>(p + atParents);
+	work_->groups.state = p + atStates;
 	work_->max_pairs = pairs;
 	slots_ = reinterpret_cast<Slot *>(p + atSlots);
 	changes_ = reinterpret_cast<PhysChange *>(p + atChanges);
@@ -141,8 +145,8 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 			q.poses = reinterpret_cast<PhysPose *>(p + place(bodies, sizeof(PhysPose)));
 			q.changes = reinterpret_cast<PhysChange *>(p + place(changes, sizeof(PhysChange)));
 			q.added = reinterpret_cast<PhysBody *>(p + place(bodies, sizeof(PhysBody)));
-			q.jobs = reinterpret_cast<SpuJob *>(p + place(2 * kJobs + 2, sizeof(SpuJob)));
-			for (u32 i = 0; i < 2 * kJobs + 2; ++i)
+			q.jobs = reinterpret_cast<SpuJob *>(p + place(kStepJobs, sizeof(SpuJob)));
+			for (u32 i = 0; i < kStepJobs; ++i)
 				new (&q.jobs[i]) SpuJob();
 		}
 	}
@@ -150,17 +154,19 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	maxChanges_ = changes;
 	changeCount_ = hitCount_ = end_ = step_ = 0;
 	hitSpeed_ = config.hitSpeed;
+	sleepSpeed_ = config.sleepSpeed > 0.0f ? config.sleepSpeed : 0.0f;
+	wake_ = touched_ = false;
 	gravity_ = config.gravity;
 	stats_ = PhysicsStats();
 	jobs_ = config.jobs;
 	group_ = config.group;
 	if (jobs_) {
-		static const BuiltinJobs::Id kIds[4] = {BuiltinJobs::Id::PhysicsChanges, BuiltinJobs::Id::PhysicsPairs,
-												BuiltinJobs::Id::PhysicsContacts, BuiltinJobs::Id::PhysicsSolve};
+		static const BuiltinJobs::Id kIds[5] = {BuiltinJobs::Id::PhysicsChanges, BuiltinJobs::Id::PhysicsPairs,
+												BuiltinJobs::Id::PhysicsSleep, BuiltinJobs::Id::PhysicsContacts, BuiltinJobs::Id::PhysicsSolve};
 		Result r = fences_[0].init();
 		if (ok(r))
 			r = fences_[1].init();
-		for (u32 i = 0; ok(r) && i < 4; ++i)
+		for (u32 i = 0; ok(r) && i < 5; ++i)
 			r = BuiltinJobs::load(programs_[i], kIds[i]);
 		if (!ok(r)) {
 			release();
@@ -242,6 +248,7 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	Slot &s = slots_[index];
 	s.used = true;
 	s.plane = plane;
+	s.asleep = false;
 	s.placedStep = s.addedStep = step_ + 1;
 	if (index == end_)
 		++end_;
@@ -297,6 +304,7 @@ void PhysicsWorld::remove(BodyId id)
 	if (!c)
 		return;
 	Slot &s = slots_[c->index];
+	touched_ = true;
 	s.used = false;
 	++s.generation;
 	s.node = nullptr;
@@ -317,7 +325,9 @@ void PhysicsWorld::setTransform(BodyId id, const Point3 &position, const Quat &r
 	memcpy(s.now.position, c->v, sizeof(s.now.position));
 	memcpy(s.now.rotation, c->v + 4, sizeof(s.now.rotation));
 	s.last = s.now;
+	s.asleep = false;
 	s.placedStep = step_ + 1;
+	touched_ = true;
 }
 
 void PhysicsWorld::setVelocity(BodyId id, const Vector3 &velocity)
@@ -346,6 +356,15 @@ void PhysicsWorld::applyImpulse(BodyId id, const Vector3 &impulse, const Point3 
 	}
 }
 
+void PhysicsWorld::setGravity(const Vector3 &gravity)
+{
+	f32 now[3], next[3];
+	store(now, gravity_);
+	store(next, gravity);
+	wake_ |= memcmp(now, next, sizeof(now)) != 0;
+	gravity_ = gravity;
+}
+
 Point3 PhysicsWorld::position(BodyId id) const
 {
 	const s32 i = find(id);
@@ -371,6 +390,12 @@ Vector3 PhysicsWorld::angularVelocity(BodyId id) const
 {
 	const s32 i = find(id);
 	return i < 0 ? Vector3(0.0f) : vector(slots_[i].angular);
+}
+
+bool PhysicsWorld::asleep(BodyId id) const
+{
+	const s32 i = find(id);
+	return i >= 0 && slots_[i].asleep;
 }
 
 SceneNode *PhysicsWorld::node(BodyId id) const
@@ -413,6 +438,7 @@ void PhysicsWorld::publish(u32 step, const void *poses, u32 stride, u32 count, c
 		memcpy(s.now.rotation, p.rotation, sizeof(p.rotation));
 		memcpy(s.velocity, p.velocity, sizeof(p.velocity));
 		memcpy(s.angular, p.angular, sizeof(p.angular));
+		s.asleep = (p.flags & PHYS_BODY_ASLEEP) != 0;
 	}
 	for (u32 i = 0; i < hitCount && hitCount_ < kHitsRoom; ++i) {
 		const PhysHit &f = hits[i];
@@ -429,6 +455,18 @@ void PhysicsWorld::publish(u32 step, const void *poses, u32 stride, u32 count, c
 	stats_.pairs = work_->pair_count;
 	stats_.contacts = work_->manifold_count;
 	stats_.dropped = work_->dropped;
+}
+
+// The step after the changes made until now.
+void PhysicsWorld::describe(PhysStep &s, f32 dt)
+{
+	store(s.gravity, gravity_);
+	s.dt = dt;
+	s.still_speed = sleepSpeed_;
+	s.wake = wake_;
+	s.touched = touched_;
+	s.pad = 0;
+	wake_ = touched_ = false;
 }
 
 // Queues the step's jobs, all at once, behind those of the step before: barriers keep the phases
@@ -458,6 +496,7 @@ bool PhysicsWorld::queueStep(f32 dt)
 	f.constraints_ea = ea(work_->constraints);
 	f.pair_counts_ea = ea(counts(&f));
 	f.contact_counts_ea = ea(counts(&f) + kJobs);
+	f.sleep_count_ea = ea(counts(&f) + 2 * kJobs);
 	f.hits_ea = ea(q.hits);
 	f.result_ea = ea(result(&f));
 	f.poses_ea = ea(q.poses);
@@ -467,16 +506,16 @@ bool PhysicsWorld::queueStep(f32 dt)
 	f.max_pairs = work_->max_pairs;
 	f.pair_jobs = f.contact_jobs = 1 + (bodies - 1) / 96 < kJobs ? 1 + (bodies - 1) / 96 : kJobs;
 	f.hit_speed = hitSpeed_;
-	store(f.step.gravity, gravity_);
-	f.step.dt = dt;
+	describe(f.step, dt);
 
-	const u32 phases[4] = {f.change_count ? 1u : 0u, f.pair_jobs, f.contact_jobs, 1};
-	const u32 scratch[4] = {static_cast<u32>(PHYS_CHANGES_SCRATCH(f.change_bodies)), static_cast<u32>(PHYS_PAIRS_SCRATCH(bodies)),
-							static_cast<u32>(PHYS_CONTACTS_SCRATCH(bodies)), static_cast<u32>(PHYS_SOLVE_SCRATCH(bodies))};
+	const u32 phases[5] = {f.change_count ? 1u : 0u, f.pair_jobs, sleepSpeed_ > 0.0f ? 1u : 0u, f.contact_jobs, 1};
+	const u32 scratch[5] = {static_cast<u32>(PHYS_CHANGES_SCRATCH(f.change_bodies)), static_cast<u32>(PHYS_PAIRS_SCRATCH(bodies)),
+							static_cast<u32>(PHYS_SLEEP_SCRATCH(bodies)), static_cast<u32>(PHYS_CONTACTS_SCRATCH(bodies)),
+						    static_cast<u32>(PHYS_SOLVE_SCRATCH(bodies))};
 	SpuJob *job = q.jobs;
 	bool first = running_ == 0;		// nothing to wait for
 	++running_;
-	for (u32 phase = 0; phase < 4; ++phase) {
+	for (u32 phase = 0; phase < 5; ++phase) {
 		const SpuJob *list[kJobs];
 		if (!phases[phase])
 			continue;
@@ -524,10 +563,11 @@ bool PhysicsWorld::takeStep(bool wait)
 	work_->dropped = r.dropped;
 	work_->manifold_count = r.contacts;
 	publish(step, q.poses, sizeof(PhysPose), q.frame->body_count, q.hits, r.hits);
+	stats_.asleep = r.asleep;
 	stats_.behind = running_;
 #ifdef NUCLEUS_DEBUG
 	const PhysCount *c = counts(q.frame);
-	u32 ticks = r.ticks;
+	u32 ticks = r.ticks + c[2 * kJobs].ticks;
 	for (u32 i = 0; i < q.frame->pair_jobs; ++i)
 		ticks += c[i].ticks;
 	for (u32 i = 0; i < q.frame->contact_jobs; ++i)
@@ -575,9 +615,11 @@ void PhysicsWorld::step(f32 dt)
 	} else {
 		makeChanges();
 		PhysStep s;
-		store(s.gravity, gravity_);
-		s.dt = dt;
+		describe(s, dt);
 		phys_step(bodies_, end_, &s, work_);
+		stats_.asleep = 0;
+		for (u32 i = 0; i < end_; ++i)
+			stats_.asleep += bodies_[i].flags & PHYS_BODY_ASLEEP ? 1 : 0;
 		PhysHit *found = queued_[0].hits;
 		u32 hits = 0;
 		for (u32 i = 0; i < work_->manifold_count && hits < kMaxHits; ++i)
