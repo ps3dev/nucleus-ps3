@@ -753,20 +753,20 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
   |---|---|---|---|---|
-  | wall, 120 bricks | 319 | 0.6 ms (2.3) | 0.3 ms (1.6) | 1.2 ms (5.5) |
-  | pyramid, 120 boxes | 225 | 0.3 ms (1.7) | 0.1 ms (1.1) | 0.6 ms (4.2) |
-  | rain, 512 boxes and balls | 1277 | 5.0 ms (6.2) | 2.7 ms (3.5) | 10.8 ms (15.7) |
-  | capsules, 512 with boxes and balls | 1422 | 3.0 ms (5.5) | 1.5 ms (3.2) | 7.7 ms (13.9) |
-  | storm, 1000 boxes and balls | 2523 | 8.7 ms (12.7) | 4.1 ms (6.7) | not measured |
+  | wall, 120 bricks | 324 | 0.5 ms (1.9) | 0.3 ms (1.6) | 1.1 ms (4.5) |
+  | pyramid, 120 boxes | 225 | 0.3 ms (1.4) | 0.1 ms (1.1) | 0.6 ms (3.5) |
+  | rain, 512 boxes and balls | 1223 | 3.5 ms (5.1) | 2.2 ms (3.4) | 10.0 ms (14.5) |
+  | capsules, 512 with boxes and balls | 1406 | 3.0 ms (5.0) | 1.6 ms (3.2) | 7.2 ms (14.0) |
+  | storm, 1000 boxes and balls | 2502 | 8.2 ms (10.7) | 4.7 ms (6.6) | not measured |
 
   Rain and storm fall asleep only towards the end or after it, and differ a little from build to
   build in when: compare the longest. With the jobs a step takes the PPU 0.1 to 0.3 ms on average.
-- Beside `DeferredSpu` give the world's queue one SPU (`SpuJobsConfig::spuCount`): with more, a
-  step queued behind an unfinished one can get stuck until the lights are done, unless libspumars
-  lets other SPUs take the jobs held at a barrier; and five SPUs bring nothing there. So camera_demo's
-  close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (5.4 ms of SPU time a step,
-  1.5 at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
-  `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
+- Beside `DeferredSpu` one SPU for the world's queue is enough (`SpuJobsConfig::spuCount`): five
+  brought nothing in camera_demo's close view, its heaviest. With one, that keeps 60 Hz with 512
+  boxes tumbling (at most 5.1 ms of SPU time a step, 1.5 to 2 at rest) and with 24 crates drawn;
+  few steps are late, and the PPU spends 0.2 ms a step. More than one needs PSL1GHT a9b007e or
+  later: before it, a step queued behind an unfinished one could get stuck until the lights were
+  done. `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
 - Not there: triangle meshes, joints, a character controller (steps, slopes). A body moving more
   than its own size in a step can pass through another.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.
