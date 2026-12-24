@@ -59,7 +59,9 @@ all: spujobs
 	@[ -d $(BUILD) ] || mkdir -p $(BUILD)
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
-%.self: spujobs
+# By name, not as a pattern: ppu_rules' own %.self rule would win once the .elf exists, and an edited
+# source would not be noticed.
+$(NAMES:=.self): %.self: spujobs
 	@[ -d $(BUILD) ] || mkdir -p $(BUILD)
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile $(CURDIR)/$@
 
