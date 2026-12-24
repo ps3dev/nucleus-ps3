@@ -6,6 +6,9 @@
 #include "label_job.h"
 #include "light_job.h"
 #include "particle_job.h"
+#include "physics_contacts_job.h"
+#include "physics_pairs_job.h"
+#include "physics_solve_job.h"
 #include "transform_job.h"
 
 namespace nucleus {
@@ -24,6 +27,12 @@ Result load(SpuProgram &program, Id id)
 		return program.init(ao_job, ao_job_size);
 	case Id::Particles:
 		return program.init(particle_job, particle_job_size);
+	case Id::PhysicsPairs:
+		return program.init(physics_pairs_job, physics_pairs_job_size);
+	case Id::PhysicsContacts:
+		return program.init(physics_contacts_job, physics_contacts_job_size);
+	case Id::PhysicsSolve:
+		return program.init(physics_solve_job, physics_solve_job_size);
 	}
 	return Result::ErrInvalidArgument;
 }

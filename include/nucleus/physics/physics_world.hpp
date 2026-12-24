@@ -3,10 +3,13 @@
 
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
+#include <nucleus/spu_jobs.hpp>
 
 #include <ppu-types.h>
 
 struct PhysBody;
+struct PhysFrame;
+struct PhysHit;
 struct PhysWork;
 
 namespace nucleus {
@@ -24,6 +27,14 @@ class SceneNode;
 //   const BodyId id = world.add(crate);
 //   ... Application::onFixedUpdate(dt): world.step(dt);
 //   ... Application::onRender(alpha):   world.updateNodes(alpha);	// before scene.render
+//
+// On the SPUs (PhysicsConfig::jobs) a step runs beside the frame: step() starts it and the next
+// step() takes its result, so all is seen one step later. Give it a queue of its own, since on the
+// Scene's its jobs would wait for the lights':
+//
+//   SpuJobs jobs, physicsJobs;  jobs.init(); physicsJobs.init(jobs, SpuJobsConfig());
+//   PhysicsConfig config;       config.jobs = &physicsJobs;
+//   world.init(config);
 //
 // Units: metres, kilograms, seconds. Bodies of 0.1 to 10 m work best. One moving more than its
 // own size in a step (1/60 s) can pass through another.
@@ -74,6 +85,8 @@ struct PhysicsConfig {
 	u32 maxPairs = 4096;		// pairs of bodies near each other: about 6 per body in a pile
 	Vector3 gravity = Vector3(0.0f, -9.81f, 0.0f);
 	f32 hitSpeed = 0.5f;		// slower meetings are not reported as hits
+	SpuJobs *jobs = nullptr;	// runs the steps; nullptr: the PPU does. Must outlive the world's use
+	u32 group = 0;				// of the jobs' queue, for this world alone
 };
 
 struct PhysicsStats {
@@ -81,7 +94,11 @@ struct PhysicsStats {
 	u32 pairs = 0;			// near each other
 	u32 contacts = 0;		// touching
 	u32 dropped = 0;		// pairs left out for want of maxPairs: these pass through each other
-	f32 ppuMs = -1.0f;		// the step's PPU time (NUCLEUS_DEBUG builds)
+	// NUCLEUS_DEBUG builds:
+	f32 ppuMs = -1.0f;		// step()'s time, waiting for the SPUs included
+	f32 waitMs = -1.0f;		// waiting for the SPUs to finish the step before
+	f32 spuMs = -1.0f;		// the jobs' SPU time, summed
+	f32 solveMs = -1.0f;	// of it, the solver's: one job
 };
 
 class PhysicsWorld {
@@ -122,6 +139,8 @@ public:
 
 	// Moves everything by dt seconds: call it with the same dt each time (Application's fixed step).
 	void step(f32 dt);
+	// On the SPUs: waits for the step started last and takes its result now.
+	void finish();
 	// Places the bodies' nodes between the last two steps: alpha 0 is the one before the last, 1
 	// the last (what Application::onRender gets).
 	void updateNodes(f32 alpha);
@@ -146,6 +165,7 @@ private:
 		u16 generation;		// of its BodyId
 		bool used;
 		bool moved;			// placed since the last step: a step's result does not replace it
+		bool fresh;			// added since the last step
 	};
 	enum class Change : u32 { Add, Remove, Place, Velocity, Angular, Impulse, ImpulseAt };
 	struct Command {
@@ -154,16 +174,22 @@ private:
 		f32 v[8];
 	};
 
+	static constexpr u32 kJobs = 8;	// of a phase at most (PHYS_JOBS_MAX)
+
 	s32 find(BodyId id) const;
 	BodyId idOf(u32 index) const { return static_cast<u32>(slots_[index].generation) << 16 | (index + 1); }
 	Command *command(BodyId id, Change change);
 	void applyCommands();
-	void publish();
+	bool submitStep(f32 dt);
+	void publish(const ::PhysHit *hits, u32 hitCount);
 
 	void *memory_ = nullptr;		// everything below
 	::PhysBody *bodies_ = nullptr;	// [maxBodies_]: as of the last step
 	::PhysBody *added_ = nullptr;	// [maxBodies_]: bodies whose Add waits
 	::PhysWork *work_ = nullptr;
+	::PhysHit *found_ = nullptr;	// [kMaxHits]
+	::PhysFrame *frame_ = nullptr;	// with jobs: the step's input, and what the jobs count
+	SpuJob *jobDescs_ = nullptr;	// with jobs: [2 * kJobs + 1]
 	Slot *slots_ = nullptr;			// [maxBodies_]
 	Command *commands_ = nullptr;	// [maxCommands_]
 	PhysicsHit *hits_ = nullptr;	// [kMaxHits]
@@ -173,6 +199,12 @@ private:
 	u32 hitCount_ = 0;
 	u32 end_ = 0;					// slots in use lie below
 	f32 hitSpeed_ = 0.5f;
+	SpuJobs *jobs_ = nullptr;
+	SpuProgram programs_[3];
+	SpuFence fence_;
+	u32 group_ = 0;
+	bool running_ = false;			// a step is on the SPUs
+	bool stuck_ = false;			// it did not finish: the world stands still
 	Vector3 gravity_ = Vector3(0.0f, -9.81f, 0.0f);
 	PhysicsStats stats_;
 };

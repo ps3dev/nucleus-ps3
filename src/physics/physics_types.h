@@ -45,6 +45,7 @@ typedef struct PhysBody {
 } __attribute__((aligned(16))) PhysBody;
 
 #define PHYS_BODY_ACTIVE	1	/* else the slot is free */
+#define PHYS_BODY_FRESH		2	/* added since the last step: takes nothing over from its slot's last body */
 
 /* a body's bounds, grown by the contact margin: 32 bytes */
 typedef struct PhysBounds {
@@ -83,6 +84,14 @@ typedef struct PhysManifold {
 	PhysPoint points[PHYS_POINTS_MAX];
 } __attribute__((aligned(16))) PhysManifold;
 
+/* two bodies that met: 32 bytes */
+typedef struct PhysHit {
+	uint16_t a, b;
+	float speed;
+	float position[3];
+	float normal[3];		/* from a to b */
+} PhysHit;
+
 /* what a step takes besides the bodies */
 typedef struct PhysStep {
 	float gravity[3];
@@ -97,6 +106,7 @@ typedef struct PhysStep {
 PHYS_STATIC_ASSERT(sizeof(PhysBody) == 128, "PhysBody is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysBounds) == 32, "PhysBounds is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysPoint) == 32, "PhysPoint is DMAed: keep its size");
+PHYS_STATIC_ASSERT(sizeof(PhysHit) == 32, "PhysHit is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysManifold) == 160, "PhysManifold is DMAed: keep its size");
 
 #ifdef __cplusplus

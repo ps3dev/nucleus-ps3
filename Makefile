@@ -28,7 +28,7 @@ TARGET		:=	libnucleus
 BUILD		:=	build
 SOURCES		:=	src src/physics
 SHADERS		:=	shaders
-SPUJOBS		:=	spu
+SPUJOBS		:=	spu src/physics/spu
 INCLUDES	:=	include
 
 SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo samples/spu_demo samples/audio_demo
@@ -88,7 +88,9 @@ $(SAMPLES): lib
 
 # SPU jobs first: the library embeds them.
 spujobs:
-	@$(MAKE) --no-print-directory -C $(SPUJOBS) OUTDIR=$(CURDIR)/$(BUILD)/spu DEBUG=$(DEBUG)
+	@for d in $(SPUJOBS); do \
+		$(MAKE) --no-print-directory -C spu SRCDIR=$(CURDIR)/$$d OUTDIR=$(CURDIR)/$(BUILD)/spu DEBUG=$(DEBUG) || exit 1; \
+	done
 
 $(BUILD): spujobs
 	@mkdir -p $@ lib

@@ -1,0 +1,105 @@
+#ifndef NUCLEUS_PHYSICS_JOBS_H
+#define NUCLEUS_PHYSICS_JOBS_H
+
+/*
+ * A step on the SPUs (spu/physics_*.c), shared by the PPU and the jobs. Same result as phys_step(),
+ * whatever the number of jobs:
+ *
+ *   pairs     pair_jobs jobs: each works out every body's bounds and finds the pairs of its share
+ *             of rows, into a list of its own
+ *   contacts  contact_jobs jobs: each takes its share of all those pairs, finds their contacts and
+ *             makes them ready for the solver. A share starts in manifolds and constraints where
+ *             it does among the pairs, so there are gaps between the jobs' contacts
+ *   solve     one job: solves, moves the bodies, and closes the gaps in manifolds
+ *
+ * With barriers between them. All are queued at once: each reads what the ones before it counted.
+ * A job's input is the PhysFrame, its own data a PhysJob.
+ */
+
+#include "physics_step.h"
+
+#define PHYS_JOBS_MAX		8		/* of the pairs and of the contacts each */
+#define PHYS_BODIES_MAX		1024
+#define PHYS_HITS_MAX		128
+
+typedef struct PhysFrame {
+	uint64_t bodies_ea;			/* PhysBody[body_count] */
+	uint64_t pairs_ea;			/* PhysPair[PHYS_JOBS_MAX][max_pairs]: a list per pairs job */
+	uint64_t manifolds_ea;		/* PhysManifold[max_pairs]: written */
+	uint64_t old_ea;			/* PhysManifold[old_count]: the last step's, without gaps */
+	uint64_t constraints_ea;	/* PhysConstraint[max_pairs] */
+	uint64_t pair_counts_ea;	/* PhysCount[pair_jobs] */
+	uint64_t contact_counts_ea;	/* PhysCount[contact_jobs] */
+	uint64_t hits_ea;			/* PhysHit[PHYS_HITS_MAX] */
+	uint64_t result_ea;			/* PhysResult */
+	uint32_t body_count;
+	uint32_t max_pairs;			/* a multiple of 4 */
+	uint32_t old_count;
+	uint32_t pair_jobs;
+	uint32_t contact_jobs;
+	float hit_speed;
+	PhysStep step;
+	uint32_t pad[4];
+} __attribute__((aligned(16))) PhysFrame;
+
+typedef struct PhysJob {
+	uint32_t index;				/* among the jobs of its phase */
+	uint32_t pad[3];
+} PhysJob;
+
+/* what a job of the first two phases leaves for the next */
+typedef struct PhysCount {
+	uint32_t first;				/* contacts: where its run starts */
+	uint32_t count;				/* pairs: found, also those there was no room for */
+	uint32_t ticks;				/* its SPU time (debug builds) */
+	uint32_t pad;
+} __attribute__((aligned(16))) PhysCount;
+
+typedef struct PhysResult {
+	uint32_t pairs;				/* used */
+	uint32_t dropped;
+	uint32_t contacts;
+	uint32_t hits;
+	uint32_t ticks;				/* the solve job's SPU time (debug builds) */
+	uint32_t pad[3];
+} __attribute__((aligned(16))) PhysResult;
+
+/* the jobs' buffers */
+#define PHYS_BODY_CHUNK		64		/* 8 KB */
+#define PHYS_PAIRS_FLUSH	4096	/* 16 KB */
+#define PHYS_PAIRS_CHUNK	512		/* 2 KB */
+#define PHYS_OLD_CHUNK		64		/* 10 KB */
+#define PHYS_OUT_CHUNK		32		/* 5 KB and 10 KB */
+#define PHYS_SOLVE_CHUNK	16		/* 5 KB */
+#define PHYS_SOLVE_BUFFERS	3
+
+#define PHYS_PAIRS_SCRATCH(bodies)														\
+	((bodies) * sizeof(PhysBounds) + 2 * PHYS_BODY_CHUNK * sizeof(PhysBody) +			\
+	 (PHYS_PAIRS_FLUSH + PHYS_BODIES_MAX) * sizeof(PhysPair))
+#define PHYS_CONTACTS_SCRATCH(bodies)													\
+	((bodies) * sizeof(PhysBody) + PHYS_OLD_CHUNK * sizeof(PhysManifold) +				\
+	 2 * PHYS_OUT_CHUNK * (sizeof(PhysManifold) + sizeof(PhysConstraint)) +				\
+	 (PHYS_PAIRS_CHUNK + 4) * sizeof(PhysPair))
+#define PHYS_SOLVE_SCRATCH(bodies)														\
+	((bodies) * sizeof(PhysSolverBody) +												\
+	 PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK * (sizeof(PhysConstraint) + sizeof(PhysManifold)) +	\
+	 PHYS_BODY_CHUNK * sizeof(PhysBody) + PHYS_HITS_MAX * sizeof(PhysHit))
+
+PHYS_STATIC_ASSERT(sizeof(PhysFrame) % 16 == 0 && sizeof(PhysFrame) == 128, "PhysFrame is DMAed: keep its size");
+PHYS_STATIC_ASSERT(sizeof(PhysCount) == 16 && sizeof(PhysResult) == 32, "DMAed: keep the sizes");
+
+/* the first row of the pairs job k of jobs: row i is compared with the count - 1 - i after it, and
+ * every job makes about as many comparisons */
+static inline uint32_t phys_first_row(uint32_t count, uint32_t k, uint32_t jobs)
+{
+	const uint32_t all = count * (count - 1) / 2;
+	uint32_t i = 0, done = 0;
+
+	if (k >= jobs)
+		return count;
+	while (i < count && done < all / jobs * k)
+		done += count - 1 - i++;
+	return i;
+}
+
+#endif

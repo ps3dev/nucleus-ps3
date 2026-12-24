@@ -278,6 +278,7 @@ static inline void phys_store_body(const PhysSolverBody *s, PhysBody *b)
 	pv_store(b->angular, s->w);
 	for (i = 0; i < 4; i++)
 		b->rotation[i] = s->rotation[i];
+	b->flags &= ~(uint32_t)PHYS_BODY_FRESH;
 }
 
 #endif

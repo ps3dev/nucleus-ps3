@@ -26,6 +26,10 @@ enum class Id {
 	// A frame's step of a run of particles and their quads (ParticleSystem): NucleusParticleJob
 	// (src/particle_params.h).
 	Particles,
+	// The phases of a PhysicsWorld's step: PhysJob (src/physics/physics_jobs.h).
+	PhysicsPairs,
+	PhysicsContacts,
+	PhysicsSolve,
 };
 
 Result load(SpuProgram &program, Id id);

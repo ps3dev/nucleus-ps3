@@ -1,7 +1,7 @@
 #ifndef NUCLEUS_PHYSICS_STEP_H
 #define NUCLEUS_PHYSICS_STEP_H
 
-/* A whole step in one go, on one processor: the reference for the SPU jobs. */
+/* A whole step in one go, on one processor: the reference for the SPU jobs (physics_jobs.h). */
 
 #include "physics_contacts.h"
 #include "physics_pairs.h"
@@ -40,6 +40,25 @@ static inline const PhysManifold *phys_find_old(const PhysManifold *old, uint32_
 	return 0;
 }
 
+/* the last step's contact, unless it was another body's in the same slot */
+static inline const PhysManifold *phys_carry(const PhysBody *a, const PhysBody *b, const PhysManifold *old)
+{
+	return (a->flags | b->flags) & PHYS_BODY_FRESH ? 0 : old;
+}
+
+/* whether the two met at speed or faster in this step; fills hit */
+static inline int phys_hit(const PhysManifold *m, float speed, PhysHit *hit)
+{
+	if (m->hit <= 0.0f || m->hit < speed)
+		return 0;
+	hit->a = m->a;
+	hit->b = m->b;
+	hit->speed = m->hit;
+	pv_store(hit->position, pv_load(m->points[0].position));
+	pv_store(hit->normal, pv_load(m->normal));
+	return 1;
+}
+
 /* moves the bodies by step->dt. work keeps the contacts from step to step */
 static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *step, PhysWork *work)
 {
@@ -60,7 +79,8 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	for (i = 0, n = 0; i < work->pair_count; i++) {
 		const uint16_t a = work->pairs[i].a, b = work->pairs[i].b;
 
-		phys_collide(&bodies[a], &bodies[b], a, b, phys_find_old(work->old, old_count, a, b), &work->manifolds[n]);
+		phys_collide(&bodies[a], &bodies[b], a, b,
+					 phys_carry(&bodies[a], &bodies[b], phys_find_old(work->old, old_count, a, b)), &work->manifolds[n]);
 		if (work->manifolds[n].count)
 			n++;
 	}
