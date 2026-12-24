@@ -37,8 +37,8 @@ particles (gravity, drag), emit the frame's new ones into dead slots, and write 
 quad facing the camera into a vertex buffer in main memory, one per frame in flight. The scene draws
 the quads after its blended objects with the material (normally BuiltinShaders Unlit: vertex colour
 times materialDiffuse times diffuseMap; blend AlphaBlend or Additive; doubleSided), its GPU waiting
-for the frame's last job first. Particles are not sorted: Additive needs no order; AlphaBlend ones
-overlap in whatever order their slots are. A colour above 1 (materialDiffuse) makes them bloom with
+for the frame's last job first. With an AlphaBlend material the particles are drawn from the farthest
+to the nearest (setSorted()); Additive ones need no order. A colour above 1 (materialDiffuse) makes them bloom with
 post-processing.
 
 Soft particles: with BuiltinShaders UnlitSoft as the material's shader, a particle fades out where
@@ -47,7 +47,8 @@ floor or a wall. Scene binds the depth buffer and the distance for it (for any s
 softParams constant and a depthBuffer sampler).
 
 Memory: capacity * 32 bytes for the particles, and Renderer::kFramesInFlight * capacity * 144 bytes
-of host memory for the quads.
+of host memory for the quads. With an AlphaBlend material also capacity * 4 bytes, and
+Renderer::kFramesInFlight * capacity * 8 bytes of host memory, for sorting.
 */
 class ParticleSystem {
 public:
@@ -140,7 +141,8 @@ public:
 	\param renderer The renderer; it must be initialized.
 	\param jobs The job queue; it must stay initialized while the system is.
 	\param capacity Living particles at most: up to kMaxParticles, rounded up to a multiple of 4.
-	\param material What the quads are drawn with; not owned, it must outlive its use.
+	\param material What the quads are drawn with; not owned, it must outlive its use. Its blend
+	decides here whether the particles can be sorted (setSorted()).
 	\return Result::Ok, ErrInvalidArgument, ErrOutOfMemory, ErrHostAlloc, or an error of the job's
 	or a fence's setup.
 	*/
@@ -186,6 +188,19 @@ public:
 	/*! \brief Returns the fade distance of soft particles. */
 	f32 softness() const { return softness_; }
 
+	/*! \brief Draws the particles from the farthest to the nearest, or in the order of their slots.
+
+	It has an effect only when the material was AlphaBlend at init() and still is. The system's own
+	particles are sorted, by their centres' depth in the view; systems are drawn one after the other,
+	in the order they were added to the scene.
+
+	\param sorted True (the default): the frame's last job sorts them; false: as they lie.
+	*/
+	void setSorted(bool sorted) { sorted_ = sorted; }
+
+	/*! \brief Returns what setSorted() set. */
+	bool sorted() const { return sorted_; }
+
 	/*! \brief Returns the particles living in the newest finished frame.
 
 	Like the figures below, it is of the newest frame whose jobs had finished at the last submit():
@@ -229,6 +244,8 @@ private:
 	SpuFence fences_[kSets];
 	void *state_ = nullptr;				// capacity_ particles, 32 bytes each
 	void *vertices_[kSets] = {};		// host memory: capacity_ quads
+	void *indices_[kSets] = {};			// host memory: 4 u16 a particle, sorted; null: never sorted
+	void *keys_ = nullptr;				// capacity_ sort keys, from the jobs to the frame's last one
 	void *jobMemory_ = nullptr;			// [kSets] x (jobs, frame data, counters)
 	SpuJob *jobDescs_ = nullptr;		// [kSets][jobCount()]
 	void *frames_ = nullptr;			// [kSets] NucleusParticleFrame
@@ -237,11 +254,14 @@ private:
 	u32 capacity_ = 0;
 	u32 labels_ = 0;					// first of kSets engine labels
 	u32 vertexOffset_[kSets] = {};
+	u32 indexOffset_[kSets] = {};
 	u32 seed_ = 1;
 	f32 pendingDt_ = 0.0f;
 	f32 spawnCarry_ = 0.0f;
 	f32 softness_ = 0.3f;
 	bool clear_ = false;
+	bool sorted_ = true;
+	bool drawSorted_ = false;			// the set this frame draws has its indices
 	bool submitted_[kSets] = {};
 	s32 lastSet_ = -1;					// the set submitted last
 	s32 drawSet_ = -1;					// the set this frame draws

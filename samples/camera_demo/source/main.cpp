@@ -68,7 +68,8 @@
 //   blended, soft: it fades where it meets the floor), and mist lying on the floor in front of
 //   the row (alpha blended, soft). Select + Square toggles them;
 //   --no-particles starts without them, --hard-particles draws smoke and mist without the
-//   fade, --unlit-particles with Unlit (for measuring the soft shader's cost). The sparks bounce
+//   fade, --unlit-particles with Unlit (for measuring the soft shader's cost), --unsorted-particles
+//   in the order they lie in memory instead of from far to near. The sparks bounce
 //   off the floor (a collision plane) and, in deferred-spu, off whatever the camera sees (the
 //   G-buffer copy); --no-collision leaves the latter out.
 //   Decals (Scene::addDecal): scorch marks where the sparks land, and a painted ring over the edge
@@ -197,6 +198,7 @@ public:
 	void setNoRelief() { relief_ = false; }
 	void setHardParticles() { softParticles_ = false; }
 	void setUnlitParticles() { unlitParticles_ = true; }
+	void setUnsortedParticles() { sortParticles_ = false; }
 	void setNoSceneCollision() { sceneCollision_ = false; }
 
 	// The sparks and the smoke: in the scene while on.
@@ -409,6 +411,7 @@ public:
 		if (ok(r))
 			r = smoke_.init(renderer(), jobs_, 512, &smokeMat_);
 		smoke_.setSoftness(softParticles_ ? 0.3f : 0.0f);
+		smoke_.setSorted(sortParticles_);
 		ParticleSystem::Emitter &m = smoke_.emitter();
 		m.position = Point3(6.8f, -1.0f, -0.5f);	// on the floor: soft where it meets it
 		m.radius = 0.2f;
@@ -431,6 +434,7 @@ public:
 		if (ok(r))
 			r = mist_.init(renderer(), jobs_, 256, &smokeMat_);
 		mist_.setSoftness(softParticles_ ? 0.3f : 0.0f);
+		mist_.setSorted(sortParticles_);
 		ParticleSystem::Emitter &g = mist_.emitter();
 		g.position = Point3(4.5f, -0.85f, 4.0f);	// out of the fence view, which it filled from close by
 		g.radius = 1.2f;
@@ -1645,6 +1649,7 @@ private:
 	bool aoOn_ = true;
 	bool particlesOn_ = true;
 	bool softParticles_ = true;
+	bool sortParticles_ = true;
 	bool unlitParticles_ = false;	// measuring: smoke and mist on Unlit
 	bool sceneCollision_ = true;
 	Texture particleTex_;
@@ -1815,6 +1820,8 @@ int main(int argc, const char **argv)
 			demo.setHardParticles();
 		else if (strcmp(argv[i], "--unlit-particles") == 0)
 			demo.setUnlitParticles();
+		else if (strcmp(argv[i], "--unsorted-particles") == 0)
+			demo.setUnsortedParticles();
 		else if (strcmp(argv[i], "--no-collision") == 0)
 			demo.setNoSceneCollision();
 		else if (strcmp(argv[i], "--half-lights") == 0)

@@ -394,6 +394,110 @@ static uint32_t write_quads(const NucleusParticleFrame *f, uint32_t count, const
 	return spu_extract(living, 0) + spu_extract(living, 1) + spu_extract(living, 2) + spu_extract(living, 3);
 }
 
+#define KEY_DEAD	0xffffffffu		/* no living one's: its slot is below 16384 */
+
+/* the sort keys: 16 bits of view depth, falling with it, over the slot. The top bits of a float from
+ * 1/64 to 1024, so 4096 steps for each doubling of the distance; nearer or farther ones tie */
+static void write_keys(const NucleusParticleFrame *f, uint32_t count, uint32_t first, const vf *state, vu *keys)
+{
+	const vf vz = *(const vf *)f->view[2];
+	const vf zx = LANE(vz, 0), zy = LANE(vz, 1), zz = LANE(vz, 2), zw = LANE(vz, 3);
+	const vf near = spu_splats(1.0f / 64.0f), far = spu_splats(1023.9f), zero = spu_splats(0.0f);
+	const vu base = spu_splats(0x3c800000u), dead = spu_splats(KEY_DEAD);
+	vu slot = spu_add(spu_splats(first), ((vu){ 0, 1, 2, 3 }));
+	uint32_t i;
+
+	for (i = 0; i < count; i += 4, state += 8, keys++, slot = spu_add(slot, spu_splats(4u))) {
+		const vf la = LANES(state[1], state[3], 3, 7, 3, 7), lb = LANES(state[5], state[7], 3, 7, 3, 7);
+		const vf life = LANES(la, lb, 0, 1, 4, 5);
+		vf x, y, z, age, dist;
+		vu key;
+
+		TRANSPOSE(state[0], state[2], state[4], state[6], x, y, z, age);
+		dist = spu_sub(zero, spu_add(dot4(zx, zy, zz, x, y, z), zw));
+		dist = spu_sel(near, dist, spu_cmpgt(dist, near));
+		dist = spu_sel(dist, far, spu_cmpgt(dist, far));
+		key = spu_rlmask(spu_sub((vu)dist, base), -11);
+		key = spu_or(spu_sl(spu_sub(spu_splats(0xffffu), key), 16), slot);
+		*keys = spu_sel(dead, key, spu_cmpgt(life, age));
+	}
+}
+
+/* the frame's particles by their keys: a radix sort, a byte of the depth at a time, and the index
+ * buffer from it. In a function of its own: the counts are on the stack */
+static __attribute__((noinline)) void sort(const NucleusParticleFrame *f, void *scratch)
+{
+	const uint32_t capacity = f->capacity, piece = NUCLEUS_PARTICLE_SORT_PIECE / 4;
+	uint32_t *by_low = scratch;									/* the living's keys, by the low byte */
+	uint16_t *slots = (uint16_t *)(by_low + capacity);			/* their slots, sorted */
+	uint32_t *part = (uint32_t *)(slots + ((capacity + 7) & ~7u));	/* what is read or written */
+	uint32_t low[256] = { 0 }, high[256] = { 0 };
+	uint32_t i, k, n, at_low = 0, at_high = 0, dead = 0;
+
+	for (i = 0; i < capacity; i += n) {
+		n = capacity - i < piece ? capacity - i : piece;
+		dma(part, f->keys_ea + i * 4, n * 4, 0);
+		wait_tag();
+		for (k = 0; k < n; k++) {
+			const uint32_t key = part[k];
+
+			if (key == KEY_DEAD) {
+				dead = i + k;
+				continue;
+			}
+			low[key >> 16 & 255]++;
+			high[key >> 24]++;
+		}
+	}
+	for (i = 0; i < 256; i++) {		/* counts to where each byte's keys start */
+		const uint32_t l = low[i], h = high[i];
+
+		low[i] = at_low;
+		high[i] = at_high;
+		at_low += l;
+		at_high += h;
+	}
+	for (i = 0; i < capacity; i += n) {
+		n = capacity - i < piece ? capacity - i : piece;
+		if (capacity > piece) {		/* else it is still there */
+			dma(part, f->keys_ea + i * 4, n * 4, 0);
+			wait_tag();
+		}
+		for (k = 0; k < n; k++)
+			if (part[k] != KEY_DEAD)
+				by_low[low[part[k] >> 16 & 255]++] = part[k];
+	}
+	for (k = 0; k < at_low; k++)
+		slots[high[by_low[k] >> 24]++] = (uint16_t)by_low[k];
+	for (; k < ((capacity + 7) & ~7u); k++)		/* the rest: a dead one's quad, without area */
+		slots[k] = (uint16_t)dead;
+
+	/* 4 indices a slot, two slots a quadword */
+	for (i = 0; i < capacity; i += n) {
+		const vector unsigned short corner = { 0, 1, 2, 3, 0, 1, 2, 3 };
+		const vector unsigned short *in = (const vector unsigned short *)(slots + i);
+		vector unsigned short *out = (vector unsigned short *)part;
+
+		n = capacity - i < piece / 2 ? capacity - i : piece / 2;
+		for (k = 0; k < n; k += 8, in++) {
+			const vector unsigned short s = spu_sl(*in, 2);
+
+#define TWICE(h)	2 * (h), 2 * (h) + 1, 2 * (h), 2 * (h) + 1, 2 * (h), 2 * (h) + 1, 2 * (h), 2 * (h) + 1
+#define PAIR(h)		spu_or(spu_shuffle(s, s, ((vector unsigned char){ TWICE(h), TWICE((h) + 1) })), corner)
+			*out++ = PAIR(0);
+			*out++ = PAIR(2);
+			*out++ = PAIR(4);
+			*out++ = PAIR(6);
+#undef PAIR
+#undef TWICE
+		}
+		dma(part, f->index_ea + i * 8, n * 8, 1);
+		wait_tag();
+	}
+	mfc_sync(TAG);
+	wait_tag();
+}
+
 void marsJobMain(const marsJobEnv *env, const marsJob *job)
 {
 	const NucleusParticleJob *p = MARS_JOB_USER_DATA(job);
@@ -429,6 +533,10 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 		spawned = step_all(f, p, state, prev, fours, texels, list, 0);
 	}
 	alive = write_quads(f, count, state, quads);
+	if (f->index_ea) {
+		write_keys(f, count, p->first, state, (vu *)prev);	/* the scene collision is done with it */
+		dma(prev, f->keys_ea + p->first * 4, count * 4, 1);
+	}
 
 	dma(state, p->state_ea, count * 32, 1);
 	dma(quads, p->vertex_ea, count * 4 * NUCLEUS_PARTICLE_VERTEX, 1);
@@ -444,7 +552,14 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 		nucleus_atomic_add(p->counters_ea + 16, hits);
 	if (timeout)
 		nucleus_atomic_add(p->counters_ea + 20, 1);
-	if (nucleus_atomic_add(p->counters_ea, 1) + 1 == p->jobs)
+	if (nucleus_atomic_add(p->counters_ea, 1) + 1 == p->jobs) {
+		if (f->index_ea) {
+			const uint32_t s0 = spu_readch(SPU_RdDec);
+
+			sort(f, env->scratch);
+			nucleus_atomic_add(p->counters_ea + 12, s0 - spu_readch(SPU_RdDec));
+		}
 		nucleus_write_label(p->done_label_ea, p->value);
+	}
 	(void)env;
 }

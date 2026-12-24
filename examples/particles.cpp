@@ -2,7 +2,8 @@
 // A ParticleSystem has one emitter, which may change at any time. The scene runs its jobs and draws
 // it, after everything else.
 //
-// Left stick: move the fountain   Cross (hold): more sparks   Circle: clear   Start: quit
+// Left stick: move the fountain   Cross (hold): more sparks   Circle: clear   Square: smoke sorted / not
+// Start: quit
 
 #include <sys/process.h>
 
@@ -55,7 +56,9 @@ protected:
 		s.planes[0] = ParticleSystem::plane(Vector3(0.0f, 1.0f, 0.0f), Point3(0.0f));	// bounce off the floor
 		s.planeCount = 1;
 
-		// Smoke: blended, and soft where it touches the floor (the UnlitSoft shader).
+		// Smoke: blended, and soft where it touches the floor (the UnlitSoft shader). Blended
+		// particles are drawn from the farthest to the nearest: with dark puffs among light ones the
+		// order shows (Square: without).
 		smokeMaterial_ = sparkMaterial_;
 		smokeMaterial_.shader = &unlitSoft_;
 		smokeMaterial_.blend = BlendMode::AlphaBlend;
@@ -74,8 +77,8 @@ protected:
 		m.gravity = Vector3(0.1f, 0.2f, 0.0f);	// rises and drifts
 		m.sizeStart = 0.2f;
 		m.sizeEnd = 0.8f;
-		m.colorStart = Color(0.6f, 0.6f, 0.6f, 0.5f);
-		m.colorEnd = Color(0.7f, 0.7f, 0.7f, 0.0f);
+		m.colorStart = Color(0.12f, 0.1f, 0.1f, 0.7f);
+		m.colorEnd = Color(0.9f, 0.9f, 0.9f, 0.0f);
 
 		if (!scene_.addParticles(&sparks_) || !scene_.addParticles(&smoke_))
 			return Result::ErrOutOfMemory;
@@ -90,6 +93,8 @@ protected:
 			quit();
 		if (input().pressed(BtnCircle))
 			sparks_.clear();
+		if (input().pressed(BtnSquare))
+			smoke_.setSorted(!smoke_.sorted());
 		const Stick stick = input().leftStick();
 		ParticleSystem::Emitter &e = sparks_.emitter();
 		e.position += Vector3(stick.x, 0.0f, -stick.y) * (4.0f * dt);
@@ -101,7 +106,8 @@ protected:
 	void onRender(f32) override
 	{
 		scene_.render(renderer(), camera_);
-		debugText().printf(0, 2 * debugText().lineHeight(), "%u sparks, %u puffs of smoke", sparks_.alive(), smoke_.alive());
+		debugText().printf(0, 2 * debugText().lineHeight(), "%u sparks, %u puffs of smoke, %s", sparks_.alive(),
+						   smoke_.alive(), smoke_.sorted() ? "sorted" : "not sorted");
 	}
 
 	void onShutdown() override

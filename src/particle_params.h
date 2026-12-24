@@ -22,6 +22,10 @@
  * The frame's last job (the counter line's jobs reaching NucleusParticleJob::jobs) writes value
  * to done_label_ea, which the GPU waits for before drawing the quads.
  *
+ * Sorting (index_ea nonzero): each job writes a key per particle to keys_ea, its depth in the view
+ * and its slot; the frame's last job, before it writes the label, sorts them and writes the system's
+ * index buffer: 4 indices a quad, the farthest first, the dead ones' last.
+ *
  * Scene collision (depth_ea nonzero): the frame's packed G-buffer copy of DeferredSpu
  * (shaders/nucleus_gbuffer_packed.cgh: per pixel view depth / z_far and the octahedral view-space
  * normal, as halves). After moving its particles the job waits until the GPU wrote depth_value
@@ -36,6 +40,10 @@
 #define NUCLEUS_PARTICLE_CHUNK		512		/* particles a job at most */
 #define NUCLEUS_PARTICLE_VERTEX		36		/* bytes of a Vertex */
 #define NUCLEUS_PARTICLE_SCRATCH(count)	((count) * (32 + 4 * NUCLEUS_PARTICLE_VERTEX + 60))
+/* the last job's scratch for sorting all of the system's particles: a word and a halfword each, and
+ * the piece of keys or indices under way */
+#define NUCLEUS_PARTICLE_SORT_PIECE	8192
+#define NUCLEUS_PARTICLE_SORT_SCRATCH(capacity)	((capacity) * 4 + (((capacity) * 2 + 15) & ~15) + NUCLEUS_PARTICLE_SORT_PIECE)
 #define NUCLEUS_PARTICLE_PLANES		4		/* collision planes at most */
 #define NUCLEUS_PARTICLE_TIMEOUT	2		/* marsJobFail code: never (no waits); reserved */
 
@@ -70,7 +78,10 @@ typedef struct NucleusParticleFrame {
 	float z_far;			/* the packed depth's scale (view depth / z_far) */
 	float thickness;		/* surfaces are this thick (world units) */
 	uint32_t max_polls;		/* of the ready label, about two microseconds each */
-	uint32_t pad2[3];
+	uint32_t capacity;		/* sorting: the system's particles, a multiple of 4, at most 16384 */
+	uint32_t pad2[2];
+	uint64_t keys_ea;		/* sorting: capacity words, 16-byte aligned */
+	uint64_t index_ea;		/* capacity * 4 halfwords, 16-byte aligned; 0: not sorted */
 } NucleusParticleFrame;
 
 /* per job: its particles and where they go */
@@ -84,7 +95,7 @@ typedef struct NucleusParticleJob {
 	uint32_t seed;			/* the random numbers' start, nonzero */
 	uint32_t jobs;			/* the frame's jobs */
 	uint32_t value;
-	uint32_t pad;
+	uint32_t first;			/* its first particle's slot */
 } NucleusParticleJob;
 
 /* the frame's counters, one 128-byte line, added to atomically */

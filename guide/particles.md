@@ -56,16 +56,24 @@ sparks.update(dt);   // each update; the scene steps them by the time gathered w
   or its step, goes back where it was, its velocity reflected about the surface's normal as at a
   plane. Only what the camera sees collides: off screen, or behind other objects, particles fall
   through. `sceneHits()` counts the frame's hits.
-- Not sorted: additive particles look right in any order, alpha-blended ones overlap in slot
-  order. Every slot is drawn, dead ones as empty quads.
+- Sorting: the particles of a system with an `AlphaBlend` material are drawn from the farthest to
+  the nearest, by their centres' depth in the view (`setSorted(false)`: as they lie in memory).
+  Each job writes a key per particle, and the frame's last job sorts them (a radix sort) into an
+  index buffer; the quads stay in place. Additive particles look right in any order and are not
+  sorted. The material's blend counts at `init()`. Systems are not sorted among each other: they
+  are drawn in the order of `addParticles()`.
+- Every slot is drawn, dead ones as empty quads.
 - Memory: 32 bytes of state per particle and 3 vertex buffers of 144 bytes per particle in
-  RSX-visible main memory: 7.4 MB for 16384.
+  RSX-visible main memory: 7.4 MB for 16384. Sorted systems add 4 bytes and 3 index buffers of
+  8 bytes per particle: 0.45 MB for 16384.
 
 camera_demo's sparks (4096 slots, additive, bouncing off the floor and, in DeferredSpu, the
-scene), smoke (512, soft) and ground mist (256, soft) keep about 2,400 alive: 0.5 ms SPU time
-(0.7–0.8 ms with the sparks' scene collision, 17–71 hits a frame; no GPU time: `--no-collision`
-compares) and 0.2 ms (overview) to 1.1 ms (fence) GPU time (`SceneStats::gpuParticlesMs`), as
-in the table of the [lighting guide](@ref guide_lighting_times). `--hard-particles` draws smoke and mist without the fade,
+scene), smoke (512, soft) and ground mist (256, soft) keep about 2,400 alive. They
+take 0.3 ms of SPU time, 0.4 ms with the sparks' scene collision (17–71 hits a frame), 0.05 ms of
+it for sorting smoke and mist; and 0.2 ms (overview) to 1.1 ms (fence) of GPU time
+(`SceneStats::gpuParticlesMs`), as in the table of the [lighting guide](@ref guide_lighting_times).
+Neither the collision (`--no-collision` compares) nor the sorting (`--unsorted-particles`) changes
+the GPU time. `--hard-particles` draws smoke and mist without the fade,
 `--unlit-particles` with Unlit. Fill rate is the cost: large alpha-blended quads overlapping each
 other into the half-float frame. A first smoke, twice as large, cost the fence view 3.9 ms; a
 first mist, with two thirds more particles a third larger, cost the row view 1 ms; lying close

@@ -99,6 +99,21 @@ Result ParticleSystem::init(Renderer &renderer, SpuJobs &jobs, u32 capacity, con
 		memset(vertices_[i], 0, quadBytes);
 		rsxAddressToOffset(vertices_[i], &vertexOffset_[i]);
 	}
+	if (material->blend == BlendMode::AlphaBlend) {
+		keys_ = memalign(128, capacity_ * sizeof(u32));
+		if (!keys_) {
+			release();
+			return Result::ErrOutOfMemory;
+		}
+		for (u32 i = 0; i < kSets; ++i) {
+			indices_[i] = renderer.allocHostMemory(capacity_ * 4 * sizeof(u16), 128);
+			if (!indices_[i]) {
+				release();
+				return Result::ErrHostAlloc;
+			}
+			rsxAddressToOffset(indices_[i], &indexOffset_[i]);
+		}
+	}
 
 	labelsUsed |= 1u << slot;
 	labels_ = kLabelFirst + slot * kSets;
@@ -120,7 +135,13 @@ void ParticleSystem::release()
 		if (vertices_[i] && renderer_)
 			renderer_->freeHostMemory(vertices_[i]);
 		vertices_[i] = nullptr;
+		if (indices_[i] && renderer_)
+			renderer_->freeHostMemory(indices_[i]);
+		indices_[i] = nullptr;
 	}
+	free(keys_);
+	keys_ = nullptr;
+	drawSorted_ = false;
 	if (jobDescs_) {
 		for (u32 i = 0; i < kSets * jobCount(); ++i)
 			jobDescs_[i].~SpuJob();
@@ -258,7 +279,11 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 	f.z_far = scene ? depth->zFar : 1.0f;
 	f.thickness = e.sceneThickness > 0.0f ? e.sceneThickness : 0.0f;
 	f.max_polls = kMaxPolls;
-	f.pad2[0] = f.pad2[1] = f.pad2[2] = 0;
+	const bool sort = sorted_ && keys_ && material_->blend == BlendMode::AlphaBlend;
+	f.capacity = capacity_;
+	f.pad2[0] = f.pad2[1] = 0;
+	f.keys_ea = reinterpret_cast<uintptr_t>(keys_);
+	f.index_ea = sort ? reinterpret_cast<uintptr_t>(indices_[set]) : 0;
 	memset(&counters_[set], 0, sizeof(NucleusParticleCounters));
 
 	// The frame's new particles, spread over the jobs (a job without dead slots drops its share).
@@ -272,7 +297,9 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 		const u32 count = capacity_ - first < kChunk ? capacity_ - first : kChunk;
 		job.reset(program_);
 		job.addInput(&f, sizeof(NucleusParticleFrame));
-		job.setScratchSize(NUCLEUS_PARTICLE_SCRATCH(count));
+		// Any of the jobs can be the last to finish, the one that sorts.
+		const u32 scratch = NUCLEUS_PARTICLE_SCRATCH(count), sortScratch = NUCLEUS_PARTICLE_SORT_SCRATCH(capacity_);
+		job.setScratchSize(sort && sortScratch > scratch ? sortScratch : scratch);
 		NucleusParticleJob *p = job.params<NucleusParticleJob>();
 		if (!p || !job.valid())
 			return false;
@@ -286,7 +313,7 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 		p->seed = seed_ | 1u;
 		p->jobs = jobs_n;
 		p->value = value;
-		p->pad = 0;
+		p->first = first;
 		batch[batched++] = &job;
 		if (batched == 64 || j + 1 == jobs_n) {
 			const Result r = jobs_->submitList(batch, batched, fences_[set], group);
@@ -304,6 +331,7 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 	lastSet_ = static_cast<s32>(set);
 	drawSet_ = static_cast<s32>(set);
 	drawValue_ = value;
+	drawSorted_ = sort;
 	return true;
 }
 
@@ -331,7 +359,10 @@ void ParticleSystem::draw(Renderer &renderer) const
 	rsxBindVertexArrayAttrib(ctx, 14, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
 	renderer.invalidateVertexBindings();
 	rsxInvalidateVertexCache(ctx);
-	rsxDrawVertexArray(ctx, GCM_TYPE_QUADS, 0, capacity_ * 4);
+	if (drawSorted_)
+		rsxDrawIndexArray(ctx, GCM_TYPE_QUADS, indexOffset_[set], capacity_ * 4, GCM_INDEX_TYPE_16B, GCM_LOCATION_CELL);
+	else
+		rsxDrawVertexArray(ctx, GCM_TYPE_QUADS, 0, capacity_ * 4);
 	renderer.addDraw(capacity_ * 2);
 	renderer.labelDraw();
 }
