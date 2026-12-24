@@ -63,9 +63,9 @@ jobs:
           make
           make install
 
-      # The physics core is plain C: its tests run here, on the PC.
-      - name: Test the physics core
-        run: make -C src/physics/tests
+      # The physics' tests run here, on the PC: its core and its SPU jobs are plain C.
+      - name: Test the physics
+        run: make -j$(nproc) -C src/physics/tests
 
       # Both builds, since NUCLEUS_DEBUG changes what is compiled. The release one last: it is
       # what the artifact holds.

@@ -41,6 +41,8 @@ samples/model_demo/     glTF models: textures, a normal map, alpha, an animated 
 samples/spu_demo/       SPU jobs: a PPU/SPU benchmark, then a texture SPUs write each frame
 samples/audio_demo/     audio: 3D sounds circling the camera, effects, reverb, streamed music
                         (WAV and VAG)
+samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 falling boxes and
+                        balls, on the SPUs or the PPU
 ```
 
 ## Building
@@ -699,6 +701,51 @@ fence.wait();
   time per frame in jobs of 0.5 ms that don't use main memory; from 25 ms on some frames' work
   is late, and from about 32 ms the frame rate drops. 3 SPUs for the second queue instead of 5
   made no difference. `--bench --spu-load <SPUs>` (debug builds) measures it.
+
+### Physics
+
+`PhysicsWorld` moves rigid bodies: spheres, boxes and planes that fall, collide, slide, stack and
+come to rest, up to 1024 of them.
+
+```cpp
+SpuJobs jobs, physicsJobs;    jobs.init();  physicsJobs.init(jobs, SpuJobsConfig());
+PhysicsConfig config;         config.jobs = &physicsJobs;   // without: the PPU steps it
+PhysicsWorld world;           world.init(config);
+
+world.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+PhysicsBody crate = PhysicsBody::box(Vector3(0.5f), 200.0f);   // half extents, kg
+crate.position = Point3(0, 5, 0);
+crate.node = node;                               // a SceneNode without a parent: follows the body
+const BodyId id = world.add(crate);
+
+world.step(dt);                                  // in Application::onFixedUpdate
+world.updateNodes(alpha);                        // in Application::onRender, before scene.render()
+for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met in the last step: sounds, damage
+    play(world.hits()[i].position, world.hits()[i].speed);
+```
+
+- On the SPUs a step runs beside the frame, and the next `step()` takes its result: everything is
+  seen one step later. Up to 8 jobs find the pairs of bodies near each other, up to 8 their
+  contact points, and one solves the contacts and moves the bodies. Give the world a queue of
+  its own, as above: on the Scene's it would wait behind the light jobs.
+- Changes (`add()`, `applyImpulse()`, `setTransform()`, ...) take effect at the next `step()`.
+- The same input gives the same result, whatever the number of SPUs. The PPU's differs from the
+  SPUs', which round differently: a stack stands the same, but bodies tumbling over each other
+  end up elsewhere.
+- A body of mass 0 is fixed; with a velocity it moves and carries what stands on it.
+- SPU time per step in `physics_demo --bench` (debug builds; mean, longest), and the PPU's
+  without jobs:
+
+  | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
+  |---|---|---|---|---|
+  | wall, 120 bricks | 319 | 3.3 ms (3.8) | 2.4 ms (2.9) | 7.4 ms (8.5) |
+  | pyramid, 120 boxes | 225 | 2.8 ms (2.8) | 2.0 ms (2.1) | 6.2 ms (6.6) |
+  | rain, 512 boxes and balls | 1283 | 8.9 ms (10.5) | 4.5 ms (5.7) | 18.7 ms (23.3) |
+
+  With the jobs a step takes the PPU 0.1 to 0.2 ms on average.
+- Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
+  in a step can pass through another.
+- `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.
 
 ### Audio
 
