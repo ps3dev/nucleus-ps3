@@ -298,7 +298,9 @@ constexpr u32 kBands = kTexSize / kBandRows;
 // PPU runs ahead, so the next frame's jobs may finish before the GPU waits for this frame's, and
 // the GPU waits for an exact value.
 constexpr u32 kLabelGpuAt = Renderer::kUserLabelFirst;
-constexpr u32 kLabelSpuDone = Renderer::kUserLabelFirst + 1;	// and + 2
+constexpr u32 kLabelSpuDone = Renderer::kUserLabelFirst + 1;	// to + kSets
+// Textures, jobs, counters and labels: a set for each frame the PPU may have on the way.
+constexpr u32 kSets = Renderer::kFramesInFlight;
 
 class SpuDemo : public Application {
 protected:
@@ -320,12 +322,12 @@ protected:
 		if (ok(r)) r = scene_.init(4, 4);
 		if (!ok(r))
 			return r;
-		reports_ = static_cast<StripesReport *>(memalign(128, 2 * sizeof(StripesReport)));
-		counters_ = static_cast<u32 *>(memalign(128, 2 * 128));
+		reports_ = static_cast<StripesReport *>(memalign(128, kSets * sizeof(StripesReport)));
+		counters_ = static_cast<u32 *>(memalign(128, kSets * 128));
 		if (!reports_ || !counters_)
 			return Result::ErrOutOfMemory;
-		memset(reports_, 0, 2 * sizeof(StripesReport));
-		memset(counters_, 0, 2 * 128);
+		memset(reports_, 0, kSets * sizeof(StripesReport));
+		memset(counters_, 0, kSets * 128);
 		for (Texture &t : textures_)
 			memset(t.data(), 0, t.sizeInBytes());
 		gpuSignal_ = static_cast<volatile u32 *>(renderer().allocHostMemory(128, 128));
@@ -333,8 +335,8 @@ protected:
 			return Result::ErrHostAlloc;
 		*gpuSignal_ = 0;
 
-		*renderer().labelAddress(kLabelSpuDone) = 0;
-		*renderer().labelAddress(kLabelSpuDone + 1) = 0;
+		for (u32 set = 0; set < kSets; ++set)
+			*renderer().labelAddress(kLabelSpuDone + set) = 0;
 		*renderer().labelAddress(kLabelGpuAt) = 0;
 
 		material_.shader = &unlit_;
@@ -396,19 +398,19 @@ protected:
 		}
 		// The frame's jobs: kBands band jobs, no barriers, into texture set. Each writes its band and
 		// counts it on the frame's counter; the last one writes the label the GPU waits for
-		// (stripes_params.h). Their texture, descriptors and counter were last used two frames ago:
+		// (stripes_params.h). Their texture, descriptors and counter were last used kSets frames ago:
 		// the renderer has waited for that frame on the GPU, so the GPU drew it and the SPUs
 		// finished it.
 		const u32 value = static_cast<u32>(renderer().frameIndex()) + 1;
-		const u32 set = value & 1;
+		const u32 set = value % kSets;
 		volatile u32 *counter = &counters_[set * 32];	// a 128-byte line each
 		const u64 start = nowUs();
 		if (!ok(fences_[set].wait(1000000))) {
-			printf("spu_demo: the SPU jobs of frame %u did not finish\n", value - 2);
+			printf("spu_demo: the SPU jobs of frame %u did not finish\n", value - kSets);
 			// How far the SPUs got: the label they write, the bands counted, band 0's report.
 			printf("spu_demo: spu done label 0x%x (GPU waits for 0x%x); bands counted %u; band 0: ran %u, read GPU "
 				   "word 0x%x, GPU label 0x%x\n",
-				   *renderer().labelAddress(kLabelSpuDone + set), value - 2, *counter, reports_[set].ran,
+				   *renderer().labelAddress(kLabelSpuDone + set), value - kSets, *counter, reports_[set].ran,
 				   reports_[set].word, reports_[set].label);
 			fflush(stdout);
 			quit();
@@ -469,7 +471,7 @@ protected:
 #else
 		y = t.printf(0, y, "PPU fence wait %llu us", static_cast<unsigned long long>(fenceWaitUs_));
 #endif
-		y = t.printf(0, y, "band 0 two frames ago (frame %u) read: GPU main-memory word %u, GPU label %u", value - 2,
+		y = t.printf(0, y, "band 0 %u frames ago (frame %u) read: GPU main-memory word %u, GPU label %u", kSets, value - kSets,
 					 lastReport_.word, lastReport_.label);
 		y = t.printf(0, y, "barrier probe %s", probe_.barrierOk ? "ok" : "failed");
 		t.setColor(0.7f, 0.7f, 0.7f);
@@ -482,13 +484,13 @@ private:
 	bool synced_ = false;
 	SpuJobs jobs_;
 	SpuProgram stripesProgram_;
-	SpuFence fences_[2];
-	SpuJob bandJobs_[2][kBands];
+	SpuFence fences_[kSets];
+	SpuJob bandJobs_[kSets][kBands];
 	StripesReport *reports_ = nullptr;	// band 0's wait for the GPU, per descriptor set
 	u32 *counters_ = nullptr;					// bands written, per descriptor set (128 bytes apart)
 	StripesReport lastReport_ = {};
 	u64 fenceWaitUs_ = 0;
-	Texture textures_[2];			// the SPUs write one while the GPU may still draw the other
+	Texture textures_[kSets];			// the SPUs write one while the GPU may still draw the others
 	volatile u32 *gpuSignal_ = nullptr;	// host memory word the GPU writes (gpuWriteHostWord)
 	ShaderProgram unlit_;
 	Mesh plane_;

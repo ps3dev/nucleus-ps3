@@ -8,8 +8,8 @@
  *
  * Synchronized with the GPU without barriers (nucleus_sync.h in nucleus' spu/): it writes its band, then adds 1
  * to the frame's counter; the job that brings it to jobs writes value to spu_label_ea, which the
- * GPU waits for. The texture it writes was last drawn two frames ago, which the renderer waited
- * for before the PPU submitted the job: it need not ask the GPU.
+ * GPU waits for. The texture it writes was last drawn Renderer::kFramesInFlight frames ago, which
+ * the renderer waited for before the PPU submitted the job: it need not ask the GPU.
  *
  * Reads the word at gpu_signal_ea and the GPU label at gpu_label_ea once, for the report (what the
  * GPU wrote there by then).
