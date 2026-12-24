@@ -179,7 +179,18 @@ public:
 	rsxFragmentProgram *fragmentProgram() const { return fp_; }
 
 private:
+	// Where a float4x4's rows are: librsx looks each one up by its name at every upload, which was
+	// half of what a draw cost the PPU.
+	struct MatrixRows {
+		const rsxProgramConst *param = nullptr;
+		u16 index = 0;	// constant register of the first row the program reads
+		u8 first = 0;	// that row
+		u8 count = 0;	// rows from there, in consecutive registers (0: the program reads none)
+	};
+	static constexpr u32 kMaxMatrices = 8;	// further ones are looked up at each upload
+
 	Result finishSetup();
+	void findMatrices();
 
 	rsxCgcResult vpResult_ = {};
 	rsxCgcResult fpResult_ = {};
@@ -190,6 +201,8 @@ private:
 	u32 fpOffset_[kFragmentCopies] = {};
 	u32 fpCopy_ = 0;
 	StandardParams standard_;
+	MatrixRows matrices_[kMaxMatrices];
+	u32 matrixCount_ = 0;
 	u16 id_ = 0;
 };
 

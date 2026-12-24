@@ -191,11 +191,52 @@ Result ShaderProgram::finishSetup()
 	standard_.envMap = textureUnit("envMap");
 	standard_.envLod = vertexConst("envLod");
 
+	findMatrices();
+
 	static u16 nextId = 1;
 	id_ = nextId++;
 	if (nextId == 0)
 		nextId = 1;
 	return Result::Ok;
+}
+
+// The vertex program's float4x4 constants whose rows can go up in one block. The parameter table has a
+// matrix's rows right behind it, named "m[0]", "m[1]", ...; the compiler gives a row the program does
+// not read no register (or drops it from the end), and that register can hold something else.
+void ShaderProgram::findMatrices()
+{
+	matrixCount_ = 0;
+	const rsxProgramConst *params = rsxVertexProgramGetConsts(vp_);
+	const char *strings = reinterpret_cast<const char *>(vp_) + vp_->strings;
+	const u32 total = vp_->parameterCount;
+	for (u32 i = 0; i < total && matrixCount_ < kMaxMatrices; ++i) {
+		const rsxProgramConst &m = params[i];
+		if (m.var != RSX_SHADER_UNIFORM || m.type != RSX_SHADER_TYPE_FLOAT || m.rows != 4 || m.cols != 4)
+			continue;
+		const char *name = strings + m.name;
+		const size_t length = strlen(name);
+		MatrixRows rows;
+		rows.param = &m;
+		bool block = true;
+		for (u32 r = 0; r < 4 && i + 1 + r < total; ++r) {
+			const rsxProgramConst &row = params[i + 1 + r];
+			const char *rowName = strings + row.name;
+			if (strncmp(rowName, name, length) != 0 || rowName[length] != '[' ||
+				static_cast<u32>(atoi(rowName + length + 1)) != r)
+				continue;
+			if (row.res != RSX_SHADER_RES_CONST)
+				continue;
+			if (!rows.count) {
+				rows.index = row.index;
+				rows.first = static_cast<u8>(r);
+			} else if (r != static_cast<u32>(rows.first + rows.count) || row.index != rows.index + rows.count) {
+				block = false;
+			}
+			++rows.count;
+		}
+		if (block)
+			matrices_[matrixCount_++] = rows;
+	}
 }
 
 Result ShaderProgram::compileFiles(const char *vertexPath, const char *fragmentPath,
@@ -231,6 +272,7 @@ void ShaderProgram::release()
 	fp_ = nullptr;
 	vpUcode_ = nullptr;
 	standard_ = StandardParams();
+	matrixCount_ = 0;
 	id_ = 0;
 }
 
@@ -277,6 +319,15 @@ void ShaderProgram::setVertexConst(gcmContextData *context, const rsxProgramCons
 		return;
 	// vectormath stores columns; the constant registers take rows.
 	const Matrix4 rows = transpose(m);
+	for (u32 i = 0; i < matrixCount_; ++i) {
+		const MatrixRows &at = matrices_[i];
+		if (at.param != param)
+			continue;
+		if (at.count)
+			rsxLoadVertexProgramParameterBlock(context, at.index, at.count,
+											   reinterpret_cast<const f32 *>(&rows) + at.first * 4);
+		return;
+	}
 	rsxSetVertexProgramParameter(context, vp_, param, reinterpret_cast<const f32 *>(&rows));
 }
 
