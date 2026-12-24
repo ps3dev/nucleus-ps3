@@ -1,0 +1,707 @@
+/* Tests of the physics core (../physics_*.h), run on the PC. Prints a line per test; exits with
+ * the number that failed. --verbose adds the figures. */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "physics_step.h"
+
+#define MAX_BODIES	600
+#define MAX_PAIRS	8192
+
+static PhysBody bodies[MAX_BODIES];
+static uint32_t body_count;
+static PhysWork work;
+static PhysStep step = { { 0.0f, -10.0f, 0.0f }, 1.0f / 60.0f };
+static int failures, checks, verbose;
+
+#define CHECK(cond, ...) \
+	do { \
+		checks++; \
+		if (!(cond)) { \
+			failed = 1; \
+			printf("  %s:%d: %s: ", __FILE__, __LINE__, #cond); \
+			printf(__VA_ARGS__); \
+			printf("\n"); \
+		} \
+	} while (0)
+#define INFO(...) \
+	do { \
+		if (verbose) { \
+			printf("  "); \
+			printf(__VA_ARGS__); \
+			printf("\n"); \
+		} \
+	} while (0)
+
+static void *xcalloc(size_t n, size_t size)
+{
+	void *p = NULL;
+
+	if (posix_memalign(&p, 128, n * size))
+		abort();
+	memset(p, 0, n * size);
+	return p;
+}
+
+static void reset(void)
+{
+	memset(bodies, 0, sizeof(bodies));
+	body_count = 0;
+	if (!work.bounds) {
+		work.bounds = xcalloc(MAX_BODIES, sizeof(PhysBounds));
+		work.pairs = xcalloc(MAX_PAIRS, sizeof(PhysPair));
+		work.manifolds = xcalloc(MAX_PAIRS, sizeof(PhysManifold));
+		work.old = xcalloc(MAX_PAIRS, sizeof(PhysManifold));
+		work.solver_bodies = xcalloc(MAX_BODIES, sizeof(PhysSolverBody));
+		work.constraints = xcalloc(MAX_PAIRS, sizeof(PhysConstraint));
+		work.max_pairs = MAX_PAIRS;
+	}
+	work.manifold_count = 0;
+	step.gravity[0] = step.gravity[2] = 0.0f;
+	step.gravity[1] = -10.0f;
+}
+
+static PhysBody *add(uint32_t shape, PhysV3 at, PhysV3 size, float mass)
+{
+	PhysBody *b = &bodies[body_count++];
+
+	pv_store(b->position, at);
+	b->rotation[3] = 1.0f;
+	pv_store(b->size, size);
+	b->shape = shape;
+	b->flags = PHYS_BODY_ACTIVE;
+	b->friction = 0.5f;
+	b->gravity_scale = 1.0f;
+	if (mass > 0.0f) {
+		b->inv_mass = 1.0f / mass;
+		if (shape == PHYS_SPHERE) {
+			b->inv_inertia[0] = b->inv_inertia[1] = b->inv_inertia[2] = 2.5f / (mass * size.x * size.x);
+		} else {
+			b->inv_inertia[0] = 3.0f / (mass * (size.y * size.y + size.z * size.z));
+			b->inv_inertia[1] = 3.0f / (mass * (size.x * size.x + size.z * size.z));
+			b->inv_inertia[2] = 3.0f / (mass * (size.x * size.x + size.y * size.y));
+		}
+	}
+	return b;
+}
+
+static PhysBody *add_box(PhysV3 at, PhysV3 half, float mass) { return add(PHYS_BOX, at, half, mass); }
+static PhysBody *add_sphere(PhysV3 at, float r, float mass) { return add(PHYS_SPHERE, at, pv3(r, 0, 0), mass); }
+
+static PhysBody *add_plane(PhysV3 n, float offset)
+{
+	PhysBody *b = add(PHYS_PLANE, pv3(0, 0, 0), n, 0.0f);
+
+	b->size_w = offset;
+	return b;
+}
+
+static void turn(PhysBody *b, PhysV3 axis, float angle)
+{
+	const float s = sinf(0.5f * angle) / sqrtf(pv_dot(axis, axis));
+
+	b->rotation[0] = axis.x * s;
+	b->rotation[1] = axis.y * s;
+	b->rotation[2] = axis.z * s;
+	b->rotation[3] = cosf(0.5f * angle);
+}
+
+static void run(float seconds)
+{
+	int i, n = (int)(seconds * 60.0f + 0.5f);
+
+	for (i = 0; i < n; i++)
+		phys_step(bodies, body_count, &step, &work);
+}
+
+static float speed(const PhysBody *b)
+{
+	const PhysV3 v = pv_load(b->velocity), w = pv_load(b->angular);
+
+	return sqrtf(pv_dot(v, v) + pv_dot(w, w));
+}
+
+static float kinetic(const PhysBody *b)
+{
+	const PhysM3 r = pm_from_quat(b->rotation);
+	const PhysV3 v = pv_load(b->velocity), w = pm_tmul(&r, pv_load(b->angular));
+
+	if (b->inv_mass <= 0.0f)
+		return 0.0f;
+	return 0.5f * (pv_dot(v, v) / b->inv_mass + w.x * w.x / b->inv_inertia[0] + w.y * w.y / b->inv_inertia[1] +
+				   w.z * w.z / b->inv_inertia[2]);
+}
+
+/* kinetic, and potential above y = 0 */
+static float energy(void)
+{
+	float e = 0.0f;
+	uint32_t i;
+
+	for (i = 0; i < body_count; i++)
+		if (bodies[i].inv_mass > 0.0f)
+			e += kinetic(&bodies[i]) - step.gravity[1] * bodies[i].position[1] / bodies[i].inv_mass;
+	return e;
+}
+
+static float rnd(void) { return (float)rand() / (float)RAND_MAX; }
+static float rnd2(void) { return 2.0f * rnd() - 1.0f; }
+
+static void turn_random(PhysBody *b)
+{
+	turn(b, pv3(rnd2(), rnd2(), rnd2() + 1e-3f), 6.28f * rnd());
+}
+
+/* the lowest corner's height over y = 0 */
+static float lowest(const PhysBody *b)
+{
+	PhysBounds bounds;
+
+	phys_bounds(b, &bounds);
+	return bounds.min[1] + PHYS_MARGIN;
+}
+
+/*---------------------------------------------------------------------------------------------*/
+
+static int test_fall(void)
+{
+	int failed = 0;
+	PhysBody *b;
+
+	reset();
+	b = add_sphere(pv3(1, 100, 2), 0.5f, 3.0f);
+	run(2.0f);
+	CHECK(fabsf(b->velocity[1] + 20.0f) < 0.01f, "%f", b->velocity[1]);
+	CHECK(fabsf(b->position[1] - 80.0f) < 0.15f, "%f", b->position[1]);
+	CHECK(b->position[0] == 1.0f && b->position[2] == 2.0f, "drifted");
+	return failed;
+}
+
+/* a ball dropped from 5 m comes back to e^2 times the height */
+static int test_bounce(void)
+{
+	static const float e[3] = { 0.0f, 0.5f, 0.9f };
+	int failed = 0, k, i;
+
+	for (k = 0; k < 3; k++) {
+		PhysBody *b;
+		float top = 0.0f;
+		const float want = 5.0f * e[k] * e[k];
+
+		reset();
+		add_plane(pv3(0, 1, 0), 0);
+		b = add_sphere(pv3(0, 5.5f, 0), 0.5f, 1.0f);
+		b->restitution = e[k];
+		run(1.05f);
+		for (i = 0; i < 90; i++) {
+			phys_step(bodies, body_count, &step, &work);
+			top = pf_max(top, b->position[1] - 0.5f);
+		}
+		INFO("restitution %.1f: back to %.3f m, ideal %.3f", e[k], top, want);
+		CHECK(fabsf(top - want) < 0.05f + 0.06f * want, "restitution %f: %f, not %f", e[k], top, want);
+	}
+	return failed;
+}
+
+/* bouncing without loss for 20 s must not gain energy */
+static int test_energy(void)
+{
+	int failed = 0, i;
+	float e0, most = 0.0f;
+	PhysBody *b;
+
+	reset();
+	add_plane(pv3(0, 1, 0), 0);
+	add_plane(pv3(1, 0, 0), -3);
+	add_plane(pv3(-1, 0, 0), -3);
+	for (i = 0; i < 5; i++) {
+		b = add_sphere(pv3(-2.0f + (float)i, 2.0f + 0.7f * (float)i, 0), 0.3f, 1.0f + (float)i);
+		b->restitution = 1.0f;
+		b->friction = 0.0f;
+		b->velocity[0] = 1.0f - 0.7f * (float)i;
+	}
+	for (i = 1; i < 4; i++)
+		bodies[i - 1].restitution = 1.0f;
+	e0 = energy();
+	for (i = 0; i < 1200; i++) {
+		phys_step(bodies, body_count, &step, &work);
+		most = pf_max(most, energy());
+	}
+	INFO("energy %.1f J at first, at most %.1f, %.1f after 20 s", e0, most, energy());
+	CHECK(most < 1.03f * e0, "grew from %f to %f", e0, most);
+	return failed;
+}
+
+/* sliding from 5 m/s: v^2 / (2 mu g), whatever the direction */
+static int test_slide(void)
+{
+	int failed = 0, k;
+
+	for (k = 0; k < 8; k++) {
+		const float angle = 0.4f * (float)k;
+		const PhysV3 d = pv3(cosf(angle), 0, sinf(angle));
+		PhysBody *b;
+		float along;
+		PhysV3 off;
+
+		reset();
+		add_plane(pv3(0, 1, 0), 0);
+		b = add_box(pv3(0, 0.2f, 0), pv3(0.8f, 0.2f, 0.4f), 2.0f);
+		turn(b, pv3(0, 1, 0), 0.3f);
+		pv_store(b->velocity, pv_scale(d, 5.0f));
+		run(3.0f);
+		off = pv3(b->position[0], 0, b->position[2]);
+		along = pv_dot(off, d);
+		off = pv_madd(off, d, -along);
+		INFO("direction %.1f: slid %.3f m, ideal 2.5; %.4f aside", angle, along, sqrtf(pv_dot(off, off)));
+		CHECK(fabsf(along - 2.5f) < 0.1f, "slid %f", along);
+		CHECK(speed(b) < 0.001f, "still moves at %f", speed(b));
+		CHECK(sqrtf(pv_dot(off, off)) < 0.05f, "veered %f", sqrtf(pv_dot(off, off)));
+	}
+	return failed;
+}
+
+/* a slope of 20 degrees holds a box with friction 0.5 (up to 26.6), one of 35 does not */
+static int test_slope(void)
+{
+	int failed = 0, k;
+
+	for (k = 0; k < 2; k++) {
+		const float angle = (k ? 35.0f : 20.0f) * 0.0174532925f;
+		const float along = 10.0f * (sinf(angle) - 0.5f * cosf(angle));	/* its acceleration */
+		PhysBody *b;
+		PhysV3 at, d;
+		float moved;
+
+		reset();
+		add_plane(pv3(sinf(angle), cosf(angle), 0), 0);
+		at = pv3(0.5f * sinf(angle), 0.5f * cosf(angle), 0);
+		b = add_box(at, pv3(0.5f, 0.5f, 0.5f), 1.0f);
+		turn(b, pv3(0, 0, 1), -angle);
+		run(2.0f);
+		d = pv_sub(pv_load(b->position), at);
+		moved = sqrtf(pv_dot(d, d));
+		INFO("%s slope: moved %.4f m, ideal %.4f", k ? "steep" : "gentle", moved, k ? 2.0f * along : 0.0f);
+		if (k)
+			CHECK(fabsf(moved - 2.0f * along) < 0.1f, "slid %f, not %f", moved, 2.0f * along);
+		else
+			CHECK(moved < 0.005f, "crept %f", moved);
+	}
+	return failed;
+}
+
+/* boxes stacked with sides of 1 m stay where they are */
+static int test_stack(void)
+{
+	int failed = 0, i;
+	float drift = 0.0f, sink = 0.0f, fastest = 0.0f;
+
+	reset();
+	add_plane(pv3(0, 1, 0), 0);
+	for (i = 0; i < 10; i++)
+		add_box(pv3(0, 0.5f + (float)i, 0), pv3(0.5f, 0.5f, 0.5f), 1.0f);
+	run(20.0f);
+	for (i = 0; i < 10; i++) {
+		const PhysBody *b = &bodies[1 + i];
+
+		drift = pf_max(drift, sqrtf(b->position[0] * b->position[0] + b->position[2] * b->position[2]));
+		sink = pf_max(sink, fabsf(b->position[1] - 0.5f - (float)i));
+		fastest = pf_max(fastest, speed(b));
+	}
+	INFO("after 20 s: drift %.5f m, sunk %.4f m, fastest %.5f", drift, sink, fastest);
+	CHECK(drift < 0.01f, "drifted %f", drift);
+	CHECK(sink < 0.03f, "sank %f", sink);
+	CHECK(fastest < 0.01f, "still moves at %f", fastest);
+	return failed;
+}
+
+/* a box ten times as heavy on top of a light one */
+static int test_heavy_on_light(void)
+{
+	int failed = 0;
+
+	reset();
+	add_plane(pv3(0, 1, 0), 0);
+	add_box(pv3(0, 0.5f, 0), pv3(0.5f, 0.5f, 0.5f), 1.0f);
+	add_box(pv3(0, 1.5f, 0), pv3(0.5f, 0.5f, 0.5f), 10.0f);
+	run(10.0f);
+	INFO("light box sunk %.4f, heavy %.4f", 0.5f - bodies[1].position[1], 1.5f - bodies[2].position[1]);
+	CHECK(fabsf(bodies[2].position[1] - 1.5f) < 0.05f, "at %f", bodies[2].position[1]);
+	CHECK(speed(&bodies[2]) < 0.01f, "still moves at %f", speed(&bodies[2]));
+	return failed;
+}
+
+static int test_pyramid(void)
+{
+	int failed = 0, row, i;
+	float moved = 0.0f, fastest = 0.0f;
+	static PhysV3 start[64];
+
+	reset();
+	add_plane(pv3(0, 1, 0), 0);
+	for (row = 0; row < 10; row++)
+		for (i = 0; i < 10 - row; i++) {
+			start[body_count] = pv3(1.1f * ((float)i + 0.5f * (float)row), 0.5f + (float)row, 0);
+			add_box(start[body_count], pv3(0.5f, 0.5f, 0.5f), 1.0f);
+		}
+	run(20.0f);
+	for (i = 1; i < (int)body_count; i++) {
+		const PhysV3 d = pv_sub(pv_load(bodies[i].position), start[i]);
+
+		moved = pf_max(moved, sqrtf(pv_dot(d, d)));
+		fastest = pf_max(fastest, speed(&bodies[i]));
+	}
+	INFO("after 20 s: moved %.4f m, fastest %.5f", moved, fastest);
+	CHECK(moved < 0.05f, "moved %f", moved);
+	CHECK(fastest < 0.01f, "still moves at %f", fastest);
+	return failed;
+}
+
+/* boxes dropped in any position end up at rest on a face */
+static int test_settle(void)
+{
+	int failed = 0, i, tilted = 0;
+	float fastest = 0.0f, deepest = 0.0f;
+
+	reset();
+	srand(5);
+	add_plane(pv3(0, 1, 0), 0);
+	for (i = 0; i < 64; i++) {
+		PhysBody *b = add_box(pv3(4.0f * (float)(i % 8), 2.0f, 4.0f * (float)(i / 8)), pv3(0.5f, 0.3f, 0.7f), 1.0f);
+		turn_random(b);
+	}
+	run(10.0f);
+	for (i = 1; i <= 64; i++) {
+		const PhysM3 r = pm_from_quat(bodies[i].rotation);
+		const float up = pf_max(pf_abs(r.c[0].y), pf_max(pf_abs(r.c[1].y), pf_abs(r.c[2].y)));
+
+		tilted += up < 0.9999f;
+		fastest = pf_max(fastest, speed(&bodies[i]));
+		deepest = pf_max(deepest, -lowest(&bodies[i]));
+	}
+	INFO("tilted %d of 64, fastest %.5f, deepest %.4f", tilted, fastest, deepest);
+	CHECK(tilted == 0, "%d not on a face", tilted);
+	CHECK(fastest < 0.01f, "still moves at %f", fastest);
+	CHECK(deepest < 0.01f, "%f into the floor", deepest);
+	return failed;
+}
+
+/* momentum and angular momentum stay the same through a collision in free space */
+static int test_momentum(void)
+{
+	int failed = 0, n, i;
+
+	srand(9);
+	for (n = 0; n < 200; n++) {
+		PhysV3 p0 = { 0, 0, 0 }, l0 = p0, p1 = p0, l1 = p0;
+		int k, touched = 0;
+
+		reset();
+		step.gravity[1] = 0.0f;
+		add_box(pv3(-1.2f, 0.3f * rnd2(), 0.3f * rnd2()), pv3(0.5f, 0.4f, 0.6f), 1.0f + rnd());
+		add_box(pv3(1.2f, 0.3f * rnd2(), 0.3f * rnd2()), pv3(0.4f, 0.7f, 0.5f), 1.0f + 3.0f * rnd());
+		for (i = 0; i < 2; i++) {
+			turn_random(&bodies[i]);
+			bodies[i].velocity[0] = i ? -3.0f : 3.0f;
+			bodies[i].restitution = 0.5f;
+		}
+		for (k = 0; k < 2; k++) {
+			for (i = 0; i < 2; i++) {
+				const PhysBody *b = &bodies[i];
+				const PhysM3 r = pm_from_quat(b->rotation);
+				const PhysV3 p = pv_scale(pv_load(b->velocity), 1.0f / b->inv_mass);
+				const PhysV3 w = pm_tmul(&r, pv_load(b->angular));
+				const PhysV3 l = pv_add(pv_cross(pv_load(b->position), p),
+										pm_mul(&r, pv3(w.x / b->inv_inertia[0], w.y / b->inv_inertia[1],
+													   w.z / b->inv_inertia[2])));
+				if (k) {
+					p1 = pv_add(p1, p);
+					l1 = pv_add(l1, l);
+				} else {
+					p0 = pv_add(p0, p);
+					l0 = pv_add(l0, l);
+				}
+			}
+			if (!k)
+				for (i = 0; i < 25 && !touched; i++) {
+					phys_step(bodies, body_count, &step, &work);
+					touched = speed(&bodies[0]) != 3.0f && pv_dot(pv_load(bodies[0].angular), pv_load(bodies[0].angular)) > 0.0f;
+				}
+		}
+		p1 = pv_sub(p1, p0);
+		l1 = pv_sub(l1, l0);
+		CHECK(sqrtf(pv_dot(p1, p1)) < 0.001f, "case %d: momentum off by %f", n, sqrtf(pv_dot(p1, p1)));
+		CHECK(sqrtf(pv_dot(l1, l1)) < 0.12f, "case %d: angular momentum off by %f", n, sqrtf(pv_dot(l1, l1)));
+	}
+	return failed;
+}
+
+/* how far p is outside box b (inside: negative, to the nearest face) */
+static float outside(const PhysBody *b, PhysV3 p)
+{
+	const PhysM3 r = pm_from_quat(b->rotation);
+	const PhysV3 l = pm_tmul(&r, pv_sub(p, pv_load(b->position)));
+
+	return pf_max(pf_abs(l.x) - b->size[0], pf_max(pf_abs(l.y) - b->size[1], pf_abs(l.z) - b->size[2]));
+}
+
+/* how far apart the boxes are along n, from a to b */
+static float gap(const PhysBody *a, const PhysBody *b, PhysV3 n)
+{
+	const PhysM3 ra = pm_from_quat(a->rotation), rb = pm_from_quat(b->rotation);
+	float s = pv_dot(n, pv_sub(pv_load(b->position), pv_load(a->position)));
+	int i;
+
+	for (i = 0; i < 3; i++)
+		s -= a->size[i] * pf_abs(pv_dot(n, ra.c[i])) + b->size[i] * pf_abs(pv_dot(n, rb.c[i]));
+	return s;
+}
+
+/* the widest gap along any axis (negative: the least overlap): the best of random axes, then
+ * climbing from it. Knows nothing of the 15 axes the core tries */
+static float widest_gap(const PhysBody *a, const PhysBody *b)
+{
+	float best = -1e30f;
+	int start, i;
+
+	for (start = 0; start < 6; start++) {
+		PhysV3 n = pv3(0, 1, 0);
+		float g = -1e30f, reach = 0.5f;
+
+		for (i = 0; i < 30; i++) {
+			PhysV3 d = pv3(rnd2(), rnd2(), rnd2());
+			const float l = sqrtf(pv_dot(d, d));
+
+			if (l > 0.1f && gap(a, b, pv_scale(d, 1.0f / l)) > g) {
+				n = pv_scale(d, 1.0f / l);
+				g = gap(a, b, n);
+			}
+		}
+		for (i = 0; i < 160; i++) {
+			PhysV3 d = pv_madd(n, pv3(rnd2(), rnd2(), rnd2()), reach);
+
+			d = pv_scale(d, 1.0f / sqrtf(pv_dot(d, d)));
+			if (gap(a, b, d) > g) {
+				n = d;
+				g = gap(a, b, d);
+			} else {
+				reach *= 0.95f;
+			}
+		}
+		best = pf_max(best, g);
+	}
+	return best;
+}
+
+/* two random boxes: they touch when no axis separates them, the contact's axis is the best there
+ * is, the points lie on both boxes, and swapping the boxes turns the normal round */
+static int test_box_box(void)
+{
+	int failed = 0, n, i, touching = 0, edges = 0;
+
+	srand(1);
+	for (n = 0; n < 10000; n++) {
+		PhysBody *a, *b;
+		PhysManifold m, w;
+		float best, s;
+		PhysV3 nm;
+
+		reset();
+		a = add_box(pv3(0, 0, 0), pv3(0.2f + rnd(), 0.2f + rnd(), 0.2f + rnd()), 1.0f);
+		b = add_box(pv3(1.6f * rnd2(), 1.6f * rnd2(), 1.6f * rnd2()), pv3(0.2f + rnd(), 0.2f + rnd(), 0.2f + rnd()), 1.0f);
+		if (n % 4) {
+			turn_random(a);
+			turn_random(b);
+		} else if (n % 8) {
+			turn(b, pv3(0, 1, 0), 6.28f * rnd());	/* lying on each other */
+		}
+		phys_collide(a, b, 0, 1, 0, &m);
+		best = widest_gap(a, b);
+		if (!m.count) {
+			CHECK(best > 0.0f, "case %d: no contact, but they overlap by %f", n, -best);
+			continue;
+		}
+		touching++;
+		edges += m.points[0].id >> 31;
+		nm = pv_load(m.normal);
+		s = gap(a, b, nm);
+		CHECK(fabsf(pv_dot(nm, nm) - 1.0f) < 1e-3f, "case %d: normal's length %f", n, pv_dot(nm, nm));
+		CHECK(s <= PHYS_MARGIN + 1e-3f && s > best - 0.01f, "case %d: gap %f, but %f along another axis", n, s, best);
+		for (i = 0; i < (int)m.count; i++) {
+			const PhysV3 p = pv_load(m.points[i].position);
+			const float half = 0.5f * m.points[i].separation;
+
+			CHECK(m.points[i].separation > s - 2e-3f, "case %d: point deeper (%f) than the boxes (%f)", n,
+				  m.points[i].separation, s);
+			CHECK(outside(a, pv_madd(p, nm, -half)) < 2e-3f && outside(b, pv_madd(p, nm, half)) < 2e-3f,
+				  "case %d: point off a box: %f %f", n, outside(a, pv_madd(p, nm, -half)), outside(b, pv_madd(p, nm, half)));
+		}
+		phys_collide(b, a, 0, 1, 0, &w);
+		CHECK(w.count > 0 && (pv_dot(nm, pv_load(w.normal)) < -0.99f || fabsf(gap(b, a, pv_load(w.normal)) - s) < 0.01f),
+			  "case %d: swapped: %u points, normals' cosine %f", n, w.count, pv_dot(nm, pv_load(w.normal)));
+	}
+	INFO("%d of %d touch, %d by edges", touching, n, edges);
+	CHECK(edges > 100 && touching - edges > 100, "only %d edge contacts of %d", edges, touching);
+	return failed;
+}
+
+/* spheres against a turned box, at every side of it */
+static int test_box_sphere(void)
+{
+	int failed = 0, n;
+
+	srand(3);
+	for (n = 0; n < 5000; n++) {
+		PhysBody *a, *b;
+		PhysManifold m;
+		PhysV3 nm, p;
+
+		reset();
+		a = add_box(pv3(0, 0, 0), pv3(0.5f, 0.8f, 0.3f), 1.0f);
+		turn_random(a);
+		b = add_sphere(pv3(1.2f * rnd2(), 1.2f * rnd2(), 1.2f * rnd2()), 0.1f + 0.4f * rnd(), 1.0f);
+		phys_collide(a, b, 0, 1, 0, &m);
+		if (!m.count) {
+			const PhysM3 r = pm_from_quat(a->rotation);
+			const PhysV3 l = pm_tmul(&r, pv_load(b->position));
+			const PhysV3 d = pv3(pf_max(pf_abs(l.x) - a->size[0], 0), pf_max(pf_abs(l.y) - a->size[1], 0),
+								 pf_max(pf_abs(l.z) - a->size[2], 0));
+
+			CHECK(sqrtf(pv_dot(d, d)) > b->size[0], "case %d: missed at %f, radius %f", n, sqrtf(pv_dot(d, d)), b->size[0]);
+			continue;
+		}
+		nm = pv_load(m.normal);
+		p = pv_load(m.points[0].position);
+		CHECK(fabsf(pv_dot(nm, nm) - 1.0f) < 1e-3f, "case %d: normal's length %f", n, pv_dot(nm, nm));
+		CHECK(fabsf(outside(a, pv_madd(p, nm, -0.5f * m.points[0].separation))) < 1e-3f, "case %d: not on the box", n);
+		CHECK(outside(a, pv_madd(p, nm, 0.02f - 0.5f * m.points[0].separation)) > 0.005f, "case %d: normal points in", n);
+	}
+	return failed;
+}
+
+/* ranges of rows, as jobs take them, find the same pairs in the same order */
+static int test_pair_ranges(void)
+{
+	int failed = 0, i;
+	static PhysPair part[MAX_PAIRS];
+	uint32_t all, n = 0, first;
+
+	reset();
+	srand(7);
+	add_plane(pv3(0, 1, 0), 0);
+	add_box(pv3(0, 1, 0), pv3(3, 1, 3), 0.0f);
+	add_box(pv3(0, 2, 0), pv3(3, 1, 3), 0.0f);
+	for (i = 0; i < 400; i++)
+		add_sphere(pv3(6 * rnd2(), 3 * rnd(), 6 * rnd2()), 0.4f, 1.0f);
+	bodies[50].flags = 0;
+	for (i = 0; i < (int)body_count; i++)
+		phys_bounds(&bodies[i], &work.bounds[i]);
+	all = phys_find_pairs(work.bounds, body_count, 0, body_count, work.pairs, MAX_PAIRS);
+	for (first = 0; first < body_count; first += 37)
+		n += phys_find_pairs(work.bounds, body_count, first, 37, part + n, MAX_PAIRS - n);
+	INFO("%u pairs", all);
+	CHECK(all == n && !memcmp(part, work.pairs, n * sizeof(PhysPair)), "%u and %u", all, n);
+	for (i = 0; i < (int)n; i++)
+		CHECK(part[i].a != 50 && part[i].b != 50 && !(part[i].a == 1 && part[i].b == 2) && part[i].a < part[i].b,
+			  "pair %u %u", part[i].a, part[i].b);
+	CHECK(phys_find_pairs(work.bounds, body_count, 0, body_count, part, 10) == all, "the count stops at the room");
+	return failed;
+}
+
+static void pile(void)
+{
+	int i;
+
+	reset();
+	srand(11);
+	add_plane(pv3(0, 1, 0), 0);
+	add_plane(pv3(1, 0, 0), -6);
+	add_plane(pv3(-1, 0, 0), -6);
+	add_plane(pv3(0, 0, 1), -6);
+	add_plane(pv3(0, 0, -1), -6);
+	for (i = 0; i < 512; i++) {
+		const PhysV3 at = pv3(-5.0f + 1.4f * (float)(i % 8), 1.0f + 1.4f * (float)(i / 64), -5.0f + 1.4f * (float)(i / 8 % 8));
+		PhysBody *b = i % 4 ? add_box(at, pv3(0.3f + 0.2f * rnd(), 0.3f + 0.2f * rnd(), 0.3f + 0.2f * rnd()), 1.0f)
+							: add_sphere(at, 0.3f + 0.2f * rnd(), 1.0f);
+
+		turn_random(b);
+		b->linear_damping = b->angular_damping = 0.05f;
+	}
+}
+
+/* 512 boxes and balls fall into a pit: none leaves it or sinks in, and they calm down; and a
+ * second run gives the same to the last bit */
+static int test_pile(void)
+{
+	static PhysBody first[MAX_BODIES];
+	int failed = 0, i, k, lost = 0;
+	uint32_t most_pairs = 0, most_contacts = 0, dropped = 0;
+	float deepest = 0.0f, mean = 0.0f, overlap = 0.0f;
+
+	for (k = 0; k < 2; k++) {
+		pile();
+		for (i = 0; i < 900; i++) {
+			phys_step(bodies, body_count, &step, &work);
+			most_pairs = work.pair_count > most_pairs ? work.pair_count : most_pairs;
+			most_contacts = work.manifold_count > most_contacts ? work.manifold_count : most_contacts;
+			dropped += work.dropped;
+		}
+		if (!k)
+			memcpy(first, bodies, sizeof(first));
+	}
+	for (i = 5; i < (int)body_count; i++) {
+		const PhysBody *b = &bodies[i];
+
+		if (!(fabsf(b->position[0]) < 6.0f && fabsf(b->position[2]) < 6.0f && b->position[1] > 0.0f && b->position[1] < 12.0f))
+			lost++;
+		deepest = pf_max(deepest, -lowest(b));
+		mean += speed(b) / 512.0f;
+	}
+	for (i = 0; i < (int)work.manifold_count; i++)
+		for (k = 0; k < (int)work.manifolds[i].count; k++)
+			overlap = pf_max(overlap, -work.manifolds[i].points[k].separation);
+	INFO("after 15 s: %u pairs and %u contacts at most, deepest %.4f m into the floor, %.4f into another, mean speed %.4f",
+		 most_pairs, most_contacts, deepest, overlap, mean);
+	CHECK(lost == 0, "%d left the pit", lost);
+	CHECK(deepest < 0.05f && overlap < 0.1f, "%f into the floor, %f into another", deepest, overlap);
+	CHECK(mean < 0.05f, "mean speed %f", mean);
+	CHECK(dropped == 0, "%u pairs dropped", dropped);
+	CHECK(!memcmp(first, bodies, sizeof(first)), "the second run differs");
+	return failed;
+}
+
+int main(int argc, char **argv)
+{
+	static const struct {
+		const char *name;
+		int (*run)(void);
+	} tests[] = {
+		{ "fall", test_fall },
+		{ "bounce", test_bounce },
+		{ "energy", test_energy },
+		{ "slide", test_slide },
+		{ "slope", test_slope },
+		{ "stack of 10", test_stack },
+		{ "heavy on light", test_heavy_on_light },
+		{ "pyramid of 55", test_pyramid },
+		{ "settle on a face", test_settle },
+		{ "momentum", test_momentum },
+		{ "box and box", test_box_box },
+		{ "box and sphere", test_box_sphere },
+		{ "pairs in ranges", test_pair_ranges },
+		{ "pile of 512", test_pile },
+	};
+	size_t i;
+
+	verbose = argc > 1 && !strcmp(argv[1], "--verbose");
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		const int f = tests[i].run();
+
+		printf("%-6s %s\n", f ? "FAILED" : "ok", tests[i].name);
+		failures += f;
+	}
+	printf("physics: %d of %d tests failed, %d checks\n", failures, (int)i, checks);
+	return failures;
+}

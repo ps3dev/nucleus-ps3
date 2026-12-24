@@ -63,6 +63,10 @@ jobs:
           make
           make install
 
+      # The physics core is plain C: its tests run here, on the PC.
+      - name: Test the physics core
+        run: make -C src/physics/tests
+
       # Both builds, since NUCLEUS_DEBUG changes what is compiled. The release one last: it is
       # what the artifact holds.
       - name: Build nucleus-ps3 (DEBUG=1)
