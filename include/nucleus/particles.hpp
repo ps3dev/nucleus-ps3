@@ -1,3 +1,7 @@
+/*! \file nucleus/particles.hpp
+\brief Particles simulated on the SPUs.
+*/
+
 #ifndef NUCLEUS_PARTICLES_HPP
 #define NUCLEUS_PARTICLES_HPP
 
@@ -16,123 +20,200 @@ class Camera;
 class Material;
 class Renderer;
 
-// Particles from one emitter, simulated on the SPUs and drawn by a Scene as camera-facing quads.
-//
-//   ParticleSystem sparks;
-//   sparks.init(renderer, jobs, 4096, &sparkMaterial);   // Unlit, Additive, a soft sprite
-//   sparks.emitter().position = Point3(0, 1, 0);
-//   scene.addParticles(&sparks);
-//   ... each frame: sparks.update(dt);                   // before scene.render
-//
-// Each frame Scene::render submits the system's SPU jobs (512 particles each): they move the
-// living particles (gravity, drag), emit the frame's new ones into dead slots, and write every
-// particle as a quad facing the camera into a vertex buffer in main memory, one per frame in
-// flight. The scene draws the quads after its blended objects with the material (normally
-// BuiltinShaders Unlit: vertex colour times materialDiffuse times diffuseMap; blend AlphaBlend or
-// Additive; doubleSided), its GPU waiting for the frame's last job first. Particles are not
-// sorted: Additive needs no order; AlphaBlend ones overlap in whatever order their slots are.
-// A colour above 1 (materialDiffuse) makes them bloom with post-processing.
-//
-// Soft particles: with BuiltinShaders UnlitSoft as the material's shader, a particle fades out
-// where the scene behind it comes closer than softness() (world units): no hard line where it
-// cuts into the floor or a wall. Scene binds the depth buffer and the distance for it (for any
-// shader with a softParams constant and a depthBuffer sampler).
-//
-// Memory: capacity * 32 bytes for the particles, kFramesInFlight * capacity * 144 bytes of host
-// memory for the quads. capacity: up to kMaxParticles, rounded up to a multiple of 4.
+/*! \brief Particles from one emitter, simulated on the SPUs and drawn by a Scene as camera-facing
+quads.
+
+\code
+ParticleSystem sparks;
+sparks.init(renderer, jobs, 4096, &sparkMaterial);   // Unlit, Additive, a soft sprite
+sparks.emitter().position = Point3(0, 1, 0);
+scene.addParticles(&sparks);
+...
+sparks.update(dt);                                   // each frame, before scene.render
+\endcode
+
+Each frame Scene::render submits the system's SPU jobs (512 particles each): they move the living
+particles (gravity, drag), emit the frame's new ones into dead slots, and write every particle as a
+quad facing the camera into a vertex buffer in main memory, one per frame in flight. The scene draws
+the quads after its blended objects with the material (normally BuiltinShaders Unlit: vertex colour
+times materialDiffuse times diffuseMap; blend AlphaBlend or Additive; doubleSided), its GPU waiting
+for the frame's last job first. Particles are not sorted: Additive needs no order; AlphaBlend ones
+overlap in whatever order their slots are. A colour above 1 (materialDiffuse) makes them bloom with
+post-processing.
+
+Soft particles: with BuiltinShaders UnlitSoft as the material's shader, a particle fades out where
+the scene behind it comes closer than softness() (world units): no hard line where it cuts into the
+floor or a wall. Scene binds the depth buffer and the distance for it (for any shader with a
+softParams constant and a depthBuffer sampler).
+
+Memory: capacity * 32 bytes for the particles, and Renderer::kFramesInFlight * capacity * 144 bytes
+of host memory for the quads.
+*/
 class ParticleSystem {
 public:
-	static constexpr u32 kMaxParticles = 16384;
-	static constexpr u32 kMaxPlanes = 4;	// collision planes per emitter
+	static constexpr u32 kMaxParticles = 16384;	/*!< \brief The largest capacity. */
+	static constexpr u32 kMaxPlanes = 4;		/*!< \brief Collision planes per emitter. */
 
-	// The emitter: where particles start and how they move. Change it freely between frames.
+	/*! \brief Where particles start and how they move; change it freely between frames. */
 	struct Emitter {
-		Point3 position = Point3(0.0f);
-		f32 radius = 0.0f;					// particles start anywhere in this ball
-		Vector3 direction = Vector3(0.0f, 1.0f, 0.0f);	// they start along it (normalized)...
-		f32 spread = 0.3f;					// ... spread around it (0: exactly; 1: about 45 degrees)
-		f32 speedMin = 1.0f, speedMax = 2.0f;	// world units per second
-		f32 rate = 100.0f;					// particles per second; 0: none
-		f32 lifeMin = 1.0f, lifeMax = 2.0f;	// seconds
-		Vector3 gravity = Vector3(0.0f, -9.81f, 0.0f);	// acceleration
-		f32 drag = 0.0f;					// fraction of the velocity lost per second (0 to 1)
-		f32 sizeStart = 0.1f, sizeEnd = 0.1f;	// half the quad's width at birth and at death
-		Color colorStart = Colors::White;	// rgba from birth to death, 0 to 1 (the quads' vertex
-		Color colorEnd = Color(1.0f, 1.0f, 1.0f, 0.0f);	// colour; alpha fades them out)
-		// Collision planes (plane() makes one): particles stay on the side the normal points
-		// to. One that crosses a plane is put back onto it, the speed into it reflected times
-		// bounce, the speed along it times 1 - friction at each hit. The particle's centre
-		// collides, not its quad.
+		Point3 position = Point3(0.0f);	/*!< \brief The emitter's place in the world. */
+		f32 radius = 0.0f;				/*!< \brief Particles start anywhere in a ball of this radius. */
+		/*! \brief Particles start along it, spread around it (normalized). */
+		Vector3 direction = Vector3(0.0f, 1.0f, 0.0f);
+		/*! \brief How far they spread around the direction: 0 not at all, 1 about 45 degrees. */
+		f32 spread = 0.3f;
+		f32 speedMin = 1.0f;	/*!< \brief The lowest starting speed, in world units per second. */
+		f32 speedMax = 2.0f;	/*!< \brief The highest starting speed. */
+		f32 rate = 100.0f;	/*!< \brief Particles per second; 0: none. */
+		f32 lifeMin = 1.0f;	/*!< \brief The shortest lifetime, in seconds. */
+		f32 lifeMax = 2.0f;	/*!< \brief The longest lifetime, in seconds. */
+		Vector3 gravity = Vector3(0.0f, -9.81f, 0.0f);	/*!< \brief The particles' acceleration. */
+		f32 drag = 0.0f;	/*!< \brief Fraction of the velocity lost per second, 0 to 1. */
+		f32 sizeStart = 0.1f;	/*!< \brief Half the quad's width at birth. */
+		f32 sizeEnd = 0.1f;	/*!< \brief Half the quad's width at death. */
+		/*! \brief The colour at birth, 0 to 1: the quads' vertex colour. */
+		Color colorStart = Colors::White;
+		/*! \brief The colour at death; its alpha fades the particles out. */
+		Color colorEnd = Color(1.0f, 1.0f, 1.0f, 0.0f);
+
+		/*! \brief Collision planes (plane() makes one): particles stay on the side the normal
+		points to.
+
+		One that crosses a plane is put back onto it, the speed into it reflected times bounce, the
+		speed along it times 1 - friction at each hit. The particle's centre collides, not its quad.
+		*/
 		Vector4 planes[kMaxPlanes];
-		u32 planeCount = 0;
-		f32 bounce = 0.4f;		// 0: stops dead, 1: bounces back fully
-		f32 friction = 0.2f;	// 0: slides freely, 1: stops along the plane
-		// Collision with what the camera sees, in LightingMode::DeferredSpu (its G-buffer copy
-		// in main memory; elsewhere only the planes): a particle that goes behind the visible
-		// surface under it, by less than sceneThickness (or its step), comes back where it was,
-		// its velocity reflected about the surface's normal with bounce and friction as above.
-		// Off screen, or behind other surfaces, particles fall through.
+		u32 planeCount = 0;		/*!< \brief How many of the planes are used. */
+		f32 bounce = 0.4f;		/*!< \brief 0: stops dead, 1: bounces back fully. */
+		f32 friction = 0.2f;	/*!< \brief 0: slides freely, 1: stops along the plane. */
+
+		/*! \brief Collision with what the camera sees, in LightingMode::DeferredSpu (elsewhere only
+		the planes).
+
+		It uses the mode's G-buffer copy in main memory: a particle that goes behind the visible
+		surface under it, by less than sceneThickness (or its step), comes back where it was, its
+		velocity reflected about the surface's normal with bounce and friction as for planes. Off
+		screen, or behind other surfaces, particles fall through.
+		*/
 		bool collideScene = false;
-		f32 sceneThickness = 0.3f;
+		f32 sceneThickness = 0.3f;	/*!< \brief How thick the visible surfaces count as, in world units. */
 	};
-	// What the camera sees this frame, for Emitter::collideScene: DeferredSpu's packed G-buffer
-	// copy (Scene::render fills it in).
+
+	/*! \brief What the camera sees in this frame, for Emitter::collideScene.
+
+	DeferredSpu's packed G-buffer copy; Scene::render fills it in.
+	*/
 	struct SceneDepth {
-		const void *packed = nullptr;	// width x height Half4 texels (nucleus_gbuffer_packed.cgh)
-		u32 pitch = 0;
-		u32 width = 0, height = 0;
-		f32 p00 = 1.0f, p11 = 1.0f;		// the projection's scale
-		f32 zFar = 1.0f;				// the packed depth's scale
-		const volatile u32 *readyLabel = nullptr;	// the GPU writes readyValue there once copied
-		u32 readyValue = 0;
+		const void *packed = nullptr;	/*!< \brief width x height Half4 texels (nucleus_gbuffer_packed.cgh). */
+		u32 pitch = 0;					/*!< \brief Bytes per row. */
+		u32 width = 0;					/*!< \brief The width in pixels. */
+		u32 height = 0;					/*!< \brief The height in pixels. */
+		f32 p00 = 1.0f;					/*!< \brief The projection's x scale. */
+		f32 p11 = 1.0f;					/*!< \brief The projection's y scale. */
+		f32 zFar = 1.0f;				/*!< \brief The packed depth's scale. */
+		/*! \brief The GPU writes readyValue there once the copy is made. */
+		const volatile u32 *readyLabel = nullptr;
+		u32 readyValue = 0;	/*!< \brief What readyLabel holds then. */
 	};
-	// The plane through point with normal (made unit length), for Emitter::planes.
+
+	/*! \brief A plane for Emitter::planes.
+
+	\param normal The side particles stay on; made unit length.
+	\param point Any point on the plane.
+	\return The normal in xyz, the distance in w.
+	*/
 	static Vector4 plane(const Vector3 &normal, const Point3 &point)
 	{
 		const Vector3 n = normalize(normal);
 		return Vector4(n, -dot(n, Vector3(point)));
 	}
 
+	/*! \brief Creates an empty object. */
 	ParticleSystem() = default;
+	/*! \brief Waits for the jobs and frees the memory, as release(). */
 	~ParticleSystem();
-	ParticleSystem(const ParticleSystem &) = delete;
-	ParticleSystem &operator=(const ParticleSystem &) = delete;
+	ParticleSystem(const ParticleSystem &) = delete;			/*!< \brief Not copyable. */
+	ParticleSystem &operator=(const ParticleSystem &) = delete;	/*!< \brief Not copyable. */
 
-	// jobs must stay initialized while the system is; material (not owned) must outlive its use.
+	/*! \brief Allocates the particles and their quads and loads the SPU job.
+
+	\param renderer The renderer; it must be initialized.
+	\param jobs The job queue; it must stay initialized while the system is.
+	\param capacity Living particles at most: up to kMaxParticles, rounded up to a multiple of 4.
+	\param material What the quads are drawn with; not owned, it must outlive its use.
+	\return Result::Ok, ErrInvalidArgument, ErrOutOfMemory, ErrHostAlloc, or an error of the job's
+	or a fence's setup.
+	*/
 	Result init(Renderer &renderer, SpuJobs &jobs, u32 capacity, const Material *material);
-	// Waits for the system's jobs. Call it only once the GPU no longer draws it (after
-	// Renderer::finish(), or in Application::onShutdown), and after removing it from its scene.
+
+	/*! \brief Waits for the system's jobs and frees the memory.
+
+	Call it only once the GPU no longer draws the system (after Renderer::finish(), or in
+	Application::onShutdown), and after removing it from its scene.
+	*/
 	void release();
+
+	/*! \brief Returns whether init() succeeded. */
 	bool valid() const { return state_ != nullptr; }
 
+	/*! \brief Returns the emitter, to be changed freely between frames. */
 	Emitter &emitter() { return emitter_; }
+	/*! \brief Returns the emitter. */
 	const Emitter &emitter() const { return emitter_; }
+	/*! \brief Returns the material the quads are drawn with. */
 	const Material *material() const { return material_; }
+	/*! \brief Returns how many particles can live at once. */
 	u32 capacity() const { return capacity_; }
 
-	// Advances the system's time by dt seconds (at most 0.1 a frame): the next frame's jobs step
-	// by it and emit rate * dt particles. Not called: the particles stand still.
+	/*! \brief Advances the system's time: the next frame's jobs step by it and emit Emitter::rate *
+	dt particles.
+
+	Without it the particles stand still.
+
+	\param dt Seconds; at most 0.1 count per frame.
+	*/
 	void update(f32 dt) { pendingDt_ += dt; }
-	// Removes every particle (from the next frame on).
+
+	/*! \brief Removes every particle, from the next frame on. */
 	void clear() { clear_ = true; }
-	// The fade distance of soft particles (see above): 0.3 world units unless set; 0 or less:
-	// hard. Has an effect only with a soft shader.
+
+	/*! \brief Sets the fade distance of soft particles. It has an effect only with a soft shader.
+
+	\param distance World units (default 0.3); 0 or less: hard edges.
+	*/
 	void setSoftness(f32 distance) { softness_ = distance; }
+
+	/*! \brief Returns the fade distance of soft particles. */
 	f32 softness() const { return softness_; }
 
-	// Of the newest frame whose jobs had finished at the last submit (up to three behind; nothing
-	// waits for them): particles living, the jobs' SPU time (summed over
-	// the SPUs, waits excluded), scene collisions, and jobs that gave up waiting for the G-buffer.
+	/*! \brief Returns the particles living in the newest finished frame.
+
+	Like the figures below, it is of the newest frame whose jobs had finished at the last submit():
+	up to three behind, since nothing waits for them.
+	*/
 	u32 alive() const { return alive_; }
+
+	/*! \brief Returns the jobs' SPU time in ms, summed over the SPUs, waits excluded. */
 	f32 spuMs() const { return spuMs_; }
+	/*! \brief Returns the particles that hit the scene (Emitter::collideScene). */
 	u32 sceneHits() const { return sceneHits_; }
+	/*! \brief Returns the jobs that gave up waiting for the G-buffer. */
 	u32 sceneTimeouts() const { return sceneTimeouts_; }
 
-	// Scene::render: submits the frame's jobs (true), or none when it cannot (no quads drawn).
-	// depth: this frame's G-buffer copy, for collideScene; nullptr: none.
+	/*! \brief Submits the frame's jobs; called by Scene::render.
+
+	\param renderer The renderer, inside a frame.
+	\param camera The camera the quads face.
+	\param depth This frame's G-buffer copy, for Emitter::collideScene; nullptr: none.
+	\return True when they were submitted; false when they could not be (no quads are drawn).
+	*/
 	bool submit(Renderer &renderer, const Camera &camera, const SceneDepth *depth = nullptr);
-	// Scene::render, with the material's shader and state bound: waits for the frame's jobs on
-	// the GPU, then draws the quads.
+
+	/*! \brief Has the GPU wait for the frame's jobs, then draws the quads; called by Scene::render
+	with the material's shader and state bound.
+
+	\param renderer The renderer, inside a frame.
+	*/
 	void draw(Renderer &renderer) const;
 
 private:

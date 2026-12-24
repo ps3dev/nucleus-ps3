@@ -1,3 +1,7 @@
+/*! \file nucleus/system.hpp
+\brief Process-level glue to the PS3 system software.
+*/
+
 #ifndef NUCLEUS_SYSTEM_HPP
 #define NUCLEUS_SYSTEM_HPP
 
@@ -5,18 +9,30 @@
 
 namespace nucleus {
 
-// Process-level glue to the PS3 system software (XMB exit requests).
+/*! \brief Process-level glue to the PS3 system software: exit requests from the XMB.
+
+Application calls these itself; use them only in a program with a main loop of its own.
+*/
 namespace System {
 
-// Registers the sysutil callback. Call once at startup.
+/*! \brief Registers the sysutil callback.
+
+Call it once at startup.
+
+\return Result::Ok, ErrAlreadyInitialized, or ErrSysutil when the callback could not be registered.
+*/
 Result init();
 
-// Pumps sysutil callbacks; call once per frame.
+/*! \brief Runs the pending sysutil callbacks; call it once per frame. */
 void pollEvents();
 
-// True once the user chose "Quit Game" from the XMB.
+/*! \brief Whether the user chose "Quit Game" in the XMB.
+
+\return True from the moment pollEvents() saw the request.
+*/
 bool quitRequested();
 
+/*! \brief Unregisters the sysutil callback. */
 void shutdown();
 
 } // namespace System

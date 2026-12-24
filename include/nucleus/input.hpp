@@ -1,3 +1,7 @@
+/*! \file nucleus/input.hpp
+\brief Game controllers.
+*/
+
 #ifndef NUCLEUS_INPUT_HPP
 #define NUCLEUS_INPUT_HPP
 
@@ -7,62 +11,123 @@
 
 namespace nucleus {
 
-// Digital buttons as a bit mask.
+/*! \brief The digital buttons, as bits of a mask. */
 enum Button : u32 {
-	BtnLeft		= 1u << 0,
-	BtnDown		= 1u << 1,
-	BtnRight	= 1u << 2,
-	BtnUp		= 1u << 3,
-	BtnStart	= 1u << 4,
-	BtnR3		= 1u << 5,
-	BtnL3		= 1u << 6,
-	BtnSelect	= 1u << 7,
-	BtnSquare	= 1u << 8,
-	BtnCross	= 1u << 9,
-	BtnCircle	= 1u << 10,
-	BtnTriangle	= 1u << 11,
-	BtnR1		= 1u << 12,
-	BtnL1		= 1u << 13,
-	BtnR2		= 1u << 14,
-	BtnL2		= 1u << 15,
+	BtnLeft		= 1u << 0,	/*!< \brief D-pad left. */
+	BtnDown		= 1u << 1,	/*!< \brief D-pad down. */
+	BtnRight	= 1u << 2,	/*!< \brief D-pad right. */
+	BtnUp		= 1u << 3,	/*!< \brief D-pad up. */
+	BtnStart	= 1u << 4,	/*!< \brief Start. */
+	BtnR3		= 1u << 5,	/*!< \brief Right stick pressed. */
+	BtnL3		= 1u << 6,	/*!< \brief Left stick pressed. */
+	BtnSelect	= 1u << 7,	/*!< \brief Select. */
+	BtnSquare	= 1u << 8,	/*!< \brief Square. */
+	BtnCross	= 1u << 9,	/*!< \brief Cross. */
+	BtnCircle	= 1u << 10,	/*!< \brief Circle. */
+	BtnTriangle	= 1u << 11,	/*!< \brief Triangle. */
+	BtnR1		= 1u << 12,	/*!< \brief Right shoulder button. */
+	BtnL1		= 1u << 13,	/*!< \brief Left shoulder button. */
+	BtnR2		= 1u << 14,	/*!< \brief Right trigger. */
+	BtnL2		= 1u << 15,	/*!< \brief Left trigger. */
 };
 
-// Stick deflection in [-1, 1], dead zone applied. +x right, +y up.
+/*! \brief A stick's deflection in [-1, 1], with the dead zone applied. */
 struct Stick {
-	f32 x = 0.0f;
-	f32 y = 0.0f;
+	f32 x = 0.0f;	/*!< \brief Positive to the right. */
+	f32 y = 0.0f;	/*!< \brief Positive up. */
 };
 
-// Polls up to kMaxPads controllers once per frame and keeps the previous state,
-// so button edges (pressed / released this frame) are available.
+/*! \brief The game controllers' state, polled once per frame.
+
+The state of the frame before is kept, so button edges (pressed or released in this frame) are
+available. Application has one (Application::input()) and updates it.
+
+Every query takes the controller's index, 0 to kMaxPads - 1; for one that is not connected, no
+button is down and the sticks are centred.
+*/
 class Input {
 public:
-	static constexpr u32 kMaxPads = 7;
+	static constexpr u32 kMaxPads = 7;	/*!< \brief Controllers polled at most. */
 
+	/*! \brief Creates an empty object. */
 	Input() = default;
+	/*! \brief Closes the pads, as shutdown(). */
 	~Input();
 
-	Input(const Input &) = delete;
-	Input &operator=(const Input &) = delete;
+	Input(const Input &) = delete;				/*!< \brief Not copyable. */
+	Input &operator=(const Input &) = delete;	/*!< \brief Not copyable. */
 
+	/*! \brief Opens the pad library.
+
+	\return Result::Ok, ErrAlreadyInitialized or ErrPadInit.
+	*/
 	Result init();
+
+	/*! \brief Closes the pad library. */
 	void shutdown();
 
-	// Call once per frame, before the game reads input.
+	/*! \brief Polls the controllers; call it once per frame, before the game reads input. */
 	void update();
 
+	/*! \brief Whether a controller is connected.
+
+	\param pad The controller's index.
+	\return True when it is.
+	*/
 	bool connected(u32 pad = 0) const;
 
-	u32 buttons(u32 pad = 0) const;
-	bool held(u32 buttonMask, u32 pad = 0) const;		// any of the buttons is down
-	bool pressed(u32 buttonMask, u32 pad = 0) const;	// went down this frame
-	bool released(u32 buttonMask, u32 pad = 0) const;	// went up this frame
+	/*! \brief The buttons that are down.
 
+	\param pad The controller's index.
+	\return A mask of \ref Button bits.
+	*/
+	u32 buttons(u32 pad = 0) const;
+
+	/*! \brief Whether any of some buttons is down.
+
+	\param buttonMask One or more \ref Button bits.
+	\param pad The controller's index.
+	\return True while one of them is down.
+	*/
+	bool held(u32 buttonMask, u32 pad = 0) const;
+
+	/*! \brief Whether any of some buttons went down in this frame.
+
+	\param buttonMask One or more \ref Button bits.
+	\param pad The controller's index.
+	\return True in the frame one of them went down.
+	*/
+	bool pressed(u32 buttonMask, u32 pad = 0) const;
+
+	/*! \brief Whether any of some buttons went up in this frame.
+
+	\param buttonMask One or more \ref Button bits.
+	\param pad The controller's index.
+	\return True in the frame one of them went up.
+	*/
+	bool released(u32 buttonMask, u32 pad = 0) const;
+
+	/*! \brief The left stick's deflection.
+
+	\param pad The controller's index.
+	\return The deflection, 0 within the dead zone.
+	*/
 	Stick leftStick(u32 pad = 0) const;
+
+	/*! \brief The right stick's deflection.
+
+	\param pad The controller's index.
+	\return The deflection, 0 within the dead zone.
+	*/
 	Stick rightStick(u32 pad = 0) const;
 
-	// Radial dead zone as a fraction of full deflection, 0 .. 0.9 (default 0.2).
+	/*! \brief Sets the sticks' radial dead zone.
+
+	\param deadZone A fraction of full deflection, 0 to 0.9 (default 0.2).
+	*/
 	void setDeadZone(f32 deadZone);
+
+	/*! \brief Returns the sticks' dead zone, as a fraction of full deflection. */
 	f32 deadZone() const { return deadZone_; }
 
 private:

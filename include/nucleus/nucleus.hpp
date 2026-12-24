@@ -1,7 +1,87 @@
+/*! \file nucleus/nucleus.hpp
+\brief The umbrella header: includes every public header, and holds the reference's main page.
+
+\mainpage nucleus API reference
+
+nucleus is a render engine in C++17 for PlayStation 3 homebrew, built on
+<a href="https://ps3dev.github.io/PSL1GHT/">PSL1GHT</a>: a scene renderer on the RSX with forward
+and deferred lighting (on the SPUs too), shadows, post-processing, particles, models with
+animations, rigid body physics and audio. This reference is generated from the public headers in
+<tt>include/nucleus</tt>; the <a href="https://github.com/ps3dev/nucleus-ps3">README</a> covers
+building, the samples and measured times.
+
+Include <tt>&lt;nucleus/nucleus.hpp&gt;</tt> for everything, or the headers one by one, and link
+<tt>-lnucleus</tt> (the README lists the libraries it needs). Everything is in the namespace
+\ref nucleus.
+
+\section main_start Where to start
+
+ - \ref nucleus::Application "Application": the main loop. Derive from it, override onInit(),
+   onUpdate() and onRender(), and call run().
+ - \ref nucleus::Scene "Scene": nodes, lights, shadows and rendering;
+   \ref nucleus::Camera "Camera" looks at it.
+ - \ref nucleus::Mesh "Mesh", \ref nucleus::Primitives "Primitives", \ref nucleus::Model "Model":
+   what a node draws.
+ - \ref nucleus::Material "Material", \ref nucleus::Texture "Texture",
+   \ref nucleus::BuiltinShaders "BuiltinShaders": how it looks.
+
+\section main_examples Examples
+
+Short programs, one per topic, in <tt>examples/</tt>:
+
+ - \ref hello_cube.cpp "hello_cube": the smallest scene, a lit cube that turns.
+ - \ref input_camera.cpp "input_camera": the gamepad, a fly camera and text on the screen.
+ - \ref scene_nodes.cpp "scene_nodes": a hierarchy of nodes, a sun with a planet and its moon.
+ - \ref textures.cpp "textures": textures from code and from a PNG, tiling, and a normal map.
+ - \ref materials.cpp "materials": opaque, cut-out, glass and glowing surfaces.
+ - \ref lights_shadows.cpp "lights_shadows": a sun, a point light and a spot light, with shadows.
+ - \ref deferred_lights.cpp "deferred_lights": 100 moving point lights, lit by the SPUs.
+ - \ref sky_post.cpp "sky_post": a sky that the scene reflects, tone mapping, bloom and fog.
+ - \ref decals.cpp "decals": scorch marks and dents projected onto surfaces.
+ - \ref particles.cpp "particles": a fountain of sparks and a column of smoke, simulated on the SPUs.
+ - \ref model_animation.cpp "model_animation": a glTF model with its animations, and a skinned one.
+ - \ref physics.cpp "physics": crates to knock over, and a ray that finds what the camera looks at.
+ - \ref audio.cpp "audio": a sound that moves around the listener, effects, and music from a file.
+ - \ref custom_shader.cpp "custom_shader": a Cg shader of your own, compiled when the program starts.
+ - \ref spu_job.cpp "spu_job": an SPU program of your own, run on the job queue.
+
+\section main_topics Topics
+
+ - Input: \ref nucleus::Input "Input", \ref nucleus::FlyCameraController "FlyCameraController".
+ - Animation: \ref nucleus::AnimationPlayer "AnimationPlayer".
+ - Lights and effects: \ref nucleus::Lighting "Lighting",
+   \ref nucleus::LightingMode "LightingMode", \ref nucleus::Decal "Decal",
+   \ref nucleus::ParticleSystem "ParticleSystem", \ref nucleus::PostProcess "PostProcess".
+ - Physics: \ref nucleus::PhysicsWorld "PhysicsWorld".
+ - Sound: \ref nucleus::Audio "Audio", \ref nucleus::Sound "Sound", \ref nucleus::Music "Music".
+ - The GPU below the scene: \ref nucleus::Renderer "Renderer",
+   \ref nucleus::ShaderProgram "ShaderProgram".
+ - Your own SPU programs: \ref nucleus::SpuJobs "SpuJobs",
+   \ref nucleus::BuiltinJobs "BuiltinJobs".
+ - Measuring: debug.hpp, \ref nucleus::SceneStats "SceneStats",
+   \ref nucleus::RenderStats "RenderStats", \ref nucleus::DebugText "DebugText".
+
+\section main_conventions Conventions
+
+ - No exceptions and no RTTI: calls that can fail return a \ref nucleus::Result "Result".
+ - Two-phase lifetime: construct an object, then call its init(), create() or load(); release() or
+   the destructor gives its memory back.
+ - Objects hold pointers they were given without owning them, unless the documentation says
+   otherwise: keep what they point to alive.
+ - Memory the GPU reads may be freed only once it is done with it: after
+   \ref nucleus::Renderer::finish "Renderer::finish()", or in
+   \ref nucleus::Application::onShutdown "Application::onShutdown()".
+ - What an SPU job reads or writes must not lie on a PPU thread's stack.
+ - Column vectors, right-handed space, +Y up; angles are in radians.
+*/
+
+/*! \namespace nucleus
+\brief Everything of the engine.
+*/
+
 #ifndef NUCLEUS_NUCLEUS_HPP
 #define NUCLEUS_NUCLEUS_HPP
 
-// Umbrella header for the nucleus render engine.
 #include <nucleus/result.hpp>
 #include <nucleus/math.hpp>
 #include <nucleus/color.hpp>

@@ -43,6 +43,7 @@ samples/audio_demo/     audio: 3D sounds circling the camera, effects, reverb, s
                         (WAV and VAG)
 samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 and 1000 falling boxes,
                         balls and capsules, on the SPUs or the PPU
+examples/               short programs to learn from, one per topic (see Examples)
 ```
 
 ## Building
@@ -57,13 +58,15 @@ export PSL1GHT=$PS3DEV
 export PATH=$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin
 ```
 
-`model_demo` and `audio_demo` also need `python3`. From the repository root:
+`model_demo`, `audio_demo` and the examples also need `python3`. From the repository root:
 
 ```sh
-make             # lib/libnucleus.a and every sample
+make             # lib/libnucleus.a, the samples and the examples
 make lib         # the library only
+make examples    # the library and the examples only
 make DEBUG=1     # development build (see below)
 make install     # into $(PSL1GHT): INSTALL_DIR=<dir> installs elsewhere
+make doc         # the API reference (HTML) into docs/ (see Documentation)
 make clean
 ```
 
@@ -85,6 +88,19 @@ Each sample builds a `.self`: `make run` loads it with `ps3load`, `make pkg` bui
 for the XMB. Each shows its controls on screen and lists them at the top of its `main.cpp`.
 Under ps3run `/app_home` is not the program's directory: build paths from `argv[0]`, as
 `texture_demo` does.
+
+## Documentation
+
+The public headers in `include/nucleus` carry Doxygen comments. The reference made from them is
+published at [ps3dev.github.io/nucleus-ps3](https://ps3dev.github.io/nucleus-ps3/) by CI on every
+push to `master`. CI also fails pull requests that cause Doxygen warnings, such as a public
+declaration without a comment; to check a header change locally, build the HTML into `docs/` with:
+
+```sh
+make doc
+```
+
+Doxygen must be installed (the published reference uses Doxygen 1.18).
 
 ## Writing a game
 
@@ -185,6 +201,33 @@ Each frame, `run()`:
    fixed steps.
 
 `quit()` leaves the loop after the frame; `onShutdown()` runs before the engine shuts down.
+
+## Examples
+
+Each file in `examples/` is a program of its own that shows one part of the engine in as little
+code as possible, with comments on the why. The samples are larger and combine many features.
+
+| Example | Shows |
+|---|---|
+| [`hello_cube`](examples/hello_cube.cpp) | The smallest scene, a lit cube that turns |
+| [`input_camera`](examples/input_camera.cpp) | The gamepad, a fly camera and text on the screen |
+| [`scene_nodes`](examples/scene_nodes.cpp) | A hierarchy of nodes, a sun with a planet and its moon |
+| [`textures`](examples/textures.cpp) | Textures from code and from a PNG, tiling, and a normal map |
+| [`materials`](examples/materials.cpp) | Opaque, cut-out, glass and glowing surfaces |
+| [`lights_shadows`](examples/lights_shadows.cpp) | A sun, a point light and a spot light, with shadows |
+| [`deferred_lights`](examples/deferred_lights.cpp) | 100 moving point lights, lit by the SPUs |
+| [`sky_post`](examples/sky_post.cpp) | A sky that the scene reflects, tone mapping, bloom and fog |
+| [`decals`](examples/decals.cpp) | Scorch marks and dents projected onto surfaces |
+| [`particles`](examples/particles.cpp) | A fountain of sparks and a column of smoke, simulated on the SPUs |
+| [`model_animation`](examples/model_animation.cpp) | A glTF model with its animations, and a skinned one |
+| [`physics`](examples/physics.cpp) | Crates to knock over, and a ray that finds what the camera looks at |
+| [`audio`](examples/audio.cpp) | A sound that moves around the listener, effects, and music from a file |
+| [`custom_shader`](examples/custom_shader.cpp) | A Cg shader of your own, compiled when the program starts |
+| [`spu_job`](examples/spu_job.cpp) | An SPU program of your own, run on the job queue |
+
+`make examples` builds them all; in `examples/`, `make <name>.self` builds one and
+`make run EXAMPLE=<name>` loads it with `ps3load`. A new `.cpp` there is built without further
+changes, and gets its page in the API reference from a block in `examples/examples.dox`.
 
 ## Engine API
 

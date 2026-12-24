@@ -1,3 +1,7 @@
+/*! \file nucleus/model.hpp
+\brief Models converted from glTF.
+*/
+
 #ifndef NUCLEUS_MODEL_HPP
 #define NUCLEUS_MODEL_HPP
 
@@ -14,112 +18,238 @@ class Scene;
 class SceneNode;
 class ShaderProgram;
 
+/*! \brief The shaders a Model's materials get, and how its textures are created. */
 struct ModelOptions {
-	// Set on every lit material of the model. shader is required; lightShader nullptr: no point
-	// lights (e.g. Lit and LitPoint, or Unlit and nullptr).
+	/*! \brief Set on every lit material of the model; required (e.g. BuiltinShaders Lit, or Unlit). */
 	ShaderProgram *shader = nullptr;
+	/*! \brief The point light pass beside it (e.g. LitPoint); nullptr: no point lights. */
 	ShaderProgram *lightShader = nullptr;
-	// For materials marked unlit (glTF KHR_materials_unlit), without point lights. nullptr:
-	// they are drawn like the others.
+
+	/*! \brief For materials marked unlit (glTF KHR_materials_unlit), without point lights.
+
+	nullptr: they are drawn like the others.
+	*/
 	ShaderProgram *unlitShader = nullptr;
-	// The same three for the materials of skinned meshes: skinning shaders (e.g. LitSkinned,
-	// LitPointSkinned, UnlitSkinned). The converter gives skinned meshes materials of their
-	// own. skinnedShader nullptr: skinned meshes use the shaders above and stay in their bind
-	// pose.
+
+	/*! \brief As shader, for the materials of skinned meshes: a skinning shader (e.g. LitSkinned).
+
+	The converter gives skinned meshes materials of their own. nullptr: skinned meshes use the
+	shaders above and stay in their bind pose.
+	*/
 	ShaderProgram *skinnedShader = nullptr;
+
+	/*! \brief As lightShader, for skinned meshes (e.g. LitPointSkinned). */
 	ShaderProgram *skinnedLightShader = nullptr;
+	/*! \brief As unlitShader, for skinned meshes (e.g. UnlitSkinned). */
 	ShaderProgram *skinnedUnlitShader = nullptr;
-	// For the materials with a normal map (glTF normalTexture; the converter gives their
-	// meshes tangents), plain and skinned: normal-mapped shaders (e.g. LitNormalMap,
-	// LitPointNormalMap, LitNormalMapSkinned, LitPointNormalMapSkinned). nullptr: those
-	// materials use the shaders above and their normal maps are not used.
+
+	/*! \brief As shader, for materials with a normal map (glTF normalTexture): a normal-mapped
+	shader (e.g. LitNormalMap).
+
+	The converter gives their meshes tangents. nullptr: those materials use the shaders above and
+	their normal maps are not used.
+	*/
 	ShaderProgram *normalMapShader = nullptr;
+
+	/*! \brief As lightShader, for materials with a normal map (e.g. LitPointNormalMap). */
 	ShaderProgram *normalMapLightShader = nullptr;
+	/*! \brief As normalMapShader, for skinned meshes (e.g. LitNormalMapSkinned). */
 	ShaderProgram *skinnedNormalMapShader = nullptr;
+	/*! \brief As normalMapLightShader, for skinned meshes (e.g. LitPointNormalMapSkinned). */
 	ShaderProgram *skinnedNormalMapLightShader = nullptr;
-	// The spot light passes (Material::spotShader) beside each light shader above (e.g. LitSpot,
-	// LitSpotSkinned, LitSpotNormalMap, LitSpotNormalMapSkinned). nullptr: spot lights through
-	// the light shader.
+
+	/*! \brief The spot light pass (Material::spotShader) beside lightShader (e.g. LitSpot).
+
+	nullptr, here and in the three below: spot lights go through the light shader.
+	*/
 	ShaderProgram *spotShader = nullptr;
+
+	/*! \brief The spot light pass beside skinnedLightShader (e.g. LitSpotSkinned). */
 	ShaderProgram *skinnedSpotShader = nullptr;
+	/*! \brief The spot light pass beside normalMapLightShader (e.g. LitSpotNormalMap). */
 	ShaderProgram *normalMapSpotShader = nullptr;
+	/*! \brief The spot light pass beside skinnedNormalMapLightShader (e.g. LitSpotNormalMapSkinned). */
 	ShaderProgram *skinnedNormalMapSpotShader = nullptr;
-	// For the embedded textures: mipmaps, layout and maxAnisotropy. Filter and wrap modes come
-	// from the file (the glTF samplers).
+
+	/*! \brief For the embedded textures: mipmaps, layout and maxAnisotropy.
+
+	Filter and wrap modes come from the file (the glTF samplers).
+	*/
 	TextureOptions textureOptions;
 };
 
-// A model from a .nmdl file (made by tools/nmdlconv.py from a glTF 2.0 model): the node
-// hierarchy of the glTF scene, meshes in RSX memory, each drawn with one of the model's
-// materials, the materials' textures, and the scene's node animations. Skinned meshes follow
-// joints, which are nodes of the model: animating those nodes bends the mesh. The model owns all of
-// them; instantiate() adds it to a scene, as often as needed (the instances share the meshes,
-// materials and textures; AnimationPlayer animates one instance).
-// Release the model only after the nodes that draw it are gone and the GPU is done with it
-// (onShutdown, or after Renderer::finish).
+/*! \brief A model from a .nmdl file, made by <tt>tools/nmdlconv.py</tt> from a glTF 2.0 model.
+
+It holds the node hierarchy of the glTF scene, meshes in RSX memory, each drawn with one of the
+model's materials, the materials' textures, and the scene's node animations. Skinned meshes follow
+joints, which are nodes of the model: animating those nodes bends the mesh.
+
+The model owns all of them; instantiate() adds it to a scene, as often as needed (the instances
+share the meshes, materials and textures; AnimationPlayer animates one instance). Release the model
+only after the nodes that draw it are gone and the GPU is done with it (Application::onShutdown, or
+after Renderer::finish()).
+*/
 class Model {
 public:
-	static constexpr u32 kMaxMeshes = 4096;
-	static constexpr u32 kMaxMaterials = 1024;
-	static constexpr u32 kMaxNodes = 4096;
-	static constexpr u32 kMaxAnimations = 1024;
+	static constexpr u32 kMaxMeshes = 4096;		/*!< \brief Meshes at most. */
+	static constexpr u32 kMaxMaterials = 1024;	/*!< \brief Materials at most. */
+	static constexpr u32 kMaxNodes = 4096;		/*!< \brief Nodes at most. */
+	static constexpr u32 kMaxAnimations = 1024;	/*!< \brief Animations at most. */
+	/*! \brief Animation channels (one value of one node) at most. */
 	static constexpr u32 kMaxChannels = 16384;
-	static constexpr u32 kMaxNameLength = 31;
+	static constexpr u32 kMaxNameLength = 31;	/*!< \brief Characters in a node's or animation's name. */
 
+	/*! \brief Creates an empty object. */
 	Model() = default;
+	/*! \brief Frees everything, as release(). */
 	~Model();
 
-	Model(const Model &) = delete;
-	Model &operator=(const Model &) = delete;
+	Model(const Model &) = delete;				/*!< \brief Not copyable. */
+	Model &operator=(const Model &) = delete;	/*!< \brief Not copyable. */
 
-	// .nmdl data in memory (e.g. linked in with bin2o), 4-byte aligned; read during the call.
+	/*! \brief Creates the model from .nmdl data in memory.
+
+	\param data The file's contents (e.g. linked in with bin2o), 4-byte aligned; read during the
+	call only.
+	\param size Its size in bytes.
+	\param options The shaders and texture options.
+	\return Result::Ok, ErrInvalidArgument, ErrInvalidData, ErrOutOfMemory or ErrRsxAlloc.
+	*/
 	Result load(const void *data, u32 size, const ModelOptions &options);
-	// Reads a whole .nmdl file.
+
+	/*! \brief Reads a whole .nmdl file and creates the model from it.
+
+	\param path The file.
+	\param options The shaders and texture options.
+	\return As load(), or ErrFileRead.
+	*/
 	Result loadFile(const char *path, const ModelOptions &options);
+
+	/*! \brief Frees everything. No node may draw it, and the GPU must no longer read it. */
 	void release();
 
+	/*! \brief Returns whether a model is loaded. */
 	bool valid() const { return meshes_ != nullptr; }
+	/*! \brief Returns the number of meshes. */
 	u32 meshCount() const { return meshCount_; }
+
+	/*! \brief Returns a mesh.
+
+	\param i Its index, below meshCount().
+	\return The mesh.
+	*/
 	const Mesh &mesh(u32 i) const { return meshes_[i]; }
-	// Material of mesh i, as an index into material().
+
+	/*! \brief The material a mesh is drawn with.
+
+	\param i The mesh's index.
+	\return An index for material().
+	*/
 	u32 meshMaterial(u32 i) const { return meshMaterial_[i]; }
+
+	/*! \brief Returns the number of materials. */
 	u32 materialCount() const { return materialCount_; }
-	// Change freely, e.g. the shader or blend mode; every instance uses the change.
+
+	/*! \brief Returns a material, to be changed freely (e.g. the shader or blend mode): every
+	instance uses the change.
+
+	\param i Its index, below materialCount().
+	\return The material.
+	*/
 	Material &material(u32 i) { return materials_[i]; }
+
+	/*! \brief Returns a material.
+
+	\param i Its index, below materialCount().
+	\return The material.
+	*/
 	const Material &material(u32 i) const { return materials_[i]; }
+
+	/*! \brief Returns the number of textures. */
 	u32 textureCount() const { return textureCount_; }
+	/*! \brief Returns the vertices of all meshes together. */
 	u32 vertexCount() const;
+	/*! \brief Returns the triangles of all meshes together. */
 	u32 triangleCount() const;
 
-	// The nodes of the model, parents before their children.
+	/*! \brief Returns the number of nodes; parents come before their children. */
 	u32 nodeCount() const { return nodeCount_; }
+
+	/*! \brief Returns a node's name.
+
+	\param i Its index, below nodeCount().
+	\return The name, possibly empty.
+	*/
 	const char *nodeName(u32 i) const { return nodes_[i].name; }
-	// Index of node i's parent, -1 for a root node of the model.
+
+	/*! \brief Returns the index of a node's parent.
+
+	\param i The node's index, below nodeCount().
+	\return The parent's index, -1 for a root node of the model.
+	*/
 	s32 nodeParent(u32 i) const { return nodes_[i].parent; }
-	// The first node with this name, -1 when there is none.
+
+	/*! \brief Finds a node by its name.
+
+	\param name The name.
+	\return The index of the first node with it, -1 when there is none.
+	*/
 	s32 findNode(const char *name) const;
 
-	// Creates an instance under parent (nullptr: at the scene root) and returns its root node;
-	// move, rotate and scale that node. Below it are the model's nodes with their transforms;
-	// a node with one mesh draws it, one with several gets a child node per mesh. nodes, when
-	// given, holds nodeCount() entries and receives the scene node of every model node (e.g.
-	// nodes[findNode("Rotor")] to turn a part). nullptr when the scene's pool is full (the nodes
-	// made so far are destroyed again). Scene::destroyNode(root) removes the instance.
-	// Skinned meshes follow their joints through nodes (SceneNode::setSkin): it must stay
-	// valid while the instance is drawn. Without it they stay in their bind pose.
+	/*! \brief Creates an instance of the model in a scene.
+
+	Move, rotate and scale the node it returns. Below it are the model's nodes with their
+	transforms; a node with one mesh draws it, one with several gets a child node per mesh.
+	Scene::destroyNode on the returned node removes the instance.
+
+	Skinned meshes follow their joints through nodes (SceneNode::setSkin): it must stay valid while
+	the instance is drawn. Without it they stay in their bind pose.
+
+	\param scene The scene.
+	\param parent The node to put it under; nullptr: at the scene root.
+	\param nodes Optional: nodeCount() entries that receive the scene node of every model node (e.g.
+	nodes[findNode("Rotor")] to turn a part).
+	\return The instance's root node; nullptr when the scene's pool is full (the nodes made so far
+	are destroyed again).
+	*/
 	SceneNode *instantiate(Scene &scene, SceneNode *parent = nullptr, SceneNode **nodes = nullptr) const;
 
-	// Animations: each moves some of the model's nodes (translation, rotation, scale) over
-	// time; nodes it does not move keep their transforms.
+	/*! \brief Returns the number of animations.
+
+	Each moves some of the model's nodes (translation, rotation, scale) over time; nodes it does not
+	move keep their transforms.
+	*/
 	u32 animationCount() const { return animationCount_; }
+
+	/*! \brief Returns an animation's name.
+
+	\param i Its index, below animationCount().
+	\return The name, possibly empty.
+	*/
 	const char *animationName(u32 i) const { return animations_[i].name; }
-	// Seconds, the time of its last key.
+
+	/*! \brief Returns an animation's length: the time of its last key.
+
+	\param i Its index, below animationCount().
+	\return Seconds.
+	*/
 	f32 animationDuration(u32 i) const { return animations_[i].duration; }
-	// The first animation with this name, -1 when there is none.
+
+	/*! \brief Finds an animation by its name.
+
+	\param name The name.
+	\return The index of the first animation with it, -1 when there is none.
+	*/
 	s32 findAnimation(const char *name) const;
-	// Sets the transforms animation moves to their values at time (seconds, clamped to
-	// 0..duration) on the instance whose scene nodes are nodes (nodeCount() entries, as
-	// instantiate() fills them). AnimationPlayer does this every frame.
+
+	/*! \brief Poses an instance: sets the transforms an animation moves to their values at a time.
+
+	AnimationPlayer does this every frame.
+
+	\param animation The animation's index.
+	\param time Seconds, clamped to 0 .. animationDuration().
+	\param nodes The instance's scene nodes, nodeCount() entries, as instantiate() fills them.
+	*/
 	void applyAnimation(u32 animation, f32 time, SceneNode *const *nodes) const;
 
 private:

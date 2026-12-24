@@ -1,35 +1,38 @@
+/*! \file nucleus_sync.h
+\brief SPU side only: synchronizing SPU jobs with the GPU and with each other, without barriers.
+
+<tt>spu/Makefile</tt> puts this header's directory on the include path.
+
+A frame's jobs that the GPU must wait for: each writes its output with nucleus_put_wait(), then
+nucleus_atomic_add(counter, 1); the job that brings the counter to the number of jobs writes the
+label the GPU waits for with nucleus_write_label() (see <tt>samples/spu_demo</tt>).
+
+The functions use DMA tag #NUCLEUS_SYNC_TAG.
+*/
+
 #ifndef NUCLEUS_SYNC_H
 #define NUCLEUS_SYNC_H
-
-/*
- * SPU side only (spu/Makefile puts this directory on the include path): synchronizing SPU jobs with the GPU and with each other, without barriers.
- *
- *   nucleus_wait_label()   polls a GPU label or a word in main memory until it reaches a value
- *   nucleus_write_label()  writes a GPU label (Renderer::labelAddress), for Renderer::gpuWaitLabel
- *   nucleus_atomic_add()   adds to a word in main memory, atomically across SPUs and the PPU
- *   nucleus_put_wait()     puts data and waits until it has landed
- *
- * A frame's jobs that the GPU must wait for: each writes its output with nucleus_put_wait(), then
- * nucleus_atomic_add(counter, 1); the job that brings the counter to the number of jobs writes
- * the label the GPU waits for (see samples/spu_demo).
- *
- * They use DMA tag NUCLEUS_SYNC_TAG (not one of the job queue module's: 1, 2, 29-31).
- */
 
 #include <stdint.h>
 
 #include <spu_intrinsics.h>
 #include <spu_mfcio.h>
 
+/*! \brief The DMA tag of the functions here (not one of the job queue module's: 1, 2, 29-31). */
 #define NUCLEUS_SYNC_TAG	5
 
+/*! \brief Waits until every DMA of #NUCLEUS_SYNC_TAG has finished. */
 static inline void nucleus_sync_wait_tag(void)
 {
 	mfc_write_tag_mask(1 << NUCLEUS_SYNC_TAG);
 	mfc_read_tag_status_all();
 }
 
-/* reads the 32-bit word at ea (4-byte aligned) */
+/*! \brief Reads a 32-bit word: a GPU label, or one in main memory.
+
+\param ea Its address, 4-byte aligned.
+\return Its value.
+*/
 static inline uint32_t nucleus_read_word(uint64_t ea)
 {
 	static volatile uint32_t line[4] __attribute__((aligned(16)));
@@ -40,7 +43,14 @@ static inline uint32_t nucleus_read_word(uint64_t ea)
 	return line[(ea & 15) / 4];
 }
 
-/* writes the 32-bit word at ea (4-byte aligned) and waits until it has landed */
+/*! \brief Writes a 32-bit word and waits until it has landed.
+
+For a GPU label (nucleus::Renderer::labelAddress) that nucleus::Renderer::gpuWaitLabel waits for, or
+a word in main memory.
+
+\param ea Its address, 4-byte aligned.
+\param value What to write.
+*/
 static inline void nucleus_write_label(uint64_t ea, uint32_t value)
 {
 	static volatile uint32_t line[4] __attribute__((aligned(16)));
@@ -50,11 +60,16 @@ static inline void nucleus_write_label(uint64_t ea, uint32_t value)
 	nucleus_sync_wait_tag();
 }
 
-/*
- * Polls the label at ea until it reaches value (wrap-safe: label - value >= 0 as signed), at most
- * max_polls times, about two microseconds apart. Returns the polls made, or 0 when it gave up;
- * *last gets the label as last read (may be 0).
- */
+/*! \brief Polls a GPU label or a word in main memory until it reaches a value.
+
+It is wrap-safe (label - value >= 0 as signed); the polls are about two microseconds apart.
+
+\param ea The word's address, 4-byte aligned.
+\param value What to wait for.
+\param max_polls Polls at most.
+\param last Receives the word as last read; may be 0.
+\return The polls made, or 0 when it gave up.
+*/
 static inline uint32_t nucleus_wait_label(uint64_t ea, uint32_t value, uint32_t max_polls, uint32_t *last)
 {
 	uint32_t polls = 0, label;
@@ -76,7 +91,12 @@ static inline uint32_t nucleus_wait_label(uint64_t ea, uint32_t value, uint32_t 
 	return polls;
 }
 
-/* adds add to the 32-bit word at ea (4-byte aligned, main memory) atomically; returns it as it was */
+/*! \brief Adds to a word in main memory, atomically across the SPUs and the PPU.
+
+\param ea The 32-bit word's address, 4-byte aligned.
+\param add What to add.
+\return The word as it was before.
+*/
 static inline uint32_t nucleus_atomic_add(uint64_t ea, uint32_t add)
 {
 	static volatile uint32_t line[32] __attribute__((aligned(128)));
@@ -94,7 +114,12 @@ static inline uint32_t nucleus_atomic_add(uint64_t ea, uint32_t add)
 	return old;
 }
 
-/* puts size bytes (16-byte multiples up to 16 KB, aligned) from ls to ea and waits until done */
+/*! \brief Writes data to main memory and waits until it has landed.
+
+\param ls The data in local storage, 16-byte aligned.
+\param ea Where it goes, 16-byte aligned.
+\param size Its size: a multiple of 16 bytes, up to 16 KB.
+*/
 static inline void nucleus_put_wait(volatile void *ls, uint64_t ea, uint32_t size)
 {
 	mfc_put(ls, ea, size, NUCLEUS_SYNC_TAG, 0, 0);

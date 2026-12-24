@@ -1,3 +1,7 @@
+/*! \file nucleus/renderer.hpp
+\brief The RSX: frames, targets, state and GPU synchronization.
+*/
+
 #ifndef NUCLEUS_RENDERER_HPP
 #define NUCLEUS_RENDERER_HPP
 
@@ -11,263 +15,521 @@
 
 namespace nucleus {
 
+/*! \brief Which triangles are not drawn; counter-clockwise ones face the viewer. */
 enum class CullMode : u8 {
-	None,
-	Back,	// default: counter-clockwise triangles face the viewer
-	Front,
+	None,	/*!< \brief Draws every triangle. */
+	Back,	/*!< \brief Drops the ones that face away (the default). */
+	Front,	/*!< \brief Drops the ones that face the viewer. */
 };
 
-// Counted only in NUCLEUS_DEBUG builds (nucleus/debug.hpp); 0 otherwise.
+/*! \brief What a frame drew.
+
+Counted only in NUCLEUS_DEBUG builds (debug.hpp); 0 otherwise.
+*/
 struct RenderStats {
-	u32 drawCalls = 0;
-	u32 triangles = 0;
-	u32 vertexBinds = 0;	// draws that had to bind their vertex arrays (the rest reused them)
-	u32 textureBinds = 0;	// texture binds that reached the GPU (the rest matched the unit)
-	// NUCLEUS_DEBUG builds: time the PPU waited in the middle of the frame because the command
-	// buffer was full (RendererConfig::commandBufferSize): the GPU had yet to read what was in it.
+	u32 drawCalls = 0;		/*!< \brief Draws. */
+	u32 triangles = 0;		/*!< \brief Triangles in them. */
+	u32 vertexBinds = 0;	/*!< \brief Draws that had to bind their vertex arrays (the rest reused them). */
+	u32 textureBinds = 0;	/*!< \brief Texture binds that reached the GPU (the rest matched the unit). */
+
+	/*! \brief Time the PPU waited in the middle of the frame because the command buffer was full.
+
+	The GPU had yet to read what was in it (RendererConfig::commandBufferSize).
+	*/
 	f32 bufferWaitMs = 0.0f;
-	u32 bufferWaits = 0;	// how often it had reached the end of a part of the buffer
+	u32 bufferWaits = 0;	/*!< \brief How often it had reached the end of a part of the buffer. */
 };
 
-// How finished frames reach the screen; the display always flips in vblank (no tearing).
+/*! \brief How finished frames reach the screen; the display always flips in vblank (no tearing). */
 enum class PresentMode : u8 {
-	// Every frame is shown, in order, one per vblank at most: 60 fps on a 60 Hz display, the
-	// CPU and GPU wait when they get ahead. For games.
+	/*! \brief Every frame is shown, in order, one per vblank at most. For games.
+
+	60 fps on a 60 Hz display; the CPU and GPU wait when they get ahead.
+	*/
 	Fifo,
-	// Each vblank shows the newest finished frame; frames finished in between are never shown.
-	// The CPU and GPU run as fast as they can: for measuring frame cost, not for play (it wastes
-	// work and the frame time varies).
+
+	/*! \brief Each vblank shows the newest finished frame; frames finished in between are never
+	shown.
+
+	The CPU and GPU run as fast as they can: for measuring frame cost, not for play (it wastes work
+	and the frame time varies).
+	*/
 	Latest,
 };
 
+/*! \brief What Renderer::init allocates and how frames are shown. */
 struct RendererConfig {
-	// Main memory mapped for RSX, laid out as
-	//   [command buffer][state command buffer (64 KiB)][host heap: allocHostMemory()]
-	// It comes out of the ~200 MB the PPU heap and everything else share. Multiple of 1 MiB.
+	/*! \brief Main memory mapped for the RSX, a multiple of 1 MiB.
+
+	Laid out as command buffer, state command buffer (64 KiB) and host heap
+	(Renderer::allocHostMemory). It comes out of the about 200 MB the PPU heap and everything else
+	share.
+	*/
 	u32 hostBufferSize = 16 * 1024 * 1024;
-	u32 commandBufferSize = 0x80000;		// 512 KiB command buffer
-	PresentMode presentMode = PresentMode::Fifo;
+	u32 commandBufferSize = 0x80000;				/*!< \brief The command buffer's size, 512 KiB by default. */
+	PresentMode presentMode = PresentMode::Fifo;	/*!< \brief How finished frames reach the screen. */
 };
 
-// Owns the RSX context, the colour surfaces and the depth buffer (tiled, depth compressed,
-// with Zcull), and the flip scheduling.
-//
-// Flipping: endFrame() queues the frame's flip (gcmSetPrepareFlip) and has the GPU write a
-// label once the frame is rendered; a vblank handler flips to the next rendered frame
-// (gcmSetFlipImmediate; which one depends on the PresentMode) and the flip handler releases
-// the buffers that left the screen. Before rendering into a buffer the GPU waits until it is
-// released, so the CPU never waits for a flip directly: it waits in beginFrame() when it gets
-// kFramesInFlight frames ahead of the GPU, which in Fifo mode holds both to the display rate.
-//
-// Two-phase lifetime: construct, then init(); shutdown() (or the destructor) releases.
-// There is one RSX: create a single Renderer per process.
+/*! \brief Owns the RSX context, the colour surfaces and the depth buffer, and schedules the flips.
+
+The depth buffer is tiled and depth compressed, with Zcull.
+
+Flipping: endFrame() queues the frame's flip (gcmSetPrepareFlip) and has the GPU write a label once
+the frame is rendered; a vblank handler flips to the next rendered frame (gcmSetFlipImmediate; which
+one depends on the PresentMode) and the flip handler releases the buffers that left the screen.
+Before rendering into a buffer the GPU waits until it is released, so the CPU never waits for a flip
+directly: it waits in beginFrame() when it gets kFramesInFlight frames ahead of the GPU, which in
+Fifo mode holds both to the display rate.
+
+Two-phase lifetime: construct, then init(); shutdown() (or the destructor) releases. There is one
+RSX: create a single Renderer per process. Application has one (Application::renderer()).
+*/
 class Renderer {
 public:
-	static constexpr u32 kFrameBufferCount = 3;
-	// Frames the CPU may build ahead of the GPU. When frame N begins, the GPU has finished frame
-	// N - kFramesInFlight, so per-frame data indexed frameIndex() % kFramesInFlight is free again.
-	// Three: a split frame's second part (splitFrame) ends the GPU's queue, and with two the CPU
-	// only began frame N + 2 then, leaving the GPU without work while it was built (measured:
-	// 2 ms a frame in camera_demo's close view, DeferredSpu).
+	static constexpr u32 kFrameBufferCount = 3;	/*!< \brief Colour buffers the frames are drawn into in turn. */
+
+	/*! \brief Frames the CPU may build ahead of the GPU.
+
+	When frame N begins, the GPU has finished frame N - kFramesInFlight, so per-frame data indexed
+	frameIndex() % kFramesInFlight is free again. Three: a split frame's second part (splitFrame())
+	ends the GPU's queue, and with two the CPU only began frame N + 2 then, leaving the GPU without
+	work while it was built (measured: 2 ms a frame in camera_demo's close view, DeferredSpu).
+	*/
 	static constexpr u32 kFramesInFlight = 3;
-	static constexpr u32 kTextureUnits = 16;	// fragment texture units
-	// Tile regions (RSX has 15) for surfaces besides the frame's: acquireTile() returns a free
-	// one, or -1; releaseTile() gives it back (unbinding it is the caller's job).
+	static constexpr u32 kTextureUnits = 16;	/*!< \brief Fragment texture units. */
+
+	/*! \brief Takes a tile region for a surface besides the frame's (the RSX has 15).
+
+	\return A free region's index, or -1. Binding it is the caller's job.
+	*/
 	static s32 acquireTile();
+
+	/*! \brief Gives a tile region back; unbinding it is the caller's job.
+
+	\param tile What acquireTile() returned.
+	*/
 	static void releaseTile(s32 tile);
 
+	/*! \brief Creates an empty object. */
 	Renderer() = default;
+	/*! \brief Releases everything, as shutdown(). */
 	~Renderer();
 
-	Renderer(const Renderer &) = delete;
-	Renderer &operator=(const Renderer &) = delete;
+	Renderer(const Renderer &) = delete;			/*!< \brief Not copyable. */
+	Renderer &operator=(const Renderer &) = delete;	/*!< \brief Not copyable. */
 
+	/*! \brief Sets up the RSX, the video mode and the surfaces.
+
+	\param config Memory sizes and the present mode.
+	\return Result::Ok, ErrAlreadyInitialized, ErrInvalidArgument, ErrHostAlloc, ErrRsxInit,
+	ErrNoResolution, ErrVideoConfigure or ErrRsxAlloc.
+	*/
 	Result init(const RendererConfig &config = RendererConfig());
+
+	/*! \brief Waits for the GPU and releases everything. */
 	void shutdown();
 
-	// Waits until the GPU has finished frame frameIndex() - kFramesInFlight, binds the back
-	// buffer, applies the default state, clears colour + depth.
+	/*! \brief Starts a frame.
+
+	Waits until the GPU has finished frame frameIndex() - kFramesInFlight, binds the back buffer (or
+	the scene target), applies the default state, and clears colour and depth.
+	*/
 	void beginFrame();
-	// Queues the flip of the frame; shown at the first vblank after the GPU has rendered it.
+
+	/*! \brief Queues the flip of the frame; it is shown at the first vblank after the GPU has
+	rendered it.
+	*/
 	void endFrame();
-	// Splits the frame being built, for overlapping the GPU with work it waits for (Scene's
-	// deferred lighting on the SPUs): what was recorded so far runs at once, the rest of the
-	// frame (up to its flip) runs after the next frame's first part. The GPU then works on frame
-	// N + 1 while the SPUs work for frame N; frame N reaches the screen a frame later. The
-	// second part records into a side command buffer (host memory, kSideBufferSize, allocated at
-	// the first split; it holds one frame's rest: commands past it are dropped and logged). It
-	// starts with the default state and the main target (setMainTarget), with depth cleared:
-	// the next frame's first part draws into the depth buffer before it runs. False, and
-	// nothing changes, outside a frame, when already split or without host memory for the side
-	// buffers.
+
+	/*! \brief Splits the frame being built, for overlapping the GPU with work it waits for (Scene's
+	deferred lighting on the SPUs).
+
+	What was recorded so far runs at once, the rest of the frame (up to its flip) runs after the
+	next frame's first part. The GPU then works on frame N + 1 while the SPUs work for frame N;
+	frame N reaches the screen a frame later.
+
+	The second part records into a side command buffer (host memory, kSideBufferSize, allocated at
+	the first split; it holds one frame's rest: commands past it are dropped and logged). It starts
+	with the default state and the main target (setMainTarget()), with depth cleared: the next
+	frame's first part draws into the depth buffer before it runs.
+
+	\return False, and nothing changes, outside a frame, when already split or without host memory
+	for the side buffers.
+	*/
 	bool splitFrame();
+
+	/*! \brief Returns whether the frame being built was split. */
 	bool frameSplit() const { return split_; }
+	/*! \brief Bytes of a side command buffer (splitFrame()). */
 	static constexpr u32 kSideBufferSize = 1024 * 1024;
-	// Waits until the GPU has executed every command sent so far (a split frame's second part
-	// included), e.g. before freeing meshes or textures it may still read. Application calls it
-	// before onShutdown.
+
+	/*! \brief Waits until the GPU has executed every command sent so far (a split frame's second
+	part included).
+
+	Call it e.g. before freeing meshes or textures it may still read. Application calls it before
+	Application::onShutdown.
+	*/
 	void finish();
-	// Debug builds (make DEBUG=1): waits like finish(), then copies the last frame queued for
-	// display into out, width() x height() rows of 3 bytes (R, G, B). Outside a frame. False
-	// in release builds or when there is no frame yet.
+
+	/*! \brief Waits like finish(), then copies the last frame queued for display. Call it outside a
+	frame.
+
+	\param out Receives width() x height() pixels of 3 bytes (R, G, B), row by row.
+	\return False in builds without NUCLEUS_DEBUG, or when there is no frame yet.
+	*/
 	bool readFrame(u8 *out);
-	// GPU faults: on a graphics exception, or when a wait for the GPU runs past kGpuTimeoutUs,
-	// the renderer logs it, takes the GPU for stalled and stops waiting for it; the application
-	// then quits. Built with NUCLEUS_DEBUG_RSX (make DEBUG_RSX=1), the GPU also writes a label
-	// after every draw, and the log adds the last draw it finished and the commands it stopped
-	// at (FIFO offsets and words, to decode against the NV4097 methods).
+
+	/*! \brief Returns whether the GPU is taken for stalled.
+
+	On a graphics exception, or when a wait for the GPU runs past kGpuTimeoutUs, the renderer logs
+	it and stops waiting for the GPU; the application then quits. Built with NUCLEUS_DEBUG_RSX
+	(<tt>make DEBUG_RSX=1</tt>), the GPU also writes a label after every draw, and the log adds the
+	last draw it finished and the commands it stopped at (FIFO offsets and words, to decode against
+	the NV4097 methods).
+	*/
 	bool stalled() const { return stalled_; }
+
+	/*! \brief Microseconds a wait for the GPU may take before it counts as stalled. */
 	static constexpr u32 kGpuTimeoutUs = 3000000;
-	// Mesh::draw calls it after each draw: with NUCLEUS_DEBUG_RSX, the draw label (see above).
+
+	/*! \brief Mesh::draw calls it after each draw: writes the draw label in NUCLEUS_DEBUG_RSX
+	builds (see stalled()).
+	*/
 	void labelDraw();
 
-	// RSX-visible main memory (GCM_LOCATION_CELL, offsets from rsxAddressToOffset), for data the
-	// PPU rewrites often, such as per-frame vertices. nullptr when full or not initialized.
+	/*! \brief Allocates RSX-visible main memory, for data the PPU rewrites often, such as per-frame
+	vertices.
+
+	Its location is GCM_LOCATION_CELL; rsxAddressToOffset gives its offsets.
+
+	\param size Bytes.
+	\param alignment The address's alignment in bytes.
+	\return The memory; nullptr when full or not initialized.
+	*/
 	void *allocHostMemory(u32 size, u32 alignment = 128);
+
+	/*! \brief Frees memory of allocHostMemory(). The GPU must no longer read it.
+
+	\param ptr The memory.
+	*/
 	void freeHostMemory(void *ptr);
 
-	// Labels for synchronizing the GPU with the PPU or the SPUs: 32-bit words the GPU writes and
-	// waits for, at labelAddress(). Indices kUserLabelFirst to kUserLabelFirst + kUserLabelCount
-	// - 1 are free for the application. SPUs reach them by DMA.
+	/*! \brief The first label free for the application (see labelAddress()). */
 	static constexpr u32 kUserLabelFirst = 192;
-	static constexpr u32 kUserLabelCount = 32;
-	// Indices kEngineLabelFirst to kEngineLabelFirst + kEngineLabelCount - 1: the engine's own
-	// (Scene's deferred lighting on the SPUs).
+	static constexpr u32 kUserLabelCount = 32;	/*!< \brief How many labels are free for the application. */
+
+	/*! \brief The first of the engine's own labels (Scene's deferred lighting on the SPUs,
+	particles).
+	*/
 	static constexpr u32 kEngineLabelFirst = 160;
-	static constexpr u32 kEngineLabelCount = 32;
+	static constexpr u32 kEngineLabelCount = 32;	/*!< \brief How many labels are the engine's. */
+
+	/*! \brief A label for synchronizing the GPU with the PPU or the SPUs: a 32-bit word the GPU
+	writes and waits for.
+
+	SPUs reach it by DMA.
+
+	\param index Which one: kUserLabelFirst to kUserLabelFirst + kUserLabelCount - 1 are free for
+	the application.
+	\return Its address.
+	*/
 	volatile u32 *labelAddress(u32 index) const;
-	// Inside a frame: the GPU writes value to the label once everything before has been rendered
-	// (and the textures read).
+
+	/*! \brief Has the GPU write a label once everything before has been rendered (and the textures
+	read). Inside a frame.
+
+	\param index The label.
+	\param value What it writes.
+	*/
 	void gpuWriteLabel(u32 index, u32 value);
-	// Inside a frame: the GPU waits until the label holds value (exactly), then goes on. A label
-	// never written stalls the GPU: the renderer reports it after kGpuTimeoutUs.
+
+	/*! \brief Has the GPU wait until a label holds a value (exactly). Inside a frame.
+
+	A label never written stalls the GPU: the renderer reports it after kGpuTimeoutUs.
+
+	\param index The label.
+	\param value What it waits for.
+	*/
 	void gpuWaitLabel(u32 index, u32 value);
-	// Inside a frame: the GPU writes value to the 32-bit word at word (in host memory, from
-	// allocHostMemory, 4-byte aligned) when its command processor gets there. It does not wait
-	// for the drawing before it to finish.
+
+	/*! \brief Has the GPU write a word in main memory when its command processor gets there. Inside
+	a frame.
+
+	It does not wait for the drawing before it to finish.
+
+	\param word The word, in memory of allocHostMemory(), 4-byte aligned.
+	\param value What it writes.
+	*/
 	void gpuWriteHostWord(volatile u32 *word, u32 value);
 
-	void setClearColor(f32 r, f32 g, f32 b, f32 a = 1.0f);
-	void setClearColor(const Color &c) { clearColor_ = c.toARGB32(); }
-	u32 clearColor() const { return clearColor_; }	// 0xAARRGGBB
+	/*! \brief Sets the colour beginFrame() clears to.
 
-	// Takes effect at the next vblank.
+	\param r Red, 0 to 1.
+	\param g Green, 0 to 1.
+	\param b Blue, 0 to 1.
+	\param a Alpha, 0 to 1.
+	*/
+	void setClearColor(f32 r, f32 g, f32 b, f32 a = 1.0f);
+
+	/*! \brief Sets the colour beginFrame() clears to.
+
+	\param c The colour, clamped to [0, 1].
+	*/
+	void setClearColor(const Color &c) { clearColor_ = c.toARGB32(); }
+
+	/*! \brief Returns the clear colour as 0xAARRGGBB. */
+	u32 clearColor() const { return clearColor_; }
+
+	/*! \brief Changes how finished frames reach the screen, from the next vblank on.
+
+	\param mode The mode.
+	*/
 	void setPresentMode(PresentMode mode);
+
+	/*! \brief Returns how finished frames reach the screen. */
 	PresentMode presentMode() const;
 
-	// Applied by beginFrame() and immediately when called inside a frame.
+	/*! \brief Sets which triangles are not drawn.
+
+	Applied by beginFrame(), and immediately when called inside a frame.
+
+	\param mode The mode.
+	*/
 	void setCullMode(CullMode mode);
+
+	/*! \brief Returns which triangles are not drawn. */
 	CullMode cullMode() const { return cullMode_; }
 
-	// Limits drawing to a rectangle of the frame (pixels, origin top left), inside a frame.
-	// beginFrame() resets it to the whole frame, as does resetScissor().
+	/*! \brief Limits drawing to a rectangle of the frame. Inside a frame.
+
+	beginFrame() resets it to the whole frame, as does resetScissor().
+
+	\param x The left edge in pixels.
+	\param y The top edge in pixels.
+	\param w The width in pixels.
+	\param h The height in pixels.
+	*/
 	void setScissor(u32 x, u32 y, u32 w, u32 h);
+
+	/*! \brief Allows drawing in the whole frame again. */
 	void resetScissor() { setScissor(0, 0, width_, height_); }
-	// Zcull of the frame's depth buffer (when it has one), depth on and stencil off by default.
-	// Depth off for draws whose fragments must reach the stencil test even when they fail the
-	// depth test (z-fail); stencil on to drop whole tiles that fail the stencil cull function
-	// (rsxSetSCullControl) before they are shaded.
+
+	/*! \brief Sets Zcull of the frame's depth buffer (when it has one).
+
+	\param depth On by default. Off for draws whose fragments must reach the stencil test even when
+	they fail the depth test (z-fail).
+	\param stencil Off by default. On to drop whole tiles that fail the stencil cull function
+	(rsxSetSCullControl) before they are shaded.
+	*/
 	void setZCull(bool depth, bool stencil = false);
 
-	// Render targets, inside a frame. setRenderTarget draws into a texture made with
-	// Texture::createRenderTarget (of the frame's size), or a host memory texture of that size
-	// (Texture::createInHostMemory, pitch a multiple of 64), keeping the frame's depth buffer;
-	// setBackBufferTarget() returns to the frame. Before sampling a target drawn this frame,
-	// call invalidateTextureCache(). A target smaller than the frame (both sizes at most the
-	// frame's) is drawn at its own size: the viewport and scissor cover it until the next target
-	// change, and the depth buffer's top left corner goes with it (draw with the depth test
-	// off).
+	/*! \brief Draws into a texture, keeping the frame's depth buffer. Inside a frame.
+
+	setBackBufferTarget() returns to the frame. Before sampling a target drawn in this frame, call
+	invalidateTextureCache().
+
+	A target smaller than the frame (both sizes at most the frame's) is drawn at its own size: the
+	viewport and scissor cover it until the next target change, and the depth buffer's top left
+	corner goes with it (draw with the depth test off).
+
+	\param target A texture made with Texture::createRenderTarget, or a host memory texture of the
+	frame's size (Texture::createInHostMemory, pitch a multiple of 64).
+	*/
 	void setRenderTarget(const class Texture &target);
-	// Several targets at once (MRT, count 1 to kMaxRenderTargets): fragment program output
-	// COLORi goes to targets[i], all of one format. The RSX faults on the first draw unless the
-	// fragment program declares registers up to R(count) (it exports targets 1-3 from R2-R4; a
-	// program writing fewer outputs than count: rsx-cgc -regcount count + 1), and unless the
-	// alpha test is off.
-	static constexpr u32 kMaxRenderTargets = 4;
+	static constexpr u32 kMaxRenderTargets = 4;	/*!< \brief Targets setRenderTargets() takes at most. */
+
+	/*! \brief Draws into several targets at once (MRT). Inside a frame.
+
+	\note The RSX faults on the first draw unless the fragment program declares registers up to
+	R(count) (it exports targets 1-3 from R2-R4; a program writing fewer outputs than count: rsx-cgc
+	-regcount count + 1), and unless the alpha test is off.
+	\param targets Fragment program output COLORi goes to targets[i]; all of one format.
+	\param count 1 to kMaxRenderTargets.
+	*/
 	void setRenderTargets(const class Texture *const *targets, u32 count);
+
+	/*! \brief Draws into the frame's back buffer again. */
 	void setBackBufferTarget();
-	// Scene target (post-processing, PostProcess): a render target of the frame's size
-	// (Texture::createRenderTarget, Argb8 or Half4) that takes the frame's drawing in place of the
-	// back buffer. While one is set, beginFrame() and a split frame's second part bind it and
-	// clear only depth and stencil: its owner clears it (a Half4 target cannot be cleared with
-	// the clear command) and resolves it into the back buffer (setBackBufferTarget()) before
-	// endFrame(), or the screen shows whatever the back buffer held. The GPU waits for the back
-	// buffer to leave the screen only there, so the frame's drawing before it overlaps the
-	// frame shown. nullptr: none. Outside a frame. Dithering follows the target: off on a Half4 target (it does not apply), on
-	// otherwise.
+
+	/*! \brief Sets a target that takes the frame's drawing in place of the back buffer
+	(PostProcess). Outside a frame.
+
+	While one is set, beginFrame() and a split frame's second part bind it and clear only depth and
+	stencil: its owner clears it (a Half4 target cannot be cleared with the clear command) and
+	resolves it into the back buffer (setBackBufferTarget()) before endFrame(), or the screen shows
+	whatever the back buffer held. The GPU waits for the back buffer to leave the screen only there,
+	so the frame's drawing before it overlaps the frame shown. Dithering follows the target: off on
+	a Half4 target (it does not apply), on otherwise.
+
+	\param target A render target of the frame's size (Texture::createRenderTarget, Argb8 or Half4);
+	nullptr: none.
+	*/
 	void setSceneTarget(const class Texture *target);
+
+	/*! \brief Returns the scene target, nullptr without one. */
 	const class Texture *sceneTarget() const { return sceneTarget_; }
-	// The frame's main target: the scene target when one is set, else the back buffer. What
-	// draws into other targets (G-buffer, shadow maps) returns here.
+
+	/*! \brief Draws into the frame's main target: the scene target when one is set, else the back
+	buffer.
+
+	What draws into other targets (G-buffer, shadow maps) returns here.
+	*/
 	void setMainTarget();
-	// Whoever fills every pixel of the scene target this frame (Scene: its background where
-	// nothing was drawn) says so; its owner then need not clear it. Reset by beginFrame().
+
+	/*! \brief Tells that every pixel of the scene target is filled in this frame, so its owner need
+	not clear it.
+
+	Scene does so: it fills the background where nothing was drawn. Reset by beginFrame().
+	*/
 	void setSceneTargetCovered() { sceneCovered_ = true; }
+
+	/*! \brief Returns whether setSceneTargetCovered() was called in this frame. */
 	bool sceneTargetCovered() const { return sceneCovered_; }
-	// Whether the current colour target holds half floats (the alpha test's reference is then
-	// a half float too).
+
+	/*! \brief Returns whether the current colour target holds half floats (the alpha test's
+	reference is then a half float too).
+	*/
 	bool floatTarget() const { return floatTarget_; }
-	// Draws depth only, into a Depth24 render target of any size (a shadow map): no colour is
-	// written, the viewport and scissor cover the target, Zcull is off. Any other target, or
-	// setBackBufferTarget(), returns to the frame's size and depth buffer.
+
+	/*! \brief Draws depth only, into a shadow map: no colour is written. Inside a frame.
+
+	The viewport and scissor cover the target, Zcull is off. Any other target, or
+	setBackBufferTarget(), returns to the frame's size and depth buffer.
+
+	\param depth A Depth24 render target of any size.
+	*/
 	void setDepthTarget(const class Texture &depth);
-	// Draws only into the rectangle x, y, width x height of the current target (pixels, from the
-	// top left), e.g. one tile of a shadow map atlas. Until the next target change, which
-	// restores the target's whole area.
+
+	/*! \brief Draws only into a rectangle of the current target, e.g. one tile of a shadow map
+	atlas.
+
+	Until the next target change, which restores the target's whole area.
+
+	\param x The left edge in pixels.
+	\param y The top edge in pixels.
+	\param width The width in pixels.
+	\param height The height in pixels.
+	*/
 	void setViewport(u32 x, u32 y, u32 width, u32 height);
-	// Clears the colour of the current targets (all of them) to argb (0xAARRGGBB).
+
+	/*! \brief Clears the colour of the current targets (all of them).
+
+	\param argb The colour, 0xAARRGGBB.
+	*/
 	void clearTarget(u32 argb);
-	// Clears the current depth target (or the frame's depth buffer) to the far plane.
+
+	/*! \brief Clears the current depth target (or the frame's depth buffer) to the far plane. */
 	void clearDepth();
+
+	/*! \brief Has the GPU read texels from memory again: after drawing into a texture, or rewriting
+	one.
+	*/
 	void invalidateTextureCache();
-	// Binds the frame's depth buffer (Z24S8) to a fragment texture unit as an A8R8G8B8 texture,
-	// nearest, clamped: a = depth bits 23-16, r = 15-8, g = 7-0, b = stencil. Depth (0..1) =
-	// dot(float3(a, r, g), float3(65536, 256, 1) * 255 / 16777215). Read it only while nothing
-	// writes depth.
+
+	/*! \brief Binds the frame's depth buffer (Z24S8) as an A8R8G8B8 texture: nearest, clamped.
+
+	a = depth bits 23-16, r = 15-8, g = 7-0, b = stencil. Depth (0..1) = dot(float3(a, r, g),
+	float3(65536, 256, 1) * 255 / 16777215). Read it only while nothing writes depth.
+
+	\param unit The fragment texture unit.
+	*/
 	void bindDepthTexture(u32 unit);
 
-	// GPU timing. gpuMark(m) has the GPU record the time it reaches this point of the frame
-	// (a report timestamp, ns). gpuMs(from, to) is the time between two marks in the newest frame
-	// the GPU has finished (kFramesInFlight frames old), negative when either mark was not set in
-	// it. Marks kGpuMarkFrameStart and kGpuMarkFrameEnd are set by the renderer around the frame's
-	// work (after waiting for the back buffer, before the flip); a split frame (splitFrame) also
-	// gets kGpuMarkSplit at the end of its first part and kGpuMarkResume at the start of its
-	// second. Marks 1-6 and 10-15 are free to use (Scene uses 1-6, 10, 11, 14 and 15, PostProcess
-	// 12 and 13). Between marks of the two parts of a split frame lies the next frame's first part.
-	// gpuFrameMs() is the frame's own work, split or not; gpuIdleMs() the time the GPU had
-	// nothing to do before it began (from the end of the work before: waiting for the back
-	// buffer to leave the screen, or for commands).
-	// NUCLEUS_DEBUG builds only: otherwise gpuMark does nothing and gpuMs returns -1.
+	/*! \brief Number of GPU marks (gpuMark()).
+
+	Marks 1 to 6 and 10 to 15 are free to use; Scene uses 1 to 6, 10, 11, 14 and 15, PostProcess 12
+	and 13.
+	*/
 	static constexpr u32 kGpuMarks = 16;
+
+	/*! \brief Set by the renderer at the start of the frame's work, after waiting for the back
+	buffer.
+	*/
 	static constexpr u32 kGpuMarkFrameStart = 0;
+
+	/*! \brief Set at the end of a split frame's first part (splitFrame()). */
 	static constexpr u32 kGpuMarkSplit = 7;
-	static constexpr u32 kGpuMarkResume = 8;
+	static constexpr u32 kGpuMarkResume = 8;	/*!< \brief Set at the start of a split frame's second part. */
+	/*! \brief Set at the end of the frame's work, before the flip. */
 	static constexpr u32 kGpuMarkFrameEnd = 9;
+
+	/*! \brief Has the GPU record the time it reaches this point of the frame (a report timestamp,
+	ns).
+
+	It does nothing in builds without NUCLEUS_DEBUG.
+
+	\param mark The mark to set, below kGpuMarks.
+	*/
 	void gpuMark(u32 mark);
+
+	/*! \brief The time between two marks in the newest frame the GPU has finished (kFramesInFlight
+	frames old).
+
+	Between marks of the two parts of a split frame lies the next frame's first part.
+
+	\param from The earlier mark.
+	\param to The later mark.
+	\return Milliseconds; negative when either mark was not set in that frame, and in builds without
+	NUCLEUS_DEBUG.
+	*/
 	f32 gpuMs(u32 from, u32 to) const;
+
+	/*! \brief Returns the GPU time of the frame's own work in ms, split or not (as gpuMs()). */
 	f32 gpuFrameMs() const;
+
+	/*! \brief Returns how long the GPU had nothing to do before the frame's work began, in ms (as
+	gpuMs()).
+
+	From the end of the work before: waiting for the back buffer to leave the screen, or for
+	commands.
+	*/
 	f32 gpuIdleMs() const;
 
-	// Counters for the frame being built (reset by beginFrame) and the last completed frame.
+	/*! \brief Counts a draw in the frame's RenderStats.
+
+	\param triangles Its triangles.
+	*/
 	void addDraw([[maybe_unused]] u32 triangles) { NUCLEUS_STAT(++frameStats_.drawCalls; frameStats_.triangles += triangles); }
 
-	// Vertex arrays bound by the last Mesh::draw, as the RSX offset of the vertex data (the
-	// vertex format is fixed, so the offset identifies the bindings). Mesh::draw skips binding
-	// when it matches. Code that binds vertex arrays itself calls invalidateVertexBindings();
-	// beginFrame() does too.
+	/*! \brief Whether the vertex arrays bound last are a mesh's.
+
+	The vertex format is fixed, so the offset of the vertex data identifies the bindings; Mesh::draw
+	skips binding when it matches.
+
+	\param vertexOffset The vertex data's RSX offset.
+	\return True when they are bound.
+	*/
 	bool vertexBindingsMatch(u32 vertexOffset) const { return boundVertexOffset_ == vertexOffset; }
+
+	/*! \brief Notes which vertex arrays are bound now.
+
+	\param vertexOffset The vertex data's RSX offset.
+	*/
 	void setVertexBindings(u32 vertexOffset)
 	{
 		boundVertexOffset_ = vertexOffset;
 		NUCLEUS_STAT(++frameStats_.vertexBinds);
 	}
+
+	/*! \brief Forgets the bound vertex arrays: for code that binds vertex arrays itself.
+	beginFrame() does so too.
+	*/
 	void invalidateVertexBindings() { boundVertexOffset_ = kNoBinding; }
 
-	// Texture bound to each fragment unit by Texture::bind, as a key of texture and sampler.
-	// Code that loads a texture unit itself calls invalidateTextureBinding(unit); beginFrame()
-	// clears them all (and invalidates the GPU texture cache, so texels written between frames
-	// are seen).
+	/*! \brief Whether a texture unit holds a texture with its sampler; Texture::bind skips binding
+	then.
+
+	\param unit The fragment texture unit.
+	\param key Identifies the texture and sampler.
+	\return True when it is bound.
+	*/
 	bool textureBindingMatches(u32 unit, u64 key) const { return unit < kTextureUnits && boundTexture_[unit] == key; }
+
+	/*! \brief Notes what a texture unit holds now.
+
+	\param unit The fragment texture unit.
+	\param key Identifies the texture and sampler.
+	*/
 	void setTextureBinding(u32 unit, u64 key)
 	{
 		if (unit < kTextureUnits) {
@@ -275,19 +537,48 @@ public:
 			NUCLEUS_STAT(++frameStats_.textureBinds);
 		}
 	}
+
+	/*! \brief Forgets what a texture unit holds: for code that loads a texture unit itself.
+
+	\param unit The fragment texture unit.
+	*/
 	void invalidateTextureBinding(u32 unit) { if (unit < kTextureUnits) boundTexture_[unit] = 0; }
+
+	/*! \brief Forgets what every texture unit holds.
+
+	beginFrame() does so too (and invalidates the GPU texture cache, so texels written between
+	frames are seen).
+	*/
 	void invalidateTextureBindings() { for (u64 &k : boundTexture_) k = 0; }
+
+	/*! \brief Returns the counters of the frame being built (reset by beginFrame()). */
 	const RenderStats &frameStats() const { return frameStats_; }
+	/*! \brief Returns the counters of the last completed frame. */
 	const RenderStats &lastFrameStats() const { return lastStats_; }
 
+	/*! \brief Returns whether init() succeeded. */
 	bool initialized() const { return context_ != nullptr; }
+	/*! \brief Returns the frame's width in pixels. */
 	u32 width() const { return width_; }
+	/*! \brief Returns the frame's height in pixels. */
 	u32 height() const { return height_; }
-	// Bytes per row of the frame's colour and depth surfaces; render targets use the same.
+
+	/*! \brief Returns the bytes per row of the frame's colour and depth surfaces; render targets
+	use the same.
+	*/
 	u32 surfacePitch() const { return colorPitch_; }
+
+	/*! \brief Returns the picture's width divided by its height on the display, for
+	Camera::setPerspective.
+	*/
 	f32 aspectRatio() const { return aspect_; }
+
+	/*! \brief Returns the command buffer being recorded, for librsx calls. */
 	gcmContextData *context() const { return context_; }
-	// Number of frames ended so far; per-frame data indexes by it (N % kFramesInFlight).
+
+	/*! \brief Returns the number of frames ended so far; per-frame data indexes by it (N %
+	kFramesInFlight).
+	*/
 	u64 frameIndex() const { return frameIndex_; }
 
 private:

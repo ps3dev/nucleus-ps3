@@ -86,6 +86,10 @@ jobs:
             self="${dir}$(basename "$dir").self"
             if [ -f "$self" ]; then echo "ok      $self"; else echo "MISSING $self"; missing=1; fi
           done
+          for source in examples/*.cpp; do
+            self="${source%.cpp}.self"
+            if [ -f "$self" ]; then echo "ok      $self"; else echo "MISSING $self"; missing=1; fi
+          done
           exit $missing
 
       - name: Install
@@ -100,4 +104,5 @@ jobs:
           path: |
             install/
             samples/*/*.self
+            examples/*.self
           if-no-files-found: error

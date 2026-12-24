@@ -1,0 +1,91 @@
+/* The examples' pages in the API reference (doxygen.conf). A new example gets a block here. */
+
+/*! \example hello_cube.cpp
+The smallest scene, a lit cube that turns.
+
+See \ref nucleus::Application "Application", \ref nucleus::Scene "Scene", \ref nucleus::Material "Material", \ref nucleus::Camera "Camera".
+*/
+
+/*! \example input_camera.cpp
+The gamepad, a fly camera and text on the screen.
+
+See \ref nucleus::Input "Input", \ref nucleus::FlyCameraController "FlyCameraController", \ref nucleus::DebugText "DebugText".
+*/
+
+/*! \example scene_nodes.cpp
+A hierarchy of nodes, a sun with a planet and its moon.
+
+See \ref nucleus::SceneNode "SceneNode", \ref nucleus::PointLight "PointLight".
+*/
+
+/*! \example textures.cpp
+Textures from code and from a PNG, tiling, and a normal map.
+
+See \ref nucleus::Texture "Texture", \ref nucleus::Textures "Textures", \ref nucleus::Material "Material".
+*/
+
+/*! \example materials.cpp
+Opaque, cut-out, glass and glowing surfaces.
+
+See \ref nucleus::Material "Material", \ref nucleus::BlendMode "BlendMode".
+*/
+
+/*! \example lights_shadows.cpp
+A sun, a point light and a spot light, with shadows.
+
+See \ref nucleus::DirectionalLight "DirectionalLight", \ref nucleus::PointLight "PointLight", \ref nucleus::Scene "Scene".
+*/
+
+/*! \example deferred_lights.cpp
+100 moving point lights, lit by the SPUs.
+
+See \ref nucleus::LightingMode "LightingMode", \ref nucleus::Scene "Scene", \ref nucleus::SpuJobs "SpuJobs".
+*/
+
+/*! \example sky_post.cpp
+A sky that the scene reflects, tone mapping, bloom and fog.
+
+See \ref nucleus::PostProcess "PostProcess", \ref nucleus::Fog "Fog", \ref nucleus::Scene "Scene".
+*/
+
+/*! \example decals.cpp
+Scorch marks and dents projected onto surfaces.
+
+See \ref nucleus::Decal "Decal", \ref nucleus::Textures "Textures".
+*/
+
+/*! \example particles.cpp
+A fountain of sparks and a column of smoke, simulated on the SPUs.
+
+See \ref nucleus::ParticleSystem "ParticleSystem".
+*/
+
+/*! \example model_animation.cpp
+A glTF model with its animations, and a skinned one.
+
+See \ref nucleus::Model "Model", \ref nucleus::ModelOptions "ModelOptions", \ref nucleus::AnimationPlayer "AnimationPlayer".
+*/
+
+/*! \example physics.cpp
+Crates to knock over, and a ray that finds what the camera looks at.
+
+See \ref nucleus::PhysicsWorld "PhysicsWorld", \ref nucleus::PhysicsBody "PhysicsBody".
+*/
+
+/*! \example audio.cpp
+A sound that moves around the listener, effects, and music from a file.
+
+See \ref nucleus::Audio "Audio", \ref nucleus::Sound "Sound", \ref nucleus::Music "Music".
+*/
+
+/*! \example custom_shader.cpp
+A Cg shader of your own, compiled when the program starts.
+
+See \ref nucleus::ShaderProgram "ShaderProgram".
+*/
+
+/*! \example spu_job.cpp
+An SPU program of your own, run on the job queue.
+
+See \ref nucleus::SpuJobs "SpuJobs", \ref nucleus::SpuJob "SpuJob", \ref nucleus::SpuProgram "SpuProgram", \ref nucleus::SpuFence "SpuFence".
+*/

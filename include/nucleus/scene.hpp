@@ -1,3 +1,7 @@
+/*! \file nucleus/scene.hpp
+\brief The scene: nodes, lighting modes, shadows and rendering.
+*/
+
 #ifndef NUCLEUS_SCENE_HPP
 #define NUCLEUS_SCENE_HPP
 
@@ -27,39 +31,84 @@ class ParticleSystem;
 class Renderer;
 class ShaderProgram;
 
-// A transform in the scene hierarchy, optionally drawing a mesh with a material.
-// Nodes live in their Scene's fixed pool: create and destroy them through the Scene.
+/*! \brief A transform in the scene hierarchy, optionally drawing a mesh with a material.
+
+Nodes live in their Scene's fixed pool: create and destroy them through the Scene.
+*/
 class SceneNode {
 public:
+	/*! \brief Moves the node.
+
+	\param p Its place relative to its parent.
+	*/
 	void setPosition(const Vector3 &p) { position_ = p; dirty_ = true; }
+
+	/*! \brief Turns the node.
+
+	\param q Its rotation relative to its parent; it is normalized.
+	*/
 	void setRotation(const Quat &q) { rotation_ = normalize(q); dirty_ = true; }
+
+	/*! \brief Scales the node.
+
+	\param s The factors along its axes, relative to its parent.
+	*/
 	void setScale(const Vector3 &s) { scale_ = s; dirty_ = true; }
+
+	/*! \brief Scales the node equally along its axes.
+
+	\param s The factor, relative to its parent.
+	*/
 	void setScale(f32 s) { setScale(Vector3(s)); }
 
+	/*! \brief Returns the place relative to the parent. */
 	const Vector3 &position() const { return position_; }
+	/*! \brief Returns the rotation relative to the parent. */
 	const Quat &rotation() const { return rotation_; }
+	/*! \brief Returns the scale relative to the parent. */
 	const Vector3 &scale() const { return scale_; }
 
-	// Mesh and material are not owned; they must outlive the node's use. nullptr: draws nothing.
+	/*! \brief Sets what the node draws.
+
+	\param mesh The mesh; not owned, it must outlive the node's use. nullptr: draws nothing.
+	\param material The material; as the mesh.
+	*/
 	void setRenderable(const Mesh *mesh, const Material *material) { mesh_ = mesh; material_ = material; }
+
+	/*! \brief Returns the mesh the node draws. */
 	const Mesh *mesh() const { return mesh_; }
+	/*! \brief Returns the material the node draws with. */
 	const Material *material() const { return material_; }
 
-	// Skinning: the nodes the joints of the node's mesh refer to (MeshJoint::node indexes this
-	// array; for a Model instance, the nodes array instantiate() filled, which it sets).
-	// Kept by pointer: the array must stay valid while the node is drawn. A skinned mesh drawn
-	// with a skinning shader follows the current pose of those nodes; without the array it
-	// stays in its bind pose.
+	/*! \brief Sets the nodes the joints of the node's mesh refer to (skinning).
+
+	A skinned mesh drawn with a skinning shader follows the current pose of those nodes; without
+	them it stays in its bind pose.
+
+	\param joints MeshJoint::node indexes this array (for a Model instance, the array
+	Model::instantiate filled, which it sets). Kept by pointer: the array must stay valid while the
+	node is drawn.
+	*/
 	void setSkin(SceneNode *const *joints) { skin_ = joints; }
+
+	/*! \brief Returns the array setSkin() got. */
 	SceneNode *const *skin() const { return skin_; }
 
-	// Hidden nodes skip drawing, together with their children.
+	/*! \brief Shows or hides the node together with its children.
+
+	\param visible False: they are not drawn.
+	*/
 	void setVisible(bool visible) { visible_ = visible; }
+
+	/*! \brief Returns whether the node is shown (it may still have a hidden parent). */
 	bool visible() const { return visible_; }
 
+	/*! \brief Returns the parent, nullptr for a root node. */
 	SceneNode *parent() const { return parent_; }
 
-	// World matrix as of the last Scene::updateTransforms (Scene::render calls it).
+	/*! \brief Returns the world matrix as of the last Scene::updateTransforms (Scene::render calls
+	it).
+	*/
 	const Matrix4 &worldMatrix() const { return world_; }
 
 private:
@@ -86,247 +135,425 @@ private:
 	bool used_ = false;
 };
 
+/*! \brief What Scene::render did in its last frame.
+
+Counted and measured in NUCLEUS_DEBUG builds only (debug.hpp), except for nodes.
+
+The gpu* times are in ms, from Renderer GPU marks: of the frame the GPU finished last
+(Renderer::kFramesInFlight frames old), negative where that frame had no such pass. The spu* figures
+are DeferredSpu's, of the frame two frames back, whose jobs have finished. Lit by the SPUs, a frame
+is split (Renderer::splitFrame): its G-buffer is drawn before, the rest after the next frame's
+G-buffer; the gpu* times leave out that frame.
+*/
 struct SceneStats {
-	u32 nodes = 0;		// nodes in use
-	u32 candidates = 0;	// renderable, visible nodes tested against the frustum
-	u32 culled = 0;		// rejected by the frustum test
-	u32 drawn = 0;		// queued and drawn
-	u32 dropped = 0;	// visible but beyond the render queue (or joint palette) capacity
-	u32 skinned = 0;	// drawn draws that were skinned
-	u32 joints = 0;		// joint matrices computed for them
-	u32 lightPasses = 0;	// point lights that drew a pass (reached the view and an object)
-	u32 lightDraws = 0;		// draws in those passes
-	u32 gbufferDraws = 0;	// deferred lighting: draws in the G-buffer pass
-	u32 deferredLights = 0;	// deferred lighting: point lights drawn into the light buffer
-	u32 shadowCasters = 0;	// draws in the shadow map
-	u32 spotShadowCasters = 0;	// draws in the spot shadow maps
-	u32 spotShadows = 0;	// spot lights with a shadow map this frame
-	// GPU time of render()'s passes, ms, from Renderer GPU marks 1-6 (so of the frame the GPU
-	// finished last, kFramesInFlight frames old); negative where that frame had no such pass.
-	f32 gpuGBufferMs = -1.0f;	// G-buffer pass (DeferredSpu: with the copy into main memory)
-	f32 gpuCopyMs = -1.0f;		// DeferredSpu: the G-buffer's copy into main memory
-	f32 gpuLightsMs = -1.0f;	// deferred light pass
-	f32 gpuShadingMs = -1.0f;	// base pass, forward light passes, decals, blended objects, particles
-	f32 gpuTotalMs = -1.0f;		// all of render()'s drawing
-	f32 gpuShadowMs = -1.0f;	// the shadow maps (part of gpuShadingMs; Deferred: the spot maps in gpuGBufferMs)
-	f32 gpuLightPassesMs = -1.0f;	// the forward light passes after the base pass (part of gpuShadingMs)
-	// DeferredSpu, of the frame two frames back (whose jobs have finished): gpuLightsMs is the
-	// GPU's wait for the SPUs. Lit by the SPUs, a frame is split (Renderer::splitFrame): its
-	// G-buffer is drawn before, the rest after the next frame's G-buffer; the gpu* times leave
-	// out that frame.
-	u32 spuJobs = 0;			// light jobs
-	u32 spuTiles = 0;			// screen tiles
-	u32 spuTilesLit = 0;		// tiles with a surface and a light reaching it
-	u32 spuTileLights = 0;		// lights summed over those tiles
-	u32 spuTimeouts = 0;		// jobs that gave up waiting for the GPU
-	f32 spuMs = -1.0f;			// SPU time of the light jobs, summed over the SPUs
-	f32 spuWaitMs = -1.0f;		// SPU time spent waiting for the G-buffer (one job waits for the others)
-	f32 gpuParticlesMs = -1.0f;	// GPU time of the particle systems' quads (part of the total)
-	f32 gpuDecalsMs = -1.0f;	// GPU time of the decals (part of the total)
-	u32 decals = 0;				// decals drawn (in view)
-	u32 reliefDecals = 0;		// ... with relief, drawn into the G-buffer (in gpuGBufferMs)
-	u32 reliefDraws = 0;		// objects under those, drawn with the G-buffer's normal
-	f32 spuAoMs = -1.0f;		// SPU time of the AO jobs (setAmbientOcclusion), summed; -1: none ran
+	u32 nodes = 0;				/*!< \brief Nodes in use. */
+	u32 candidates = 0;			/*!< \brief Renderable, visible nodes tested against the frustum. */
+	u32 culled = 0;				/*!< \brief Rejected by the frustum test. */
+	u32 drawn = 0;				/*!< \brief Queued and drawn. */
+	u32 dropped = 0;			/*!< \brief Visible but beyond the render queue's (or joint palette's) capacity. */
+	u32 skinned = 0;			/*!< \brief Draws that were skinned. */
+	u32 joints = 0;				/*!< \brief Joint matrices computed for them. */
+	u32 lightPasses = 0;		/*!< \brief Point lights that drew a pass (reached the view and an object). */
+	u32 lightDraws = 0;			/*!< \brief Draws in those passes. */
+	u32 gbufferDraws = 0;		/*!< \brief Deferred lighting: draws in the G-buffer pass. */
+	u32 deferredLights = 0;		/*!< \brief Deferred lighting: point lights drawn into the light buffer. */
+	u32 shadowCasters = 0;		/*!< \brief Draws in the shadow map. */
+	u32 spotShadowCasters = 0;	/*!< \brief Draws in the spot shadow maps. */
+	u32 spotShadows = 0;		/*!< \brief Spot lights with a shadow map in this frame. */
+	f32 gpuGBufferMs = -1.0f;	/*!< \brief G-buffer pass (DeferredSpu: with the copy into main memory). */
+	f32 gpuCopyMs = -1.0f;		/*!< \brief DeferredSpu: the G-buffer's copy into main memory. */
+	f32 gpuLightsMs = -1.0f;	/*!< \brief Deferred light pass; DeferredSpu: the GPU's wait for the SPUs. */
+	/*! \brief Base pass, forward light passes, decals, blended objects, particles. */
+	f32 gpuShadingMs = -1.0f;
+	f32 gpuTotalMs = -1.0f;	/*!< \brief All of render()'s drawing. */
+	/*! \brief The shadow maps (part of gpuShadingMs; Deferred: the spot maps in gpuGBufferMs). */
+	f32 gpuShadowMs = -1.0f;
+	/*! \brief The forward light passes after the base pass (part of gpuShadingMs). */
+	f32 gpuLightPassesMs = -1.0f;
+	u32 spuJobs = 0;		/*!< \brief Light jobs. */
+	u32 spuTiles = 0;		/*!< \brief Screen tiles. */
+	u32 spuTilesLit = 0;	/*!< \brief Tiles with a surface and a light reaching it. */
+	u32 spuTileLights = 0;	/*!< \brief Lights summed over those tiles. */
+	u32 spuTimeouts = 0;	/*!< \brief Jobs that gave up waiting for the GPU. */
+	f32 spuMs = -1.0f;		/*!< \brief SPU time of the light jobs in ms, summed over the SPUs. */
+	/*! \brief SPU time spent waiting for the G-buffer, in ms (one job waits for the others). */
+	f32 spuWaitMs = -1.0f;
+	f32 gpuParticlesMs = -1.0f;	/*!< \brief The particle systems' quads (part of the total). */
+	f32 gpuDecalsMs = -1.0f;	/*!< \brief The decals (part of the total). */
+	u32 decals = 0;				/*!< \brief Decals drawn (in view). */
+	u32 reliefDecals = 0;		/*!< \brief Of them with relief, drawn into the G-buffer (in gpuGBufferMs). */
+	u32 reliefDraws = 0;		/*!< \brief Objects under those, drawn with the G-buffer's normal. */
+	/*! \brief SPU time of the AO jobs (Scene::setAmbientOcclusion) in ms, summed; -1: none ran. */
+	f32 spuAoMs = -1.0f;
 };
 
+/*! \brief How point and spot lights are drawn (Scene::setLightingMode). */
 enum class LightingMode : u8 {
-	Forward,	// point lights: one additive pass over the objects each light reaches
-	Deferred,	// point lights: summed per pixel from a G-buffer (light pre-pass)
-	// Deferred lighting on the SPUs: view distance, normal and shininess packed into one target
-	// (nucleus_gbuffer_packed.cgh), copied into main memory by the RSX; the light job
-	// (src/light_params.h) writes the light buffer there, tile by tile. The frame is split
-	// (Renderer::splitFrame): the GPU draws the next frame's G-buffer meanwhile, and the frame
-	// reaches the screen a frame later.
+	Forward,	/*!< \brief One additive pass over the objects each light reaches. */
+	Deferred,	/*!< \brief Summed per pixel from a G-buffer (light pre-pass). */
+
+	/*! \brief Deferred lighting on the SPUs.
+
+	View distance, normal and shininess are packed into one target (nucleus_gbuffer_packed.cgh),
+	copied into main memory by the RSX; the light job writes the light buffer there, tile by tile.
+	The frame is split (Renderer::splitFrame): the GPU draws the next frame's G-buffer meanwhile,
+	and the frame reaches the screen a frame later.
+	*/
 	DeferredSpu,
 };
 
 
-// Owns a fixed pool of nodes and a render queue; nothing is allocated after init().
-//
-// render(): update world matrices -> move the lights into view space -> frustum-cull bounding
-// spheres (a skinned mesh's from its joints' current positions) and compute the joint
-// matrices of skinned draws -> sort draws into layers: opaque, then alpha-tested (both by shader, material,
-// front-to-back depth), then blended (back to front only) -> base pass: draw, binding each
-// shader and material once per run; a shader that declares the ambient / directional light
-// constants gets them each frame right before it is bound; the opaque and alpha-tested layers
-// first, then the background -> point light passes (opaque and alpha-tested objects only) ->
-// decals -> the blended layer and the particles over all of it.
-//
-// Point lights (multi-pass forward): for each enabled point light whose sphere is in view, the
-// objects its sphere reaches are drawn again with their material's lightShader, blended
-// additively (ONE, ONE) with depth test LEQUAL and depth writes off, so only the surfaces the
-// base pass left visible receive light. A scissor rectangle around the light's sphere (a spot
-// light: a sphere around its cone) limits the pass to the pixels it can reach. Spot lights draw
-// with the material's spotShader. The light goes in as vertex constants, so no fragment
-// ucode is patched per light.
-//
-// Deferred lighting (LightingMode::Deferred, after initDeferred): a light pre-pass. The opaque
-// and alpha-tested draws whose material shader reads the light buffer (built-in Lit and
-// LitSkinned) first go through a G-buffer pass, with the same vertex programs: one render target
-// gets the view-space normal and the shininess, the depth buffer their depth. Each point light
-// in view then draws a full-screen quad, cut to its screen rectangle and (depth bounds test) to
-// its depth range, that lights the G-buffer's pixels and adds diffuse and specular into a light
-// buffer. The base pass (depth test LEQUAL) reads the
-// light buffer at each pixel, so it draws everything once more and each texture is read once
-// per pixel. Blended draws and materials without the light buffer stay forward: blended ones
-// get no point lights, the others get their light passes as in forward lighting. The light
-// buffer is A8R8G8B8 and holds up to twice full light; specular takes the light's mean colour.
+/*! \brief Nodes, lights and effects, and what draws them.
+
+It owns a fixed pool of nodes and a render queue; nothing is allocated after init().
+
+\code
+Scene scene;
+scene.init();
+SceneNode *node = scene.createNode();
+node->setRenderable(&mesh, &material);
+scene.lighting().directional.intensity = 1.5f;
+...
+scene.render(renderer, camera);         // in Application::onRender
+\endcode
+
+render() works in this order:
+
+ - Update the world matrices and move the lights into view space.
+ - Frustum-cull bounding spheres (a skinned mesh's from its joints' current positions) and compute
+   the joint matrices of skinned draws.
+ - Sort the draws into layers: opaque, then alpha-tested (both by shader, material, front-to-back
+   depth), then blended (back to front only).
+ - Base pass: draw, binding each shader and material once per run; a shader that declares the
+   ambient or directional light constants gets them each frame right before it is bound. The opaque
+   and alpha-tested layers first, then the background.
+ - Point light passes (opaque and alpha-tested objects only).
+ - Decals, then the blended layer and the particles over all of it.
+
+Point lights (LightingMode::Forward): for each enabled point light whose sphere is in view, the
+objects its sphere reaches are drawn again with their material's lightShader, blended additively
+(ONE, ONE) with depth test LEQUAL and depth writes off, so only the surfaces the base pass left
+visible receive light. A scissor rectangle around the light's sphere (a spot light: a sphere around
+its cone) limits the pass to the pixels it can reach. Spot lights draw with the material's
+spotShader. The light goes in as vertex constants, so no fragment ucode is patched per light.
+
+Deferred lighting (LightingMode::Deferred, after initDeferred()): a light pre-pass. The opaque and
+alpha-tested draws whose material shader reads the light buffer (built-in Lit and LitSkinned) first
+go through a G-buffer pass, with the same vertex programs: one render target gets the view-space
+normal and the shininess, the depth buffer their depth. Each point light in view then draws a
+full-screen quad, cut to its screen rectangle and (depth bounds test) to its depth range, that
+lights the G-buffer's pixels and adds diffuse and specular into a light buffer. The base pass (depth
+test LEQUAL) reads the light buffer at each pixel, so it draws everything once more and each texture
+is read once per pixel. Blended draws and materials without the light buffer stay forward: blended
+ones get no point lights, the others get their light passes as in forward lighting. The light buffer
+is A8R8G8B8 and holds up to twice full light; specular takes the light's mean colour.
+*/
 class Scene {
 public:
+	/*! \brief Creates an empty object. */
 	Scene() = default;
+	/*! \brief Releases everything, as release(). */
 	~Scene();
 
-	Scene(const Scene &) = delete;
-	Scene &operator=(const Scene &) = delete;
+	Scene(const Scene &) = delete;				/*!< \brief Not copyable. */
+	Scene &operator=(const Scene &) = delete;	/*!< \brief Not copyable. */
 
-	// Reserves the node pool, the render queue and the joint palette (the joint matrices of
-	// all skinned draws of a frame, 48 bytes each), and creates the 1 x 1 white texture bound
-	// for materials without a diffuse map.
+	/*! \brief Reserves the node pool, the render queue and the joint palette, and creates the
+	textures bound for materials without maps.
+
+	\param maxNodes Nodes at most.
+	\param maxDraws Draws per frame at most.
+	\param maxSkinJoints Joint matrices of all skinned draws of a frame at most, 48 bytes each.
+	\return Result::Ok, ErrAlreadyInitialized, ErrInvalidArgument, ErrOutOfMemory, or an error of a
+	texture or shader.
+	*/
 	Result init(u32 maxNodes = 1024, u32 maxDraws = 1024, u32 maxSkinJoints = 2048);
+
+	/*! \brief Releases everything. The GPU must no longer draw the scene. */
 	void release();
 
-	// nullptr when the pool is exhausted. parent nullptr: a root node.
+	/*! \brief Creates a node.
+
+	\param parent The node it moves with; nullptr: a root node.
+	\return The node; nullptr when the pool is exhausted.
+	*/
 	SceneNode *createNode(SceneNode *parent = nullptr);
-	// Destroys the node and all its descendants.
+
+	/*! \brief Destroys a node and all its descendants.
+
+	\param node The node.
+	*/
 	void destroyNode(SceneNode *node);
 
-	// Deferred lighting: creates the G-buffer and light buffer (render targets of the
-	// renderer's size, tiled, about 4 MB each at 960 x 1080; two tile regions) and loads the scene's own shaders for
-	// it. With jobs (initialized), also DeferredSpu's: the packed G-buffer (local, tiled: a third
-	// tile region), its copy and the light buffer the SPUs write in the renderer's host memory
-	// (about 4 MB each at 960 x 1080), and the light job, when there is room:
-	// deferredSpuReady(). The renderer's width must be a multiple of 64. jobs must outlive the
-	// scene's deferred lighting (release(), or the scene).
-	// After init(); the renderer must be initialized.
+	/*! \brief Prepares deferred lighting: creates its buffers and loads the scene's own shaders for
+	it.
+
+	The G-buffer and light buffer are render targets of the renderer's size, tiled, about 4 MB each
+	at 960 x 1080, in two tile regions. With jobs also DeferredSpu's: the packed G-buffer (local,
+	tiled: a third tile region), its copy and the light buffer the SPUs write in the renderer's host
+	memory (about 4 MB each at 960 x 1080), and the light job, when there is room:
+	deferredSpuReady(). The default RendererConfig::hostBufferSize is too small for that; 48 MB is
+	enough.
+
+	\param renderer The renderer; it must be initialized.
+	\param jobs Optional: an initialized job queue, for DeferredSpu (the renderer's width must be a
+	multiple of 64). It must outlive the scene's deferred lighting (release(), or the scene).
+	\return Result::Ok, ErrNotInitialized (init() comes first), or an error of the targets or
+	shaders.
+	*/
 	Result initDeferred(Renderer &renderer, SpuJobs *jobs = nullptr);
-	// Shadows of the directional light (DirectionalLight::castShadows): creates the shadow map,
-	// cascades (1-4) maps of size x size side by side in one depth texture in RSX memory
-	// (4 MB per cascade at 1024, in a tile region of its own when one is free; size *
-	// cascades at most 4096), and loads the shaders that draw into it. Shaders that declare
-	// shadowMap (the built-in Lit and LitSkinned) receive the shadows. After init(); the
-	// renderer must be initialized.
+
+	/*! \brief Prepares shadows of the directional light (DirectionalLight::castShadows).
+
+	Creates the shadow map, the cascades' maps side by side in one depth texture in RSX memory (4 MB
+	per cascade at 1024, in a tile region of its own when one is free), and loads the shaders that
+	draw into it. Shaders that declare shadowMap (the built-in Lit and LitSkinned) receive the
+	shadows.
+
+	\param renderer The renderer; it must be initialized.
+	\param size A cascade's width and height; size * cascades at most 4096.
+	\param cascades 1 to kMaxShadowCascades.
+	\return Result::Ok, ErrNotInitialized (init() comes first), ErrInvalidArgument, or an error of
+	the texture or shaders.
+	*/
 	Result initShadows(Renderer &renderer, u32 size = 1024, u32 cascades = 3);
-	static constexpr u32 kMaxShadowCascades = 4;
+	static constexpr u32 kMaxShadowCascades = 4;	/*!< \brief Shadow map cascades at most. */
+	/*! \brief Returns whether initShadows() succeeded. */
 	bool shadowsReady() const { return shadows_.ready; }
-	// Shadows of spot lights (PointLight::castShadows): maps (1-8) shadow maps of size x size
-	// side by side in one depth texture in RSX memory (1 MB per map at 512; size * maps at most
-	// 4096). Each frame the shadow-casting spot lights in view that cover the most of the
-	// screen get a map (the others are drawn unshadowed). Shaders that declare spotShadowMap
-	// (the built-in LitSpot family) receive the shadows; Deferred's light pass too, while
-	// DeferredSpu draws shadowed spots as forward passes. After init(); the renderer must be
-	// initialized.
+
+	/*! \brief Prepares shadows of spot lights (PointLight::castShadows).
+
+	Creates the shadow maps side by side in one depth texture in RSX memory (1 MB per map at 512).
+	Each frame the shadow-casting spot lights in view that cover the most of the screen get a map
+	(the others are drawn unshadowed). Shaders that declare spotShadowMap (the built-in LitSpot
+	family) receive the shadows; Deferred's light pass too, while DeferredSpu draws shadowed spots
+	as forward passes.
+
+	\param renderer The renderer; it must be initialized.
+	\param size A map's width and height; size * maps at most 4096.
+	\param maps 1 to kMaxSpotShadows.
+	\return Result::Ok, ErrNotInitialized (init() comes first), ErrInvalidArgument, or an error of
+	the texture or shaders.
+	*/
 	Result initSpotShadows(Renderer &renderer, u32 size = 512, u32 maps = 4);
-	static constexpr u32 kMaxSpotShadows = 8;
+	static constexpr u32 kMaxSpotShadows = 8;	/*!< \brief Spot shadow maps at most. */
+	/*! \brief Returns whether initSpotShadows() succeeded. */
 	bool spotShadowsReady() const { return spotShadows_.ready; }
+	/*! \brief Returns whether initDeferred() prepared LightingMode::DeferredSpu too. */
 	bool deferredSpuReady() const { return deferred_.spuReady; }
-	// Deferred needs initDeferred first, DeferredSpu deferredSpuReady() too (ErrNotInitialized
-	// otherwise). Takes effect at the next render().
+
+	/*! \brief Chooses how point and spot lights are drawn, from the next render() on.
+
+	\param mode Deferred needs initDeferred() first, DeferredSpu deferredSpuReady() too.
+	\return Result::Ok, or ErrNotInitialized when the mode was not prepared.
+	*/
 	Result setLightingMode(LightingMode mode);
+
+	/*! \brief Returns how point and spot lights are drawn. */
 	LightingMode lightingMode() const { return lightingMode_; }
-	// Spot lights' forward passes shade only the pixels inside the cone: each draws its cone
-	// into the stencil buffer first (on by default; off for comparing). Needs the stencil
-	// buffer, which the renderer's depth buffer has.
+
+	/*! \brief Has spot lights' forward passes shade only the pixels inside the cone.
+
+	Each draws its cone into the stencil buffer first.
+
+	\param on On by default; off for comparing.
+	*/
 	void setSpotMasks(bool on) { spotMasks_ = on; }
+
+	/*! \brief Returns whether spot lights' forward passes are masked by their cones. */
 	bool spotMasks() const { return spotMasks_ && maskReady_; }
-	// DeferredSpu: the SPUs light one pixel of each 2 x 2 block and fill in the others from the
-	// lit pixels around them, weighted by depth, for about a third of the SPU time. Off by
-	// default: fine detail in the point and spot lights' highlights (normal maps) softens, and a
-	// surface narrower than 2 pixels can take its light from the surface behind.
+
+	/*! \brief DeferredSpu: lights one pixel of each 2 x 2 block, for about a third of the SPU time.
+
+	The SPUs fill in the other pixels from the lit ones around them, weighted by depth. Fine detail
+	in the point and spot lights' highlights (normal maps) softens, and a surface narrower than 2
+	pixels can take its light from the surface behind.
+
+	\param on Off by default.
+	*/
 	void setHalfResolutionLights(bool on) { halfResLights_ = on; }
+
+	/*! \brief Returns whether the SPUs light at half resolution. */
 	bool halfResolutionLights() const { return halfResLights_; }
-	// DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
-	// NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does nothing, and the scene
-	// does not load the shaders it needs.
+
+/*! \brief DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
+
+NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does nothing, and the scene does not
+load the shaders it needs.
+*/
 #ifdef NUCLEUS_DEBUG
+	/*! \brief DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
+
+	NUCLEUS_DEBUG builds only (debug.hpp): otherwise it does nothing, and the scene does not load
+	the shaders it needs.
+
+	\param on Off by default.
+	*/
 	void setSpuLightsOnGpu(bool on) { spuLightsOnGpu_ = on; }
+
+	/*! \brief Returns whether the GPU lights DeferredSpu's G-buffer; false in builds without
+	NUCLEUS_DEBUG.
+	*/
 	bool spuLightsOnGpu() const { return spuLightsOnGpu_; }
 #else
 	void setSpuLightsOnGpu(bool) {}
 	bool spuLightsOnGpu() const { return false; }
 #endif
-	// Debugging: writes the last rendered frame's deferred lighting to files named prefix + ...
-	// (prefix a directory and name start, such as "/host_root/tmp/lights-"):
-	//   light.argb     the light buffer: width x height u32 0xAARRGGBB (big-endian), rows top
-	//                  to bottom (rgb = diffuse / 2, a = specular / 2). Lit by the SPUs, tiles
-	//                  without a surface are not written and hold an older frame's values
-	//   gbuffer.half4  DeferredSpu: the packed G-buffer the SPUs read, 8 bytes a pixel
-	//                  (shaders/nucleus_gbuffer_packed.cgh)
-	//   ao.argb        DeferredSpu with ambient occlusion: the AO buffer, width / 2 x height / 2
-	//                  u32: r, b the occlusion's complement (255: open), g the lights' share
-	//   lights.txt     DeferredSpu lit by the SPUs: "width height p00 p11 zFar", then a line
-	//                  per light as the job got it: view x y z, 1 / range^2, r g b (colour *
-	//                  intensity / 2), their mean, the cone (NucleusLight::spot: x y z w); without
-	//                  the shadowed spots (forward passes)
-	// Waits for the GPU (Renderer::finish()); outside a frame. ErrInvalidArgument when the last
-	// frame was not deferred. NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does
-	// nothing and returns ErrNotInBuild.
+	/*! \brief Debugging: writes the last rendered frame's deferred lighting to files. Outside a
+	frame.
+
+	It waits for the GPU (Renderer::finish()). The files, each named prefix and:
+
+	 - light.argb: the light buffer, width x height u32 0xAARRGGBB (big-endian), rows top to
+	   bottom (rgb = diffuse / 2, a = specular / 2). Lit by the SPUs, tiles without a surface are
+	   not written and hold an older frame's values.
+	 - gbuffer.half4: DeferredSpu's packed G-buffer the SPUs read, 8 bytes a pixel
+	   (<tt>shaders/nucleus_gbuffer_packed.cgh</tt>).
+	 - ao.argb: DeferredSpu with ambient occlusion, the AO buffer, width / 2 x height / 2 u32: r,
+	   b the occlusion's complement (255: open), g the lights' share.
+	 - lights.txt: DeferredSpu lit by the SPUs, "width height p00 p11 zFar", then a line per light
+	   as the job got it: view x y z, 1 / range^2, r g b (colour * intensity / 2), their mean, the
+	   cone (x y z w); without the shadowed spots (forward passes).
+
+	\param renderer The renderer.
+	\param prefix A directory and name start, such as "/host_root/tmp/lights-".
+	\return Result::Ok; ErrInvalidArgument when the last frame was not deferred; ErrOutOfMemory;
+	ErrFileWrite; ErrNotInBuild in builds without NUCLEUS_DEBUG (debug.hpp), where it does nothing.
+	*/
 	Result dumpLighting(Renderer &renderer, const char *prefix);
-	// Writes the last frame's shadow map (initShadows) to <prefix>shadow.z24: (size * cascades)
-	// x size u32 (big-endian), depth in the top 24 bits, rows top to bottom; and
-	// <prefix>shadow.txt: the receivers' constants (shadowX, shadowY, shadowZ, the 4 cascades,
-	// splits, fade), the light view and the first cascade's projection. As
-	// dumpLighting: outside a frame, NUCLEUS_DEBUG builds only. ErrInvalidArgument when the
-	// last frame drew no shadow map.
+
+	/*! \brief Debugging: writes the last frame's shadow map (initShadows()) to files. Outside a
+	frame.
+
+	The files, each named prefix and:
+
+	 - shadow.z24: (size * cascades) x size u32 (big-endian), depth in the top 24 bits, rows top
+	   to bottom.
+	 - shadow.txt: the receivers' constants (shadowX, shadowY, shadowZ, the 4 cascades, splits,
+	   fade), the light view and the first cascade's projection.
+
+	\param renderer The renderer.
+	\param prefix A directory and name start, as for dumpLighting().
+	\return As dumpLighting(); ErrInvalidArgument when the last frame drew no shadow map.
+	*/
 	Result dumpShadows(Renderer &renderer, const char *prefix);
 
+	/*! \brief Updates the nodes' world matrices from their transforms; render() does so too. */
 	void updateTransforms();
+
+	/*! \brief Draws the scene. Inside a frame.
+
+	\param renderer The renderer.
+	\param camera What it is seen through.
+	*/
 	void render(Renderer &renderer, const Camera &camera);
 
-	// The sky behind everything: a cube map (Texture::createCube / createCubeHalf,
-	// Textures::createSky) seen along each pixel's direction, times intensity, where the frame
-	// drew nothing; after the opaque and alpha-tested objects, before the blended ones, so it
-	// costs only what shows of it. nullptr (the default): the renderer's clear colour. The
-	// texture stays the caller's: keep it while it is set.
+	/*! \brief Sets the sky behind everything.
+
+	It is seen along each pixel's direction where the frame drew nothing; after the opaque and
+	alpha-tested objects, before the blended ones, so it costs only what shows of it.
+
+	\param cubeMap A cube map (Texture::createCube, Texture::createCubeHalf, Textures::createSky);
+	not owned: keep it while it is set. nullptr (the default): the renderer's clear colour.
+	\param intensity Times the cube map.
+	*/
 	void setSky(const Texture *cubeMap, f32 intensity = 1.0f);
+
+	/*! \brief Returns the sky's cube map, nullptr without one. */
 	const Texture *sky() const { return sky_; }
 
-	// The environment reflected by materials with an envShader (drawn instead of their shader
-	// while one is set; BuiltinShaders LitEnv and its twins): a cube map in world space (usually
-	// the sky's, in 8 bits: half-float taps cost four times as much), looked up along each
-	// pixel's mirror direction, times the material's specular colour and strength, blurred by
-	// shininess (the mip level whose texels are about as wide as the highlight; at most 2 x 2
-	// texels a face). Those shaders also take the ambient light from above and below
-	// (Lighting::ambientGround). nullptr (the default): no reflection, and every material draws
-	// with its shader. The texture stays the caller's: keep it while it is set.
+	/*! \brief Sets the environment reflected by materials with an envShader (BuiltinShaders LitEnv
+	and its twins).
+
+	They are drawn with it instead of their shader while one is set. It is looked up along each
+	pixel's mirror direction, times the material's specular colour and the strength, blurred by
+	shininess (the mip level whose texels are about as wide as the highlight; at most 2 x 2 texels a
+	face). Those shaders also take the ambient light from above and below (Lighting::ambientGround).
+
+	\param cubeMap A cube map in world space (usually the sky's, in 8 bits: half-float taps cost
+	four times as much); not owned: keep it while it is set. nullptr (the default): no reflection,
+	and every material draws with its shader.
+	\param strength Times the reflection.
+	*/
 	void setEnvironment(const Texture *cubeMap, f32 strength = 1.0f);
+
+	/*! \brief Returns the environment's cube map, nullptr without one. */
 	const Texture *environment() const { return env_; }
 
-	// Ambient occlusion, in DeferredSpu lit by the SPUs (the other modes leave it out): AO jobs
-	// on the SPUs, after the light jobs, work out at half the resolution how much of the
-	// surroundings within radius (view units) the geometry hides above each pixel's surface (12
-	// samples a pixel, from the packed G-buffer; strength scales the darkening, bias is the
-	// cosine to the normal a sample must exceed). The lit shaders multiply the ambient light and
-	// the environment's reflection by it, and the point and spot lights by direct of it (0: not
-	// at all, 1: fully; not physical, but where ambient light is weak AO shows mostly there).
-	// nullptr (the default): off.
+	/*! \brief Ambient occlusion's settings (setAmbientOcclusion()). */
 	struct AmbientOcclusion {
-		f32 radius = 1.0f;
-		f32 strength = 1.0f;
-		f32 bias = 0.05f;
+		f32 radius = 1.0f;		/*!< \brief How far around a surface geometry counts, in view units. */
+		f32 strength = 1.0f;	/*!< \brief Scales the darkening. */
+		f32 bias = 0.05f;		/*!< \brief The cosine to the normal a sample must exceed. */
+
+		/*! \brief How much of it applies to the point and spot lights: 0 not at all, 1 fully.
+
+		Not physical, but where ambient light is weak AO shows mostly there.
+		*/
 		f32 direct = 0.5f;
 	};
+
+	/*! \brief Sets ambient occlusion, in DeferredSpu lit by the SPUs (the other modes leave it
+	out).
+
+	AO jobs on the SPUs, after the light jobs, work out at half the resolution how much of the
+	surroundings the geometry hides above each pixel's surface (12 samples a pixel, from the packed
+	G-buffer). The lit shaders multiply the ambient light and the environment's reflection by it.
+
+	\param ao The settings, copied; nullptr (the default): off.
+	*/
 	void setAmbientOcclusion(const AmbientOcclusion *ao);
+
+	/*! \brief Returns whether ambient occlusion is set. */
 	bool ambientOcclusion() const { return aoOn_; }
 
-	// Particle systems the scene steps (their SPU jobs, submitted at the start of render) and
-	// draws (after the blended objects, in the order added), up to kMaxParticleSystems. Not
-	// owned: remove a system before releasing it. False when full or already added.
-	static constexpr u32 kMaxParticleSystems = 8;
+	static constexpr u32 kMaxParticleSystems = 8;	/*!< \brief Particle systems at most. */
+
+	/*! \brief Adds a particle system for the scene to step and draw.
+
+	Its SPU jobs are submitted at the start of render(); it is drawn after the blended objects, in
+	the order added.
+
+	\param system The system; not owned: remove it before releasing it.
+	\return False when full or already added.
+	*/
 	bool addParticles(ParticleSystem *system);
+
+	/*! \brief Removes a particle system.
+
+	\param system The system.
+	*/
 	void removeParticles(ParticleSystem *system);
 
-	// Decals (nucleus/decal.hpp): drawn over the lit opaque and alpha-tested objects, before the
-	// blended ones, in the order added, up to kMaxDecals. Not owned: change them freely between
-	// frames, remove one before it goes. False when full or already added.
-	static constexpr u32 kMaxDecals = 64;
+	static constexpr u32 kMaxDecals = 64;	/*!< \brief Decals at most. */
+
+	/*! \brief Adds a decal.
+
+	Decals are drawn over the lit opaque and alpha-tested objects, before the blended ones, in the
+	order added.
+
+	\param decal The decal; not owned: change it freely between frames, remove it before it goes.
+	\return False when full or already added.
+	*/
 	bool addDecal(const Decal *decal);
+
+	/*! \brief Removes a decal.
+
+	\param decal The decal.
+	*/
 	void removeDecal(const Decal *decal);
 
-	// Lights for every lit shader the scene draws; change them freely between frames.
+	/*! \brief Returns the lights for every lit shader the scene draws; change them freely between
+	frames.
+	*/
 	Lighting &lighting() { return lighting_; }
+
+	/*! \brief Returns the scene's lights. */
 	const Lighting &lighting() const { return lighting_; }
 
+	/*! \brief Returns what the last render() did. */
 	const SceneStats &stats() const { return stats_; }
+	/*! \brief Returns the size of the node pool. */
 	u32 capacity() const { return capacity_; }
 
 private:

@@ -1,13 +1,15 @@
 #---------------------------------------------------------------------------------
-# nucleus-ps3: builds lib/libnucleus.a, then the samples.
+# nucleus-ps3: builds lib/libnucleus.a, then the samples and examples.
 #
-#   make            library + samples
+#   make            library + samples + examples
 #   make lib        library only
 #   make samples    samples only (builds the library first)
+#   make examples   the short example programs only (builds the library first)
 #   make install    lib/libnucleus.a into $(PSL1GHT)/ppu/lib, include/nucleus into
 #                   $(PSL1GHT)/ppu/include, the converters (tools/*.py) into $(PSL1GHT)/bin.
 #                   INSTALL_DIR=<dir> installs elsewhere. SPU jobs build through
 #                   spu/Makefile, which finds their headers in the repository.
+#   make doc        the API reference (HTML) from the public headers, into docs/; needs Doxygen
 #   make clean
 #   make DEBUG=1       development build: GPU and PPU timing, stats, diagnostics, dumps
 #                      (NUCLEUS_DEBUG, see include/nucleus/debug.hpp)
@@ -76,15 +78,18 @@ export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					$(LIBPSL1GHT_INC) \
 					-I$(CURDIR)/$(BUILD)
 
-.PHONY: all lib samples spujobs $(BUILD) install clean $(SAMPLES)
+.PHONY: all lib samples examples spujobs $(BUILD) install doc clean $(SAMPLES)
 
-all: samples
+all: samples examples
 
 lib: $(BUILD)
 
 samples: $(SAMPLES)
 
 $(SAMPLES): lib
+	@$(MAKE) --no-print-directory -C $@
+
+examples: lib
 	@$(MAKE) --no-print-directory -C $@
 
 # SPU jobs first: the library embeds them.
@@ -110,10 +115,15 @@ install: lib
 	@# together: nmdlconv.py imports ddsconv.py from its own directory
 	@for f in tools/*.py; do cp -fv $$f $(INSTALL_DIR)/bin && chmod 755 $(INSTALL_DIR)/bin/$${f#tools/}; done
 
+doc:
+	@rm -fr docs
+	@doxygen doxygen.conf
+
 clean:
 	@echo clean ...
 	@rm -fr $(BUILD) lib
 	@for s in $(SAMPLES); do $(MAKE) --no-print-directory -C $$s clean; done
+	@$(MAKE) --no-print-directory -C examples clean
 
 #---------------------------------------------------------------------------------
 else

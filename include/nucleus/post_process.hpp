@@ -1,3 +1,7 @@
+/*! \file nucleus/post_process.hpp
+\brief Post-processing: tone mapping, bloom, fog and FXAA.
+*/
+
 #ifndef NUCLEUS_POST_PROCESS_HPP
 #define NUCLEUS_POST_PROCESS_HPP
 
@@ -13,98 +17,170 @@ namespace nucleus {
 class Camera;
 class Renderer;
 
-// Distance fog (PostProcess::setFog), in the tone-mapping pass: each pixel fades towards the fog's
-// colour by 1 - e^(-density * (distance - start)) of its distance from the camera (none before
-// start); the pixels nothing was drawn into (Scene's sky) stay as they are. The colour is color
-// times cubeMap (usually the sky's environment copy, 8 bits: Textures::SkyDesc::halfFloat) along
-// each pixel's view ray at mip level cubeLod, blurred so the fog takes the sky's colours near
-// the horizon; without a cube map color alone. Linear light, before the tone curve.
+/*! \brief Distance fog (PostProcess::setFog), applied in the tone-mapping pass.
+
+Each pixel fades towards the fog's colour by 1 - e^(-density * (distance - start)) of its distance
+from the camera (none before start); the pixels nothing was drawn into (Scene's sky) stay as they
+are. The colour is color times cubeMap (usually the sky's environment copy, 8 bits:
+Textures::SkyDesc::halfFloat) along each pixel's view ray at mip level cubeLod, blurred so the fog
+takes the sky's colours near the horizon; without a cube map color alone. Linear light, before the
+tone curve.
+*/
 struct Fog {
-	f32 start = 10.0f;
-	f32 density = 0.02f;
-	Color color = Colors::White;
-	const Texture *cubeMap = nullptr;	// not owned: keep it while the fog is set
-	f32 cubeLod = 3.0f;
+	f32 start = 10.0f;				/*!< \brief Distance from the camera at which the fog begins. */
+	f32 density = 0.02f;			/*!< \brief How quickly it thickens with the distance. */
+	Color color = Colors::White;	/*!< \brief The fog's colour, times the cube map. */
+	/*! \brief Optional cube map with the sky's colours; not owned: keep it while the fog is set. */
+	const Texture *cubeMap = nullptr;
+	f32 cubeLod = 3.0f;	/*!< \brief The cube map's mip level to read: higher is blurrier. */
 };
 
-// Post-processing: the frame is drawn into a scene target of half floats (Renderer::
-// setSceneTarget), so light adds up beyond 1 without clipping, and apply() resolves it into the
-// back buffer:
-//   tone mapping  the scene times the exposure through a tone curve: values up to the knee stay
-//                 as they are, brighter ones bend smoothly towards 1, which they reach at
-//                 knee + 8 * (1 - knee) (2.4 times full light at the default knee; each channel
-//                 on its own, so bright colours run to white), dithered to 8 bits
-//   bloom         (on by default: setBloom) the light above a threshold, blurred at half the
-//                 width and a quarter of the height, added to the scene before the tone curve:
-//                 bright lights and highlights glow
-//   fog           (optional, off by default: setFog) distance fog, in the tone-mapping pass
-//                 (0.7 ms more at 960 x 1080): it reads the depth buffer, so apply() needs the
-//                 camera
-//   FXAA          (optional, off by default: setFxaa) smooths edges in the tone-mapped image:
-//                 one more full-screen pass, through an 8-bit target of its own; about 2.4 ms
-//                 at 960 x 1080
-// Scene fills the scene target's background (the pixels it drew nothing into) with its sky or the
-// renderer's clear colour, after its opaque objects (Renderer::setSceneTargetCovered). In a frame without
-// that, the scene target is cleared after the resolve instead (a float target cannot be cleared
-// with the clear command: a full-screen quad, about 0.5 ms at 960 x 1080), so it is clear when the
-// next frame draws into it, split frames (Renderer::splitFrame) included.
-//
-// Memory: the scene target 8 bytes a pixel and FXAA's target 4 (at 960 x 1080 about 9 MB and
-// 4 MB of RSX memory), each in a tile region when one is free; bloom's two targets 0.5 MB each.
-//
-// Two-phase lifetime: construct, then init(); release() (or the destructor) gives everything
-// back and returns the renderer to drawing into the back buffer.
+/*! \brief Post-processing: the frame is drawn into a target of half floats and resolved into the
+back buffer.
+
+With the scene target (Renderer::setSceneTarget) light adds up beyond 1 without clipping; apply()
+resolves it:
+
+ - Tone mapping: the scene times the exposure through a tone curve. Values up to the knee stay as
+   they are, brighter ones bend smoothly towards 1, which they reach at knee + 8 * (1 - knee) (2.4
+   times full light at the default knee; each channel on its own, so bright colours run to white),
+   dithered to 8 bits.
+ - Bloom (on by default, setBloom()): the light above a threshold, blurred at half the width and a
+   quarter of the height, added to the scene before the tone curve: bright lights and highlights
+   glow.
+ - Fog (off by default, setFog()): distance fog, in the tone-mapping pass (0.7 ms more at 960 x
+   1080). It reads the depth buffer, so apply() needs the camera.
+ - FXAA (off by default, setFxaa()): smooths edges in the tone-mapped image. One more full-screen
+   pass, through an 8-bit target of its own; about 2.4 ms at 960 x 1080.
+
+Scene fills the scene target's background (the pixels it drew nothing into) with its sky or the
+renderer's clear colour, after its opaque objects (Renderer::setSceneTargetCovered). In a frame
+without that, the scene target is cleared after the resolve instead (a float target cannot be
+cleared with the clear command: a full-screen quad, about 0.5 ms at 960 x 1080), so it is clear when
+the next frame draws into it, split frames (Renderer::splitFrame) included.
+
+Memory: the scene target takes 8 bytes a pixel and FXAA's target 4 (at 960 x 1080 about 9 MB and 4
+MB of RSX memory), each in a tile region when one is free; bloom's two targets 0.5 MB each.
+
+Two-phase lifetime: construct, then init(); release() (or the destructor) gives everything back and
+returns the renderer to drawing into the back buffer.
+*/
 class PostProcess {
 public:
+	/*! \brief Creates an empty object. */
 	PostProcess() = default;
+	/*! \brief Gives everything back, as release(). */
 	~PostProcess();
 
-	PostProcess(const PostProcess &) = delete;
-	PostProcess &operator=(const PostProcess &) = delete;
+	PostProcess(const PostProcess &) = delete;				/*!< \brief Not copyable. */
+	PostProcess &operator=(const PostProcess &) = delete;	/*!< \brief Not copyable. */
 
-	// Creates the targets and loads the shaders, then enables post-processing (setEnabled).
-	// The renderer must be initialized and must outlive this object's use. Outside a frame.
+	/*! \brief Creates the targets, loads the shaders and enables post-processing. Call it outside a
+	frame.
+
+	\param renderer The renderer; it must be initialized and must outlive this object's use.
+	\return Result::Ok, ErrNotInitialized (the renderer), or an error of the targets or shaders.
+	*/
 	Result init(Renderer &renderer);
+
+	/*! \brief Gives everything back and returns the renderer to the back buffer. */
 	void release();
+	/*! \brief Returns whether init() succeeded. */
 	bool ready() const { return ready_; }
 
-	// Off: the frame goes straight into the back buffer, as without post-processing, and
-	// apply() does nothing. Outside a frame (it sets the renderer's scene target).
+	/*! \brief Turns post-processing on or off. Call it outside a frame: it sets the renderer's
+	scene target.
+
+	\param on False: the frame goes straight into the back buffer, and apply() does nothing.
+	*/
 	void setEnabled(bool on);
+
+	/*! \brief Returns whether post-processing is on. */
 	bool enabled() const { return enabled_; }
+
+	/*! \brief Turns bloom on or off.
+
+	\param on True (the default): bright light glows.
+	*/
 	void setBloom(bool on) { bloom_ = on; }
+
+	/*! \brief Returns whether bloom is on. */
 	bool bloom() const { return bloom_; }
-	// The scene's light glows where its luma exceeds the threshold (default 1: full light), by
-	// the excess; intensity scales the glow added back (default 0.5).
+
+	/*! \brief Sets how bright light must be to glow.
+
+	\param threshold The luma above which it glows, by the excess (default 1: full light).
+	*/
 	void setBloomThreshold(f32 threshold) { bloomThreshold_ = threshold > 0.0f ? threshold : 0.0f; }
+
+	/*! \brief Returns the luma above which light glows. */
 	f32 bloomThreshold() const { return bloomThreshold_; }
+
+	/*! \brief Sets how strong the glow is.
+
+	\param intensity Scales the glow added back (default 0.5).
+	*/
 	void setBloomIntensity(f32 intensity) { bloomIntensity_ = intensity > 0.0f ? intensity : 0.0f; }
+
+	/*! \brief Returns the glow's strength. */
 	f32 bloomIntensity() const { return bloomIntensity_; }
+
+	/*! \brief Turns the anti-aliasing pass on or off.
+
+	\param on True: edges are smoothed (default: off).
+	*/
 	void setFxaa(bool on) { fxaa_ = on; }
+
+	/*! \brief Returns whether the anti-aliasing pass is on. */
 	bool fxaa() const { return fxaa_; }
-	// Distance fog (see Fog), copied; nullptr: none (the default). It needs the frame's camera,
-	// passed to apply().
+
+	/*! \brief Sets or removes the distance fog. It needs the frame's camera, passed to apply().
+
+	\param fog The fog, copied; nullptr: none (the default).
+	*/
 	void setFog(const Fog *fog);
+
+	/*! \brief Returns the fog, or nullptr without one. */
 	const Fog *fog() const { return fogOn_ ? &fog_ : nullptr; }
-	// The scene's light is multiplied by exposure (default 1) before the tone curve.
+
+	/*! \brief Sets the exposure.
+
+	\param exposure Multiplies the scene's light before the tone curve (default 1).
+	*/
 	void setExposure(f32 exposure) { exposure_ = exposure > 0.0f ? exposure : 0.0f; }
+
+	/*! \brief Returns the exposure. */
 	f32 exposure() const { return exposure_; }
-	// Where the tone curve starts to bend, 0 to 1 (default 0.8): values below it are kept, 1
-	// clips at 1 as drawing into the back buffer does.
+
+	/*! \brief Sets where the tone curve starts to bend.
+
+	\param knee 0 to 1 (default 0.8): values below it are kept. 1 clips at 1, as drawing into the
+	back buffer does.
+	*/
 	void setKnee(f32 knee) { knee_ = knee < 0.0f ? 0.0f : knee > 1.0f ? 1.0f : knee; }
+
+	/*! \brief Returns where the tone curve starts to bend. */
 	f32 knee() const { return knee_; }
 
-	// Inside a frame, once everything that belongs to the scene is drawn: resolves the scene
-	// target into the back buffer and leaves the back buffer bound, for overlays such as
-	// DebugText, with depth test and writes back on (LESS) and blending off. camera: the one the
-	// frame was drawn with, for the fog (none without it).
+	/*! \brief Resolves the scene target into the back buffer.
+
+	Call it inside a frame, once everything that belongs to the scene is drawn. It leaves the back
+	buffer bound, for overlays such as DebugText, with depth test and writes back on (LESS) and
+	blending off.
+
+	\param renderer The renderer given to init().
+	\param camera The camera the frame was drawn with, for the fog (none without it).
+	*/
 	void apply(Renderer &renderer, const Camera *camera = nullptr);
 
-	// GPU time of apply() in the newest frame the GPU has finished (Renderer::gpuMs), ms;
-	// negative without one. Debug builds only (NUCLEUS_DEBUG).
+	/*! \brief GPU time of apply() in the newest frame the GPU has finished (Renderer::gpuMs).
+
+	\param renderer The renderer given to init().
+	\return Milliseconds; negative without a finished frame and in builds without NUCLEUS_DEBUG.
+	*/
 	f32 gpuMs(const Renderer &renderer) const;
-	static constexpr u32 kGpuMarkStart = 12;	// Renderer GPU marks
-	static constexpr u32 kGpuMarkEnd = 13;
+	static constexpr u32 kGpuMarkStart = 12;	/*!< \brief Renderer GPU mark at the start of apply(). */
+	static constexpr u32 kGpuMarkEnd = 13;		/*!< \brief Renderer GPU mark at the end of apply(). */
 
 private:
 	struct Pass {
