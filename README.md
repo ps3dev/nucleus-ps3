@@ -756,6 +756,7 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   | wall, 120 bricks | 319 | 0.6 ms (2.3) | 0.3 ms (1.6) | 1.2 ms (5.5) |
   | pyramid, 120 boxes | 225 | 0.3 ms (1.7) | 0.1 ms (1.1) | 0.6 ms (4.2) |
   | rain, 512 boxes and balls | 1277 | 5.0 ms (6.2) | 2.7 ms (3.5) | 10.8 ms (15.7) |
+  | capsules, 512 with boxes and balls | 1422 | 3.0 ms (5.5) | 1.5 ms (3.2) | 7.7 ms (13.9) |
   | storm, 1000 boxes and balls | 2523 | 8.7 ms (12.7) | 4.1 ms (6.7) | not measured |
 
   Rain and storm fall asleep only towards the end or after it, and differ a little from build to
