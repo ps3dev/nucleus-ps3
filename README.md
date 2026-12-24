@@ -743,6 +743,10 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met in the last 
   | rain, 512 boxes and balls | 1283 | 8.9 ms (10.5) | 4.5 ms (5.7) | 18.7 ms (23.3) |
 
   With the jobs a step takes the PPU 0.1 to 0.2 ms on average.
+- Beside `DeferredSpu`: camera_demo's close view, its heaviest, keeps 60 Hz with 512 bodies
+  simulated out of sight (10.9 ms of SPU time a step). But there the step isn't finished when the
+  next one wants its result: the PPU waits 5.8 ms per frame for it. `--bench --boxes` (debug
+  builds) measures it, and then also draws 24 crates in view, which takes the frame past 16.7 ms.
 - Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
   in a step can pass through another.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

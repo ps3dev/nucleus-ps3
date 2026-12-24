@@ -34,6 +34,10 @@
 //   on a second queue of n SPUs (1-5) beside the lights'. The tour runs deferred-spu only, and
 //   raises the load from 0 in steps of 2.5 ms of SPU time per frame, printing for each how many
 //   frames found the last frame's load unfinished ("late": those add none).
+//   --boxes: physics beside the lights (PhysicsWorld, on a second queue): 24 crates in front of the
+//   row, and 512 boxes and balls in a pit far out of view. With --bench the tour runs
+//   deferred-spu only, each view first without physics, then with it (kBoxLines perf lines, while
+//   the pit fills), then with the crates drawn too.
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
 //   --no-spot-shadows: the spot lights without their shadows.
@@ -167,6 +171,7 @@ public:
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
 	void setBenchOnly(const char *name) { benchOnly_ = name; }
 	void setSpuLoad(u32 spus) { loadSpus_ = std::min(spus, 5u); }
+	void setBoxes() { boxes_ = true; }
 	void setBenchDump() { benchDump_ = true; }
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
@@ -517,7 +522,7 @@ protected:
 			r = Textures::createGrid(fenceTex_, 128, 128, 32, 7, Color(0.0f, 0.0f, 0.0f, 0.0f),
 									 Color(0.75f, 0.6f, 0.45f, 1.0f), colorOptions_);
 		if (ok(r))
-			r = scene_.init(512, 512);
+			r = scene_.init(512, 512);	// with room for the crates of --boxes
 		// The SPU job queue for deferred lighting on the SPUs; without it the scene leaves that
 		// mode out.
 		if (ok(r) && !ok(jobs_.init()))
@@ -607,6 +612,8 @@ protected:
 		}
 		if (bench_ && loadSpus_ && !ok(initLoad()))
 			printf("camera_demo: no SPU load\n");
+		if (boxes_ && !ok(initBoxes()))
+			printf("camera_demo: no boxes\n");
 		applyAo();
 		if (!ok(initDecals()))
 			printf("camera_demo: no decals\n");
@@ -685,7 +692,8 @@ protected:
 		benchStop_ = stop;
 		camera_.lookAt(benchStop(stop).eye, benchStop(stop).target);
 		loadStep_ = 0;
-		setBenchMode(loadMemory_ ? kBenchModes - 1 : 0);
+		setBoxStep(0);
+		setBenchMode(loadMemory_ || world_.valid() ? kBenchModes - 1 : 0);
 	}
 	void setBenchMode(u32 step)
 	{
@@ -698,12 +706,19 @@ protected:
 	}
 	void benchLine(f32 gpuMs, f32 postMs)
 	{
-		if (!bench_ || benchStep_ >= kBenchModes || ++benchLines_ < kBenchLines)
+		const u32 lines = world_.valid() && boxStep_ == 1 ? kBoxLines : kBenchLines;
+		if (!bench_ || benchStep_ >= kBenchModes || ++benchLines_ < lines)
 			return;
 		printf("bench: %s %s gpu %.2f post %.2f\n", benchStop(benchStop_).name, modeName(), gpuMs, postMs);
 		if (loadMemory_ && loadStep_ < kLoadSteps) {	// the same view with more load
 			++loadStep_;
 			benchLines_ = kBenchLines - 1;
+			perfSettle_ = kLoadSettle;
+			return;
+		}
+		if (world_.valid() && boxStep_ < 2) {	// the same view with physics, then with crates
+			setBoxStep(boxStep_ + 1);
+			benchLines_ = 0;
 			perfSettle_ = kLoadSettle;
 			return;
 		}
@@ -733,6 +748,71 @@ protected:
 			printf("bench: done\n");
 			quit();
 		}
+	}
+
+	// --boxes: the world, its queue beside the lights', the crates' nodes.
+	Result initBoxes()
+	{
+		if (!jobs_.ready())
+			return Result::ErrNotInitialized;
+		Result r = boxQueue_.init(jobs_, SpuJobsConfig());
+		if (!ok(r))
+			return r;
+		PhysicsConfig config;
+		config.maxPairs = 6144;
+		config.jobs = &boxQueue_;
+		r = world_.init(config);
+		if (!ok(r))
+			return r;
+		constexpr f32 kFloor = -1.0f, kPitX = 100.0f, kPit = 7.0f;
+		world_.add(PhysicsBody::plane(Vector3(0.0f, 1.0f, 0.0f), Point3(0.0f, kFloor, 0.0f)));
+		for (u32 i = 0; i < 4; ++i) {
+			const f32 side = (i % 2 ? 1.0f : -1.0f) * (kPit + 0.25f);
+			PhysicsBody wall = PhysicsBody::box(i < 2 ? Vector3(0.25f, 1.5f, kPit + 0.5f) : Vector3(kPit + 0.5f, 1.5f, 0.25f), 0.0f);
+			wall.position = Point3(kPitX + (i < 2 ? side : 0.0f), kFloor + 1.5f, i < 2 ? 0.0f : side);
+			world_.add(wall);
+		}
+		u32 seed = 11, missing = 0;
+		auto random = [&seed](f32 from, f32 to) {
+			seed = seed * 1664525u + 1013904223u;
+			return from + (to - from) * static_cast<f32>(seed >> 8) / 16777216.0f;
+		};
+		for (u32 i = 0; i < 512; ++i) {
+			const f32 a = random(0.25f, 0.45f), b = random(0.25f, 0.45f), c = random(0.25f, 0.45f);
+			PhysicsBody body = i % 4 == 0 ? PhysicsBody::sphere(a, 200.0f) : PhysicsBody::box(Vector3(a, b, c), 200.0f);
+			body.position = Point3(kPitX - 6.0f + 1.7f * static_cast<f32>(i % 8), kFloor + 1.0f + 1.3f * static_cast<f32>(i / 64),
+								   -6.0f + 1.7f * static_cast<f32>(i / 8 % 8));
+			body.rotation = Quat(random(-1.0f, 1.0f), random(-1.0f, 1.0f), random(-1.0f, 1.0f), 1.0f);
+			missing += world_.add(body) == kNoBody;
+		}
+		for (u32 i = 0; i < kCrates; ++i) {
+			SceneNode *node = scene_.createNode();
+			if (!node)
+				return Result::ErrOutOfMemory;
+			node->setRenderable(&meshes_[MeshCube], &warmMat_);
+			node->setScale(0.5f);
+			crates_[i] = node;
+			PhysicsBody body = PhysicsBody::box(Vector3(0.25f), 100.0f);
+			body.position = Point3(0.9f + 0.7f * static_cast<f32>(i % 4) + random(-0.08f, 0.08f),
+								   kFloor + 0.3f + 0.8f * static_cast<f32>(i / 8), -2.6f + 0.8f * static_cast<f32>(i / 4 % 2) + random(-0.08f, 0.08f));
+			body.rotation = Quat::rotationY(random(-0.5f, 0.5f));
+			body.node = node;
+			missing += world_.add(body) == kNoBody;
+		}
+		return missing ? Result::ErrOutOfMemory : Result::Ok;
+	}
+	void releaseBoxes()
+	{
+		world_.release();	// waits for its jobs
+		boxQueue_.release();
+	}
+	// 0: without physics, 1: with it, unseen, 2: with the crates drawn.
+	void setBoxStep(u32 step)
+	{
+		boxStep_ = step;
+		for (SceneNode *crate : crates_)
+			if (crate)
+				crate->setVisible(step == 2);
 	}
 
 	// --spu-load: the queue beside the lights', and the jobs of the heaviest step.
@@ -796,6 +876,7 @@ protected:
 	void onShutdown() override
 	{
 		releaseLoad();	// before the queue it shares SPUs with
+		releaseBoxes();
 		post_.release();
 		music_.close();
 		audio_.release();	// before the scene (its voices follow nodes) and the sounds
@@ -830,6 +911,20 @@ protected:
 		lit_.release();
 		unlit_.release();
 		unlitSoft_.release();
+	}
+
+	void onFixedUpdate(f32 dt) override
+	{
+		if (!boxStep_)
+			return;
+		world_.step(dt);	// does nothing without init
+		const PhysicsStats &p = world_.stats();
+		++perf_.steps;
+		perf_.physics += p.spuMs;
+		perf_.physicsMax = std::max(perf_.physicsMax, p.spuMs);
+		perf_.physicsPpu += p.ppuMs;
+		perf_.physicsWait += p.waitMs;
+		perf_.physicsWaitMax = std::max(perf_.physicsWaitMax, p.waitMs);
 	}
 
 	void onUpdate(f32 dt) override
@@ -1057,6 +1152,8 @@ protected:
 			--perfSettle_;
 			perf_.load = 0.0f;	// submitLoad() counts these frames too
 			perf_.loadLate = 0;
+			perf_.steps = 0;	// and onFixedUpdate()
+			perf_.physics = perf_.physicsMax = perf_.physicsPpu = perf_.physicsWait = perf_.physicsWaitMax = 0.0f;
 			return;
 		}
 		const SceneStats &st = scene_.stats();
@@ -1105,14 +1202,24 @@ protected:
 				   "waited for the lights %.2f\n",
 				   loadStep_ * kLoadJobsPerStep * (kLoadJobTicks / 79800.0f), loadSpus_, perf_.load / n, perf_.loadLate,
 				   perf_.frames, perf_.frame / n, perf_.frameMax, perf_.lights / n);
+		if (world_.valid()) {
+			const f32 steps = perf_.steps ? static_cast<f32>(perf_.steps) : 1.0f;
+			const PhysicsStats &p = world_.stats();
+			printf("perf: physics %s: %u steps, %u contacts: spu %.2f ms a step (max %.2f), ppu %.2f, of it waiting %.2f (max "
+				   "%.2f); frame %.2f max %.2f, GPU waited for the lights %.2f\n",
+				   boxStep_ == 0 ? "off" : boxStep_ == 1 ? "unseen" : "with crates", perf_.steps, p.contacts, perf_.physics / steps,
+				   perf_.physicsMax, perf_.physicsPpu / steps, perf_.physicsWait / steps, perf_.physicsWaitMax, perf_.frame / n,
+				   perf_.frameMax, perf_.lights / n);
+		}
 		const f32 gpuMs = perf_.total / n;
 		const f32 postMs = perf_.post / n;
 		perf_ = Perf{};
 		benchLine(gpuMs, postMs);
 	}
 
-	void onRender(f32) override
+	void onRender(f32 alpha) override
 	{
+		world_.updateNodes(alpha);
 		submitLoad();
 		scene_.render(renderer(), camera_);
 		post_.apply(renderer(), &camera_);	// the overlay below goes on top, untouched
@@ -1574,6 +1681,14 @@ private:
 	void *loadMemory_ = nullptr;	// the ticks the jobs took (a line of its own), the jobs
 	volatile u32 *loadTicks_ = nullptr;
 	const SpuJob *loadJobs_[kLoadJobsMax] = {};
+	// --boxes
+	static constexpr u32 kCrates = 24;
+	static constexpr u32 kBoxLines = 4;		// perf lines with physics unseen
+	bool boxes_ = false;
+	u32 boxStep_ = 2;
+	SpuJobs boxQueue_;
+	PhysicsWorld world_;
+	SceneNode *crates_[kCrates] = {};
 	ParticleSystem sparks_;
 	ParticleSystem smoke_;
 	ParticleSystem mist_;
@@ -1603,6 +1718,8 @@ private:
 		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0, decals = 0;
 		f32 load = 0, frameMax = 0;
 		u32 loadLate = 0;
+		f32 physics = 0, physicsMax = 0, physicsPpu = 0, physicsWait = 0, physicsWaitMax = 0;
+		u32 steps = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1649,6 +1766,8 @@ int main(int argc, const char **argv)
 			demo.setBenchOnly(argv[++i]);
 		else if (strcmp(argv[i], "--spu-load") == 0 && i + 1 < argc)
 			demo.setSpuLoad(static_cast<u32>(atoi(argv[++i])));
+		else if (strcmp(argv[i], "--boxes") == 0)
+			demo.setBoxes();
 		else if (strcmp(argv[i], "--dxt") == 0)
 			demo.setCompressed();
 		else if (strcmp(argv[i], "--no-spots") == 0)
