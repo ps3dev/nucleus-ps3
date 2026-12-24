@@ -108,7 +108,9 @@ struct PhysicsStats {
 	f32 ppuMs = -1.0f;		// step()'s time, waiting for the SPUs included
 	f32 waitMs = -1.0f;		// waiting for the SPUs: two steps were unfinished
 	f32 spuMs = -1.0f;		// the jobs' SPU time, summed
-	f32 solveMs = -1.0f;	// of it, the solver's: one job
+	f32 pairsMs = -1.0f;	// of it: finding the pairs
+	f32 contactsMs = -1.0f;	// ... their contacts
+	f32 solveMs = -1.0f;	// ... solving them: one job
 };
 
 class PhysicsWorld {

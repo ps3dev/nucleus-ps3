@@ -63,13 +63,22 @@ typedef struct PhysPose {
 #define PHYS_BODY_PLACED	4	/* put somewhere else since the last step */
 #define PHYS_BODY_ASLEEP	8
 
-/* a body's bounds, grown by the contact margin: 32 bytes */
+/* a body's bounds, grown by the contact margin */
 typedef struct PhysBounds {
 	float min[3];
 	uint32_t movable;		/* PHYS_BOUNDS_* */
 	float max[3];
-	uint32_t pad;
-} __attribute__((aligned(16))) PhysBounds;
+} PhysBounds;
+
+/* four floats or integers, in one register where there are such */
+typedef float PhysF4 __attribute__((vector_size(16)));
+typedef int32_t PhysI4 __attribute__((vector_size(16)));
+
+/* four bodies' bounds: compared at once */
+typedef struct PhysBounds4 {
+	PhysF4 min[3], max[3];
+	PhysI4 movable;
+} PhysBounds4;
 
 #define PHYS_BOUNDS_NONE	0	/* a free slot: overlaps nothing */
 #define PHYS_BOUNDS_FIXED	1	/* overlaps only movable bodies */
@@ -125,7 +134,7 @@ typedef struct PhysStep {
 #endif
 PHYS_STATIC_ASSERT(sizeof(PhysBody) == 128, "PhysBody is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysPose) == 64 && __builtin_offsetof(PhysBody, size) == 64, "PhysPose is half a PhysBody");
-PHYS_STATIC_ASSERT(sizeof(PhysBounds) == 32, "PhysBounds is DMAed: keep its size");
+PHYS_STATIC_ASSERT(sizeof(PhysBounds4) == 112, "keep the size stated");
 PHYS_STATIC_ASSERT(sizeof(PhysPoint) == 32, "PhysPoint is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysHit) == 32, "PhysHit is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysManifold) == 160, "PhysManifold is DMAed: keep its size");

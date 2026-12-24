@@ -3,6 +3,7 @@
 //   wall:     120 bricks; throw balls at them
 //   pyramid:  15 rows of boxes, 120 in all
 //   rain:     512 boxes and balls falling into a pit
+//   storm:    1000 of them, into a larger one: about as many bodies as a world takes
 //
 //   Left stick: move   Right stick: look   L1 / R1: roll   L2 / R2: down / up   L3: boost
 //   R3: reset camera   D-pad left / right: scene   Cross: throw a ball   Circle: start over
@@ -10,6 +11,7 @@
 //
 // Arguments:
 //   --bench: every scene on the SPUs, then on the PPU, kBenchSteps steps each, one a frame
+//   (the storm on the SPUs only)
 //   (debug builds only, make DEBUG=1). Prints a "physics:" line each: times per step, how far the
 //   bodies sank into the floor, how fast they still move, and the PPU's places against the SPUs';
 //   writes the last frame to <dir>nucleus-physics-<scene>-<spu|ppu>.png, then quits.
@@ -32,17 +34,18 @@ namespace {
 
 using namespace nucleus;
 
-constexpr u32 kScenes = 3;
-const char *const kSceneNames[kScenes] = {"wall", "pyramid", "rain"};
-constexpr u32 kRain = 512;
+constexpr u32 kScenes = 4;
+const char *const kSceneNames[kScenes] = {"wall", "pyramid", "rain", "storm"};
+constexpr u32 kRain = 512, kStorm = 1000;
 constexpr u32 kBalls = 24;			// thrown: the oldest goes for a new one
-constexpr u32 kBodies = 640;
+constexpr u32 kBodies = PhysicsWorld::kMaxBodies;
 constexpr u32 kColors = 6;
 const Color kPalette[kColors] = {
 	Color(0.85f, 0.35f, 0.25f), Color(0.9f, 0.65f, 0.25f), Color(0.45f, 0.65f, 0.35f),
 	Color(0.3f, 0.55f, 0.75f), Color(0.6f, 0.45f, 0.7f), Color(0.8f, 0.78f, 0.7f),
 };
 constexpr f32 kPit = 7.0f;			// half its width
+constexpr f32 kStormPit = 9.5f;
 constexpr f32 kPitWall = 1.5f;		// half its walls' height
 constexpr u32 kBenchSteps = 480;
 
@@ -223,7 +226,7 @@ private:
 
 		PhysicsConfig config;
 		config.maxBodies = kBodies;
-		config.maxPairs = 6144;
+		config.maxPairs = 12288;
 		config.jobs = spus ? &physicsJobs_ : nullptr;
 		const Result r = world_.init(config);
 		if (!ok(r))
@@ -243,18 +246,20 @@ private:
 										 0.4f + 0.8f * static_cast<f32>(row), 0.0f),
 								  Vector3(0.4f), row);
 		} else {
+			const u32 many = which == 2 ? kRain : kStorm, row = which == 2 ? 8 : 11;	// a row's bodies
+			const f32 pit = which == 2 ? kPit : kStormPit;
 			for (u32 i = 0; i < 4; ++i) {
 				const f32 side = i % 2 ? 1.0f : -1.0f;
 				const bool x = i < 2;
-				PhysicsBody wall = PhysicsBody::box(x ? Vector3(0.25f, kPitWall, kPit + 0.5f) : Vector3(kPit + 0.5f, kPitWall, 0.25f),
+				PhysicsBody wall = PhysicsBody::box(x ? Vector3(0.25f, kPitWall, pit + 0.5f) : Vector3(pit + 0.5f, kPitWall, 0.25f),
 													0.0f);
-				wall.position = Point3(x ? side * (kPit + 0.25f) : 0.0f, kPitWall, x ? 0.0f : side * (kPit + 0.25f));
+				wall.position = Point3(x ? side * (pit + 0.25f) : 0.0f, kPitWall, x ? 0.0f : side * (pit + 0.25f));
 				all &= add(wall, wallMat_);
 			}
 			seed_ = 11;
-			for (u32 i = 0; i < kRain; ++i) {
-				const Point3 at(-6.0f + 1.7f * static_cast<f32>(i % 8), 1.0f + 1.3f * static_cast<f32>(i / 64),
-								-6.0f + 1.7f * static_cast<f32>(i / 8 % 8));
+			for (u32 i = 0; i < many; ++i) {
+				const Point3 at(1.0f - pit + 1.7f * static_cast<f32>(i % row), 1.0f + 1.3f * static_cast<f32>(i / (row * row)),
+								1.0f - pit + 1.7f * static_cast<f32>(i / row % row));
 				PhysicsBody b = i % 4 == 0 ? PhysicsBody::sphere(random(0.25f, 0.45f), 200.0f)
 										   : PhysicsBody::box(Vector3(random(0.25f, 0.45f), random(0.25f, 0.45f), random(0.25f, 0.45f)), 200.0f);
 				b.position = at;
@@ -299,7 +304,7 @@ private:
 			benchStep_ = 0;
 			sums_ = Sums();
 			const bool wasSpus = onSpus_;
-			if (!wasSpus && shown_ + 1 == kScenes) {
+			if (shown_ + 1 == kScenes) {
 				printf("physics: done\n");
 				quit();
 				return;
@@ -316,6 +321,8 @@ private:
 			sums_.add(1, p.waitMs);
 			sums_.add(2, p.spuMs);
 			sums_.add(3, p.solveMs);
+			sums_.add(4, p.pairsMs);
+			sums_.add(5, p.contactsMs);
 		}
 		sums_.pairs = p.pairs > sums_.pairs ? p.pairs : sums_.pairs;
 		sums_.contacts = p.contacts > sums_.contacts ? p.contacts : sums_.contacts;
@@ -346,8 +353,9 @@ private:
 			   count_, sums_.pairs, sums_.contacts, sums_.dropped, world_.stats().asleep);
 		printf("physics: %s %s: ppu %.2f ms (most %.2f)", kSceneNames[shown_], onSpus_ ? "spu" : "ppu", sums_.mean(0), sums_.most[0]);
 		if (onSpus_)
-			printf(" wait %.2f (%.2f) spus %.2f (%.2f) solver %.2f (%.2f)", sums_.mean(1), sums_.most[1], sums_.mean(2),
-				   sums_.most[2], sums_.mean(3), sums_.most[3]);
+			printf(" wait %.2f (%.2f) spus %.2f (%.2f) solver %.2f (%.2f) pairs %.2f (%.2f) contacts %.2f (%.2f)",
+				   sums_.mean(1), sums_.most[1], sums_.mean(2), sums_.most[2], sums_.mean(3), sums_.most[3], sums_.mean(4),
+				   sums_.most[4], sums_.mean(5), sums_.most[5]);
 		printf("\nphysics: %s %s: lost %u sunk %.4f m speed %.4f m/s (fastest %.4f)", kSceneNames[shown_], onSpus_ ? "spu" : "ppu",
 			   lost, sunk, mean, fastest);
 		if (!onSpus_)
@@ -370,10 +378,10 @@ private:
 		free(file);
 	}
 
-	// Times over a run: ppu, wait, spus, solver.
+	// Times over a run: ppu, wait, spus, solver, pairs, contacts.
 	struct Sums {
-		f32 sum[4] = {}, most[4] = {};
-		u32 n[4] = {};
+		f32 sum[6] = {}, most[6] = {};
+		u32 n[6] = {};
 		u32 pairs = 0, contacts = 0, dropped = 0;
 		void add(u32 k, f32 v)
 		{

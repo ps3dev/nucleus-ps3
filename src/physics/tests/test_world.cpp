@@ -28,7 +28,7 @@ int failed;
 
 constexpr f32 kDt = 1.0f / 60.0f;
 
-SpuJobs jobs;
+SpuJobs jobs, oneSpu;
 bool useJobs;	// the tests run once without and once with
 
 bool near(f32 a, f32 b, f32 by = 1e-4f) { return fabsf(a - b) <= by; }
@@ -290,7 +290,7 @@ template <class T> bool same(const T &a, const T &b) { return !memcmp(&a, &b, si
 // The jobs' steps are the PPU's to the last bit, whichever one the world shows: a pit filled with
 // bodies that come, go, are pushed and put elsewhere while steps are queued. maxPairs too small for
 // a while: the same pairs go.
-void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
+void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 {
 	PhysicsWorld ppu, spu;
 	PhysicsWorld *const worlds[2] = {&ppu, &spu};
@@ -298,7 +298,7 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 	config.maxBodies = maxBodies;
 	config.maxPairs = maxPairs;
 	CHECK(ok(ppu.init(config)));
-	config.jobs = &jobs;
+	config.jobs = &queue;
 	CHECK(ok(spu.init(config)));
 	static BodyId ids[PhysicsWorld::kMaxBodies];
 	static int placed[PhysicsWorld::kMaxBodies];	// the step it was put somewhere before
@@ -427,10 +427,11 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 
 void testSame()
 {
-	compare(40, 4096, 30, 600);
-	compare(640, 6144, 600, 1200);
-	compare(1024, 16384, 1000, 100);
-	compare(640, 1002, 600, 100);
+	compare(jobs, 40, 4096, 30, 600);
+	compare(jobs, 640, 6144, 600, 1200);
+	compare(oneSpu, 640, 6144, 599, 300);
+	compare(jobs, 1024, 16384, 1000, 100);
+	compare(jobs, 640, 1002, 600, 100);
 }
 
 void testSameLate()
@@ -586,6 +587,9 @@ int main()
 	};
 	int failures = 0, count = 0;
 	jobs.init();
+	SpuJobsConfig one;
+	one.spuCount = 1;
+	oneSpu.init(one);
 	for (int k = 0; k < 2; ++k) {
 		useJobs = k != 0;
 		for (const auto &t : tests) {

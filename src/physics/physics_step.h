@@ -10,7 +10,7 @@
 
 /* the memory a step works in; the arrays' sizes in brackets */
 typedef struct PhysWork {
-	PhysBounds *bounds;				/* [bodies] */
+	PhysBounds4 *bounds;			/* [PHYS_BOUNDS4(bodies)] */
 	PhysPair *pairs;				/* [max_pairs] */
 	PhysManifold *manifolds;		/* [max_pairs]: this step's contacts, ordered by a, then b */
 	PhysManifold *old;				/* [max_pairs]: the last step's */
@@ -72,8 +72,12 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	work->old = work->manifolds;
 	work->manifolds = swap;
 
-	for (i = 0; i < count; i++)
-		phys_bounds(&bodies[i], &work->bounds[i]);
+	for (i = 0; i < count; i++) {
+		PhysBounds b;
+
+		phys_bounds(&bodies[i], &b);
+		phys_bounds_put(work->bounds, i, &b);
+	}
 	n = phys_find_pairs(work->bounds, count, 0, count, work->pairs, work->max_pairs);
 	work->pair_count = n < work->max_pairs ? n : work->max_pairs;
 	work->dropped = n - work->pair_count;

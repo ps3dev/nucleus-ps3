@@ -41,7 +41,7 @@ samples/model_demo/     glTF models: textures, a normal map, alpha, an animated 
 samples/spu_demo/       SPU jobs: a PPU/SPU benchmark, then a texture SPUs write each frame
 samples/audio_demo/     audio: 3D sounds circling the camera, effects, reverb, streamed music
                         (WAV and VAG)
-samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 falling boxes and
+samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 and 1000 falling boxes and
                         balls, on the SPUs or the PPU
 ```
 
@@ -727,7 +727,7 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, dam
 - On the SPUs a step runs beside the frame, and the next `step()` takes its result: everything is
   seen one step later. When the SPUs were too busy to finish it by then, the next one is queued
   behind it, and its result is seen a step later still (`stats().behind` is 2); `step()` waits
-  only when two are unfinished. Up to 8 jobs find the pairs of bodies near each other, up to 8 their
+  only when two are unfinished. Up to 8 jobs, one an SPU, find the pairs of bodies near each other, as many their
   contact points, and one solves the contacts and moves the bodies. Give the world a queue of
   its own, as above: on the Scene's it would wait behind the light jobs.
 - Changes (`add()`, `applyImpulse()`, `setTransform()`, ...) take effect at the next `step()`.
@@ -743,16 +743,17 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, dam
 
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
   |---|---|---|---|---|
-  | wall, 120 bricks | 319 | 0.9 ms (3.9) | 0.5 ms (2.9) | 3.0 ms (8.6) |
-  | pyramid, 120 boxes | 225 | 0.5 ms (2.9) | 0.2 ms (2.1) | 0.9 ms (6.9) |
-  | rain, 512 boxes and balls | 1293 | 9.0 ms (11.3) | 4.4 ms (6.0) | 19.7 ms (24.8) |
+  | wall, 120 bricks | 319 | 0.8 ms (3.8) | 0.5 ms (2.9) | 2.8 ms (8.6) |
+  | pyramid, 120 boxes | 225 | 0.4 ms (2.8) | 0.2 ms (2.1) | 0.8 ms (6.8) |
+  | rain, 512 boxes and balls | 1293 | 6.9 ms (9.1) | 4.4 ms (6.0) | 16.9 ms (21.6) |
+  | storm, 1000 boxes and balls | 2610 | 15.4 ms (18.3) | 9.6 ms (11.6) | not measured |
 
-  The rain comes to rest only at the end of it, and then takes 4.4 ms. With the jobs a step takes
-  the PPU 0.1 to 0.2 ms on average.
+  The rain comes to rest only at the end of it, the storm later. With the jobs a step takes the
+  PPU 0.1 to 0.3 ms on average.
 - Beside `DeferredSpu` give the world's queue one SPU (`SpuJobsConfig::spuCount`): with more, a
   step queued behind an unfinished one can get stuck until the lights are done. So camera_demo's
-  close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (11 ms of SPU time a step, 4.4
-  at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
+  close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (8.6 ms of SPU time a step,
+  1.8 at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
   `--bench --boxes` (debug builds) measures it.
 - Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
   in a step can pass through another.

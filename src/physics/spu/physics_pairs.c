@@ -10,8 +10,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	const PhysJob *p = MARS_JOB_USER_DATA(job);
 	const uint32_t index = p->index, n = f->body_count;
 	const uint64_t list_ea = f->pairs_ea + (uint64_t)index * f->max_pairs * sizeof(PhysPair);
-	PhysBounds *bounds = env->scratch;
-	PhysBody *bodies = (PhysBody *)(bounds + n);
+	PhysBounds4 *bounds = env->scratch;
+	PhysBody *bodies = (PhysBody *)(bounds + PHYS_BOUNDS4(n));
 	PhysPair *out = (PhysPair *)(bodies + 2 * PHYS_BODY_CHUNK);
 	PhysCount count __attribute__((aligned(16))) = { 0, 0, 0, 0 };
 	uint32_t i, k, held = 0, written = 0;
@@ -28,8 +28,12 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 			phys_get(bodies + (1 - which) * PHYS_BODY_CHUNK, f->bodies_ea + next * sizeof(PhysBody),
 					 (n - next < PHYS_BODY_CHUNK ? n - next : PHYS_BODY_CHUNK) * sizeof(PhysBody), TAG + 1 - which);
 		phys_wait(1u << (TAG + which));
-		for (k = i; k < n && k < next; k++)
-			phys_bounds(&b[k - i], &bounds[k]);
+		for (k = i; k < n && k < next; k++) {
+			PhysBounds one;
+
+			phys_bounds(&b[k - i], &one);
+			phys_bounds_put(bounds, k, &one);
+		}
 	}
 
 	const uint32_t end = phys_first_row(n, index + 1, f->pair_jobs);

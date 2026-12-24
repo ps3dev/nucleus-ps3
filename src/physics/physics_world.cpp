@@ -96,7 +96,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 		return at;
 	};
 	const u32 atBodies = place(bodies, sizeof(PhysBody)), atAdded = place(bodies, sizeof(PhysBody));
-	const u32 atWork = place(1, sizeof(PhysWork)), atBounds = place(bodies, sizeof(PhysBounds));
+	const u32 atWork = place(1, sizeof(PhysWork)), atBounds = place(PHYS_BOUNDS4(bodies), sizeof(PhysBounds4));
 	const u32 atPairs = place(pairs * (config.jobs ? kJobs : 1), sizeof(PhysPair)), atManifolds = place(pairs, sizeof(PhysManifold));
 	const u32 atOld = place(pairs, sizeof(PhysManifold)), atSolver = place(bodies, sizeof(PhysSolverBody));
 	const u32 atConstraints = place(pairs, sizeof(PhysConstraint)), atSlots = place(bodies, sizeof(Slot));
@@ -122,7 +122,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	bodies_ = reinterpret_cast<PhysBody *>(p + atBodies);
 	added_ = reinterpret_cast<PhysBody *>(p + atAdded);
 	work_ = reinterpret_cast<PhysWork *>(p + atWork);
-	work_->bounds = reinterpret_cast<PhysBounds *>(p + atBounds);
+	work_->bounds = reinterpret_cast<PhysBounds4 *>(p + atBounds);
 	work_->pairs = reinterpret_cast<PhysPair *>(p + atPairs);
 	work_->manifolds = reinterpret_cast<PhysManifold *>(p + atManifolds);
 	work_->old = reinterpret_cast<PhysManifold *>(p + atOld);
@@ -504,7 +504,9 @@ bool PhysicsWorld::queueStep(f32 dt)
 	f.added_ea = ea(q.added);
 	f.body_count = bodies;
 	f.max_pairs = work_->max_pairs;
-	f.pair_jobs = f.contact_jobs = 1 + (bodies - 1) / 96 < kJobs ? 1 + (bodies - 1) / 96 : kJobs;
+	// Not more than SPUs: each one reads all bodies.
+	const u32 most = jobs_->spuCount() < kJobs ? jobs_->spuCount() : kJobs, some = 1 + (bodies - 1) / 96;
+	f.pair_jobs = f.contact_jobs = some < most ? some : most;
 	f.hit_speed = hitSpeed_;
 	describe(f.step, dt);
 
@@ -567,12 +569,15 @@ bool PhysicsWorld::takeStep(bool wait)
 	stats_.behind = running_;
 #ifdef NUCLEUS_DEBUG
 	const PhysCount *c = counts(q.frame);
-	u32 ticks = r.ticks + c[2 * kJobs].ticks;
+	u32 pairTicks = 0, contactTicks = 0;
 	for (u32 i = 0; i < q.frame->pair_jobs; ++i)
-		ticks += c[i].ticks;
+		pairTicks += c[i].ticks;
 	for (u32 i = 0; i < q.frame->contact_jobs; ++i)
-		ticks += c[kJobs + i].ticks;
+		contactTicks += c[kJobs + i].ticks;
+	const u32 ticks = r.ticks + c[2 * kJobs].ticks + pairTicks + contactTicks;
 	stats_.spuMs = static_cast<f32>(ticks) / kTicksPerMs;
+	stats_.pairsMs = static_cast<f32>(pairTicks) / kTicksPerMs;
+	stats_.contactsMs = static_cast<f32>(contactTicks) / kTicksPerMs;
 	stats_.solveMs = static_cast<f32>(r.ticks) / kTicksPerMs;
 #endif
 	return true;

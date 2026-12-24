@@ -91,7 +91,7 @@ typedef struct PhysResult {
 #define PHYS_CHANGES_SCRATCH(bodies)													\
 	((bodies) * sizeof(PhysBody) + PHYS_CHANGE_CHUNK * sizeof(PhysChange))
 #define PHYS_PAIRS_SCRATCH(bodies)														\
-	((bodies) * sizeof(PhysBounds) + 2 * PHYS_BODY_CHUNK * sizeof(PhysBody) +			\
+	(PHYS_BOUNDS4(bodies) * sizeof(PhysBounds4) + 2 * PHYS_BODY_CHUNK * sizeof(PhysBody) +			\
 	 (PHYS_PAIRS_FLUSH + PHYS_BODIES_MAX) * sizeof(PhysPair))
 #define PHYS_SLEEP_SCRATCH(bodies)														\
 	(2 * PHYS_BODY_CHUNK * sizeof(PhysBody) + PHYS_OLD_CHUNK * sizeof(PhysManifold) +	\
