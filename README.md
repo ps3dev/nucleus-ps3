@@ -462,7 +462,7 @@ Without the particles (`--no-particles`) the scene took field 13.4 / 8.7 / 7.4, 
 The decals, with relief in the deferred modes, are in all of these: drawing them takes 0.02 ms
 (overview) to 0.7 ms (close).
 
-DeferredSpu holds 60 Hz in every view, post-processing included, and takes 2.2–3.2 ms of CPU time
+DeferredSpu holds 60 Hz in every view, post-processing included, and takes 1.7–2.0 ms of CPU time
 per frame. In the field view, Deferred is G-buffer 1.1 + lights 4.7 + shading 3.6 ms, and DeferredSpu G-buffer and copy 2.8 (the copy
 1.4) + shading 5.4 ms, with the lights on 5 SPUs; shading includes the particles and the
 shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
