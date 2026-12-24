@@ -753,17 +753,17 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
   |---|---|---|---|---|
-  | wall, 120 bricks | 324 | 0.5 ms (1.9) | 0.3 ms (1.6) | 1.1 ms (4.5) |
-  | pyramid, 120 boxes | 225 | 0.3 ms (1.4) | 0.1 ms (1.1) | 0.6 ms (3.5) |
-  | rain, 512 boxes and balls | 1223 | 3.5 ms (5.1) | 2.2 ms (3.4) | 10.0 ms (14.5) |
-  | capsules, 512 with boxes and balls | 1406 | 3.0 ms (5.0) | 1.6 ms (3.2) | 7.2 ms (14.0) |
-  | storm, 1000 boxes and balls | 2502 | 8.2 ms (10.7) | 4.7 ms (6.6) | not measured |
+  | wall, 120 bricks | 322 | 0.4 ms (1.0) | 0.2 ms (0.7) | 1.1 ms (4.0) |
+  | pyramid, 120 boxes | 225 | 0.2 ms (0.7) | 0.1 ms (0.5) | 0.6 ms (2.8) |
+  | rain, 512 boxes and balls | 1271 | 2.7 ms (3.9) | 1.3 ms (2.1) | 8.8 ms (12.6) |
+  | capsules, 512 with boxes and balls | 1388 | 2.6 ms (4.1) | 1.2 ms (2.3) | 6.9 ms (12.3) |
+  | storm, 1000 boxes and balls | 2541 | 6.0 ms (8.3) | 2.6 ms (4.2) | not measured |
 
   Rain and storm fall asleep only towards the end or after it, and differ a little from build to
   build in when: compare the longest. With the jobs a step takes the PPU 0.1 to 0.3 ms on average.
 - Beside `DeferredSpu` one SPU for the world's queue is enough (`SpuJobsConfig::spuCount`): five
   brought nothing in camera_demo's close view, its heaviest. With one, that keeps 60 Hz with 512
-  boxes tumbling (at most 5.1 ms of SPU time a step, 1.5 to 2 at rest) and with 24 crates drawn;
+  boxes tumbling (at most 3.9 ms of SPU time a step, 1.7 at rest) and with 24 crates drawn;
   few steps are late, and the PPU spends 0.2 ms a step. More than one needs PSL1GHT a9b007e or
   later: before it, a step queued behind an unfinished one could get stuck until the lights were
   done. `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
