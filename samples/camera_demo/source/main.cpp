@@ -30,6 +30,10 @@
 //   part of the L3 dump (11 s of writing to the host, where the host connection has hung).
 //   Then it quits.
 //   --bench-stop <name>: the tour at that view only (field, row, fence, overview, close).
+//   --spu-load <n>: with --bench, a stand-in for a game's own SPU work: jobs of half a millisecond
+//   on a second queue of n SPUs (1-5) beside the lights'. The tour runs deferred-spu only, and
+//   raises the load from 0 in steps of 2.5 ms of SPU time per frame, printing for each how many
+//   frames found the last frame's load unfinished ("late": those add none).
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
 //   --no-spot-shadows: the spot lights without their shadows.
@@ -74,6 +78,7 @@
 //   Select + D-pad left: sky (on / off)   Select + Triangle: ambient occlusion (on / off)   Select + Square: particles   Select + Circle: decals
 //   Triangle: cycle cull mode   Square: pause animation   Select: stats   Start: quit
 
+#include <malloc.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,12 +86,15 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <new>
 
 #include <sys/process.h>
 #include <sys/systime.h>
 
 #include <nucleus/nucleus.hpp>
 
+#include "load_job.h"	// spu/load.c, linked in with bin2o
+#include "load_params.h"
 #include "png.hpp"
 
 SYS_PROCESS_PARAM(1001, 0x100000);
@@ -158,6 +166,7 @@ public:
 	}
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
 	void setBenchOnly(const char *name) { benchOnly_ = name; }
+	void setSpuLoad(u32 spus) { loadSpus_ = std::min(spus, 5u); }
 	void setBenchDump() { benchDump_ = true; }
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
@@ -596,6 +605,8 @@ protected:
 				printf("camera_demo: no environment\n");
 			applySky();
 		}
+		if (bench_ && loadSpus_ && !ok(initLoad()))
+			printf("camera_demo: no SPU load\n");
 		applyAo();
 		if (!ok(initDecals()))
 			printf("camera_demo: no decals\n");
@@ -673,7 +684,8 @@ protected:
 	{
 		benchStop_ = stop;
 		camera_.lookAt(benchStop(stop).eye, benchStop(stop).target);
-		setBenchMode(0);
+		loadStep_ = 0;
+		setBenchMode(loadMemory_ ? kBenchModes - 1 : 0);
 	}
 	void setBenchMode(u32 step)
 	{
@@ -689,6 +701,12 @@ protected:
 		if (!bench_ || benchStep_ >= kBenchModes || ++benchLines_ < kBenchLines)
 			return;
 		printf("bench: %s %s gpu %.2f post %.2f\n", benchStop(benchStop_).name, modeName(), gpuMs, postMs);
+		if (loadMemory_ && loadStep_ < kLoadSteps) {	// the same view with more load
+			++loadStep_;
+			benchLines_ = kBenchLines - 1;
+			perfSettle_ = kLoadSettle;
+			return;
+		}
 		benchShot_ = true;	// onUpdate takes the screenshot (not inside a frame), then benchNext()
 	}
 	void benchNext()
@@ -717,8 +735,67 @@ protected:
 		}
 	}
 
+	// --spu-load: the queue beside the lights', and the jobs of the heaviest step.
+	Result initLoad()
+	{
+		SpuJobsConfig config;
+		config.spuCount = loadSpus_;
+		config.priority = 64;	// below the lights' queue
+		Result r = loadQueue_.init(jobs_, config);
+		if (ok(r)) r = loadProgram_.init(load_job, load_job_size);
+		if (ok(r)) r = loadFence_.init();
+		if (!ok(r))
+			return r;
+		// On the heap: SPU DMA does not reach the demo object, on main()'s stack.
+		loadMemory_ = memalign(128, 128 + kLoadJobsMax * sizeof(SpuJob));
+		if (!loadMemory_)
+			return Result::ErrOutOfMemory;
+		loadTicks_ = static_cast<volatile u32 *>(loadMemory_);
+		*loadTicks_ = 0;
+		SpuJob *jobs = reinterpret_cast<SpuJob *>(static_cast<u8 *>(loadMemory_) + 128);
+		for (u32 i = 0; i < kLoadJobsMax; ++i) {
+			new (&jobs[i]) SpuJob();
+			jobs[i].reset(loadProgram_);
+			LoadParams *p = jobs[i].params<LoadParams>();
+			if (!p)
+				return Result::ErrInvalidArgument;
+			p->ticks_ea = reinterpret_cast<uintptr_t>(loadTicks_);
+			p->ticks = kLoadJobTicks;
+			p->pad = 0;
+			loadJobs_[i] = &jobs[i];
+		}
+		return Result::Ok;
+	}
+	void releaseLoad()
+	{
+		if (loadFence_.valid() && !ok(loadFence_.wait(1000000))) {
+			printf("camera_demo: the SPU load did not finish\n");
+			return;
+		}
+		loadFence_.release();
+		loadQueue_.release();
+		loadProgram_.release();
+		free(loadMemory_);
+		loadMemory_ = nullptr;
+	}
+	// The frame's load, if the last one finished: a game needs its results by then.
+	void submitLoad()
+	{
+		if (!loadMemory_ || !loadStep_)
+			return;
+		if (!loadFence_.done()) {
+			++perf_.loadLate;
+			return;
+		}
+		perf_.load += static_cast<f32>(*loadTicks_) / 79800.0f;
+		*loadTicks_ = 0;
+		if (!ok(loadQueue_.submitList(loadJobs_, loadStep_ * kLoadJobsPerStep, loadFence_)))
+			loadStep_ = kLoadSteps;	// ends the test
+	}
+
 	void onShutdown() override
 	{
+		releaseLoad();	// before the queue it shares SPUs with
 		post_.release();
 		music_.close();
 		audio_.release();	// before the scene (its voices follow nodes) and the sounds
@@ -978,6 +1055,8 @@ protected:
 		}
 		if (perfSettle_ > 0) {
 			--perfSettle_;
+			perf_.load = 0.0f;	// submitLoad() counts these frames too
+			perf_.loadLate = 0;
 			return;
 		}
 		const SceneStats &st = scene_.stats();
@@ -1000,6 +1079,7 @@ protected:
 		add(perf_.post, post_.gpuMs(renderer()));
 		perf_.cpu += cpuMs();
 		perf_.frame += frameMs();
+		perf_.frameMax = std::max(perf_.frameMax, frameMs());
 		if (++perf_.frames < kPerfFrames)
 			return;
 		const f32 n = static_cast<f32>(perf_.frames);
@@ -1020,6 +1100,11 @@ protected:
 		if (audio_.ready())
 			printf("perf: audio voices %u underruns %u mix %.0f us (max %.0f) per 5333 us block\n", audioStats_.voicesPlaying,
 				   audioStats_.underruns, audioStats_.mixUs, audioStats_.mixMaxUs);
+		if (loadMemory_)
+			printf("perf: load %.1f ms on %u SPUs: ran %.2f ms per frame, late %u of %u frames; frame %.2f max %.2f, GPU "
+				   "waited for the lights %.2f\n",
+				   loadStep_ * kLoadJobsPerStep * (kLoadJobTicks / 79800.0f), loadSpus_, perf_.load / n, perf_.loadLate,
+				   perf_.frames, perf_.frame / n, perf_.frameMax, perf_.lights / n);
 		const f32 gpuMs = perf_.total / n;
 		const f32 postMs = perf_.post / n;
 		perf_ = Perf{};
@@ -1028,6 +1113,7 @@ protected:
 
 	void onRender(f32) override
 	{
+		submitLoad();
 		scene_.render(renderer(), camera_);
 		post_.apply(renderer(), &camera_);	// the overlay below goes on top, untouched
 		// The mixer's stats over 120 frames (stats() averages since its last call).
@@ -1474,6 +1560,20 @@ private:
 	Material glassMat_[kGlassPanes];
 
 	SpuJobs jobs_;	// before scene_ and the particles: destroyed after them
+	// --spu-load
+	static constexpr u32 kLoadSteps = 16;
+	static constexpr u32 kLoadJobsPerStep = 5;
+	static constexpr u32 kLoadJobsMax = kLoadSteps * kLoadJobsPerStep;
+	static constexpr u32 kLoadJobTicks = 39900;	// 0.5 ms
+	static constexpr u32 kLoadSettle = 10;		// frames skipped after a step
+	u32 loadSpus_ = 0;	// the load queue's, 0: no load
+	u32 loadStep_ = 0;
+	SpuJobs loadQueue_;
+	SpuProgram loadProgram_;
+	SpuFence loadFence_;
+	void *loadMemory_ = nullptr;	// the ticks the jobs took (a line of its own), the jobs
+	volatile u32 *loadTicks_ = nullptr;
+	const SpuJob *loadJobs_[kLoadJobsMax] = {};
 	ParticleSystem sparks_;
 	ParticleSystem smoke_;
 	ParticleSystem mist_;
@@ -1501,6 +1601,8 @@ private:
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
 		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0, decals = 0;
+		f32 load = 0, frameMax = 0;
+		u32 loadLate = 0;
 		u32 frames = 0;
 	};
 	Perf perf_;
@@ -1545,6 +1647,8 @@ int main(int argc, const char **argv)
 			demo.setBenchDump();
 		else if (strcmp(argv[i], "--bench-stop") == 0 && i + 1 < argc)
 			demo.setBenchOnly(argv[++i]);
+		else if (strcmp(argv[i], "--spu-load") == 0 && i + 1 < argc)
+			demo.setSpuLoad(static_cast<u32>(atoi(argv[++i])));
 		else if (strcmp(argv[i], "--dxt") == 0)
 			demo.setCompressed();
 		else if (strcmp(argv[i], "--no-spots") == 0)

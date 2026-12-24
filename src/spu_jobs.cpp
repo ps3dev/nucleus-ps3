@@ -242,33 +242,58 @@ void *SpuJob::params(u32 bytes)
 
 //---------------------------------------------------------------------------------------------
 
+static bool validConfig(const SpuJobsConfig &config, u32 maxSpus)
+{
+	return config.spuCount != 0 && config.spuCount <= maxSpus && config.queueDepth >= MARS_JQ_DEPTH_MIN &&
+		   config.queueDepth <= MARS_JQ_DEPTH_MAX && !(config.queueDepth & (config.queueDepth - 1));
+}
+
 Result SpuJobs::init(const SpuJobsConfig &config)
 {
 	if (mars_)
 		return Result::ErrAlreadyInitialized;
-	if (config.spuCount == 0 || config.spuCount > 6 || config.queueDepth < MARS_JQ_DEPTH_MIN ||
-		config.queueDepth > MARS_JQ_DEPTH_MAX || (config.queueDepth & (config.queueDepth - 1)))
+	if (!validConfig(config, 6))
 		return Result::ErrInvalidArgument;
 
-	const Result s = initSpuSystem();
-	if (!ok(s))
-		return s;
+	Result r = initSpuSystem();
+	if (!ok(r))
+		return r;
 
-	int ret = marsContextCreate(&mars_, config.spuCount, 200, 100);
-	if (ret != MARS_SUCCESS) {
-		mars_ = nullptr;
+	_mars_context *mars = nullptr;
+	const int ret = marsContextCreate(&mars, config.spuCount, 200, 100);
+	if (ret != MARS_SUCCESS)
 		return marsFailed("marsContextCreate", ret);
+	r = createQueue(mars, config);
+	if (!ok(r)) {
+		marsContextDestroy(mars);
+		return r;
 	}
+	ownsContext_ = true;
+	return Result::Ok;
+}
+
+Result SpuJobs::init(SpuJobs &owner, const SpuJobsConfig &config)
+{
+	if (mars_)
+		return Result::ErrAlreadyInitialized;
+	if (!owner.mars_)
+		return Result::ErrNotInitialized;
+	if (!validConfig(config, owner.spuCount_))
+		return Result::ErrInvalidArgument;
+	return createQueue(owner.mars_, config);
+}
+
+Result SpuJobs::createQueue(_mars_context *mars, const SpuJobsConfig &config)
+{
 	marsJqParams params = {};
 	params.depth = config.queueDepth;
 	params.num_spus = static_cast<u8>(config.spuCount);
+	params.priority = config.priority;
 	marsJqId jq;
-	ret = marsJqCreate(mars_, &jq, "nucleus", &params);
-	if (ret != MARS_SUCCESS) {
-		marsContextDestroy(mars_);
-		mars_ = nullptr;
+	const int ret = marsJqCreate(mars, &jq, "nucleus", &params);
+	if (ret != MARS_SUCCESS)
 		return marsFailed("marsJqCreate", ret);
-	}
+	mars_ = mars;
 	jqEa_ = jq.jq_ea;
 	spuCount_ = config.spuCount;
 	return Result::Ok;
@@ -282,12 +307,15 @@ void SpuJobs::release()
 	int ret = marsJqDestroy(&jq);
 	if (ret != MARS_SUCCESS)
 		marsFailed("marsJqDestroy", ret);
-	ret = marsContextDestroy(mars_);
-	if (ret != MARS_SUCCESS)
-		marsFailed("marsContextDestroy", ret);
+	if (ownsContext_) {
+		ret = marsContextDestroy(mars_);
+		if (ret != MARS_SUCCESS)
+			marsFailed("marsContextDestroy", ret);
+	}
 	mars_ = nullptr;
 	jqEa_ = 0;
 	spuCount_ = 0;
+	ownsContext_ = false;
 }
 
 Result SpuJobs::submit(const SpuJob &job, const SpuFence &fence, u32 group)

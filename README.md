@@ -688,6 +688,14 @@ fence.wait();
   SPUs use `nucleus_wait_label()`, `nucleus_write_label()`, `nucleus_atomic_add()` and
   `nucleus_put_wait()` from `spu/nucleus_sync.h`. Use one label per frame in flight: the next
   frame's jobs can finish before the GPU waits for this frame's.
+- A second queue, for a game's own work beside `DeferredSpu`: `queue.init(jobs, config)` shares
+  the SPUs of `jobs`. Jobs start in order within a queue, so there they would wait behind the
+  light jobs; in a second one they run while those wait for the G-buffer. A queue keeps an SPU
+  until it has no job left to start, `config.priority` only decides who gets it then: too much
+  work delays the lights. camera_demo's close view, the heaviest, has room for 22.5 ms of SPU
+  time per frame in jobs of 0.5 ms that don't use main memory; from 25 ms on some frames' work
+  is late, and from about 32 ms the frame rate drops. 3 SPUs for the second queue instead of 5
+  made no difference. `--bench --spu-load <SPUs>` (debug builds) measures it.
 
 ### Audio
 

@@ -32,6 +32,7 @@ namespace nucleus {
 struct SpuJobsConfig {
 	u32 spuCount = 5;		// SPUs of the context and its queue (the PS3 gives a game 6)
 	u32 queueDepth = 256;	// jobs the queue holds, a power of 2 (16 to 16384); submit waits for room
+	u8 priority = 128;		// among queues on the same SPUs: the higher one gets an SPU that comes free
 };
 
 class SpuProgram {
@@ -120,6 +121,11 @@ public:
 	SpuJobs &operator=(const SpuJobs &) = delete;
 
 	Result init(const SpuJobsConfig &config = SpuJobsConfig());
+	// A second queue on owner's SPUs (at most as many as owner has), for work beside the Scene's:
+	// its jobs run while owner's wait behind a barrier, or when owner has none. A queue gives an
+	// SPU back only once it has no job left to start, whatever the priorities: too much work here
+	// delays the Scene's (the README has figures). Release it before owner.
+	Result init(SpuJobs &owner, const SpuJobsConfig &config);
 	// Waits for nothing: every fence's jobs must have finished.
 	void release();
 	bool ready() const { return mars_ != nullptr; }
@@ -141,9 +147,12 @@ public:
 	u64 queueEa() const { return jqEa_; }
 
 private:
+	Result createQueue(_mars_context *mars, const SpuJobsConfig &config);
+
 	_mars_context *mars_ = nullptr;
 	u64 jqEa_ = 0;	// marsJqId::jq_ea; mars_context_ea is mars_
 	u32 spuCount_ = 0;
+	bool ownsContext_ = false;
 };
 
 } // namespace nucleus
