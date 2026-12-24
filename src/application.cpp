@@ -123,9 +123,11 @@ void Application::frame()
 		drawStats();
 	debugText_.flush();
 
-	cpuMs_ = static_cast<f32>(Clock::toSeconds(Clock::now() - cpuStart - waitTicks) * 1000.0);
-	waitMs_ = static_cast<f32>(Clock::toSeconds(waitTicks) * 1000.0);
+	const f32 allMs = static_cast<f32>(Clock::toSeconds(Clock::now() - cpuStart) * 1000.0);
 	renderer_.endFrame();
+	// In the middle of the frame the PPU waits when the command buffer is full.
+	waitMs_ = static_cast<f32>(Clock::toSeconds(waitTicks) * 1000.0) + renderer_.lastFrameStats().bufferWaitMs;
+	cpuMs_ = allMs - waitMs_;
 
 	frameMs_ = dt * 1000.0f;
 	statTime_ += dt;

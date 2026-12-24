@@ -23,6 +23,10 @@ struct RenderStats {
 	u32 triangles = 0;
 	u32 vertexBinds = 0;	// draws that had to bind their vertex arrays (the rest reused them)
 	u32 textureBinds = 0;	// texture binds that reached the GPU (the rest matched the unit)
+	// NUCLEUS_DEBUG builds: time the PPU waited in the middle of the frame because the command
+	// buffer was full (RendererConfig::commandBufferSize): the GPU had yet to read what was in it.
+	f32 bufferWaitMs = 0.0f;
+	u32 bufferWaits = 0;	// how often it had reached the end of a part of the buffer
 };
 
 // How finished frames reach the screen; the display always flips in vblank (no tearing).
@@ -304,6 +308,7 @@ private:
 	void reportStall(u32 index, u32 value);
 	static void vblankHandler(u32 head);
 	static void flipHandler(u32 head);
+	static s32 mainBufferFull(gcmContextData *context, u32 count);
 	static s32 sideBufferFull(gcmContextData *context, u32 count);
 	void resumeMainBuffer();
 	void callPendingSide();

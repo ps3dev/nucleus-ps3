@@ -1,3 +1,4 @@
+#include <nucleus/clock.hpp>
 #include <nucleus/renderer.hpp>
 
 #include <malloc.h>
@@ -35,6 +36,11 @@ constexpr u32 kTileCount = 15;
 
 // Commands that did not fit into a side buffer (Renderer::splitFrame), dropped.
 volatile u32 g_sideDropped = 0;
+#ifdef NUCLEUS_DEBUG
+u64 g_bufferFull[3];	// the system's callback for a full command buffer, as a function descriptor
+u64 g_bufferTicks;		// spent in it this frame
+u32 g_bufferWaits;
+#endif
 constexpr u32 kSideReserveWords = 64;	// kept free for endFrame's return
 
 // Graphics exceptions the RSX reported (gcmSetGraphicsHandler: called on another thread).
@@ -100,6 +106,14 @@ Result Renderer::init(const RendererConfig &config)
 		context_ = nullptr;
 		return Result::ErrRsxInit;
 	}
+
+#ifdef NUCLEUS_DEBUG
+	// Times the system's callback. It is a function of 32-bit descriptors (code, TOC).
+	const u32 *full = reinterpret_cast<const u32 *>(reinterpret_cast<uintptr_t>(static_cast<gcmContextCallback>(context_->callback)));
+	g_bufferFull[0] = full[0];
+	g_bufferFull[1] = full[1];
+	context_->callback = reinterpret_cast<gcmContextCallback>(static_cast<uintptr_t>(__get_opd32(mainBufferFull)));
+#endif
 
 	gcmSetGraphicsHandler(graphicsHandler);
 	stalled_ = false;
@@ -821,6 +835,21 @@ bool Renderer::splitFrame()
 	return true;
 }
 
+// The end of a part of the main command buffer: the system goes on in the next one, once the GPU has
+// left it.
+s32 Renderer::mainBufferFull([[maybe_unused]] gcmContextData *context, [[maybe_unused]] u32 count)
+{
+#ifdef NUCLEUS_DEBUG
+	const u64 start = Clock::now();
+	const s32 r = reinterpret_cast<s32 (*)(gcmContextData *, u32)>(g_bufferFull)(context, count);
+	g_bufferTicks += Clock::now() - start;
+	++g_bufferWaits;
+	return r;
+#else
+	return -1;
+#endif
+}
+
 // A side buffer is full: the command is dropped (counted, logged by endFrame).
 s32 Renderer::sideBufferFull(gcmContextData *, u32)
 {
@@ -881,6 +910,12 @@ void Renderer::endFrame()
 	backBuffer_ = (backBuffer_ + 1) % kFrameBufferCount;
 	++frameIndex_;
 	inFrame_ = false;
+#ifdef NUCLEUS_DEBUG
+	frameStats_.bufferWaitMs = static_cast<f32>(Clock::toSeconds(g_bufferTicks) * 1000.0);
+	frameStats_.bufferWaits = g_bufferWaits;
+	g_bufferTicks = 0;
+	g_bufferWaits = 0;
+#endif
 	lastStats_ = frameStats_;
 }
 

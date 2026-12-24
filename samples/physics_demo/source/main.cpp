@@ -166,7 +166,9 @@ protected:
 
 	void onRender(f32 alpha) override
 	{
+		const u64 start = Clock::now();
 		world_.updateNodes(bench_ || paused_ ? 1.0f : alpha);
+		nodesMs_ = static_cast<f32>(Clock::toSeconds(Clock::now() - start) * 1000.0);
 		const Vector3 ahead = rotate(camera_.orientation(), Vector3(0.0f, 0.0f, -1.0f));
 		PhysicsRayHit hit;
 		const bool seen = world_.rayCast(camera_.position(), camera_.position() + ahead * kLook, hit);
@@ -359,6 +361,14 @@ private:
 			sums_.add(4, p.pairsMs);
 			sums_.add(5, p.contactsMs);
 		}
+		if (benchStep_ > 2) {	// the frame before this one
+			const RenderStats &r = renderer().lastFrameStats();
+			sums_.add(6, cpuMs());
+			sums_.add(7, r.bufferWaitMs);
+			sums_.add(8, nodesMs_);
+			sums_.bufferWaits = r.bufferWaits;
+			sums_.draws = r.drawCalls;
+		}
 		sums_.pairs = p.pairs > sums_.pairs ? p.pairs : sums_.pairs;
 		sums_.contacts = p.contacts > sums_.contacts ? p.contacts : sums_.contacts;
 		sums_.dropped += p.dropped;
@@ -397,6 +407,9 @@ private:
 		if (!onSpus_)
 			printf(" farthest from the SPUs' %.4f m", apart);
 		printf("\n");
+		printf("physics: %s %s: frame: cpu %.2f ms (most %.2f), of it nodes %.2f; waiting for the command buffer %.2f (%.2f), parts of it %u; "
+			   "draws %u\n", kSceneNames[shown_], onSpus_ ? "spu" : "ppu", sums_.mean(6), sums_.most[6], sums_.mean(8),
+			   sums_.mean(7), sums_.most[7], sums_.bufferWaits, sums_.draws);
 		if (onSpus_)
 			benchRays();
 		screenshot();
@@ -439,11 +452,13 @@ private:
 		free(file);
 	}
 
-	// Times over a run: ppu, wait, spus, solver, pairs, contacts.
+	// Times over a run: ppu, wait, spus, solver, pairs, contacts; the frame's cpu, its wait for the
+	// command buffer, updateNodes().
 	struct Sums {
-		f32 sum[6] = {}, most[6] = {};
-		u32 n[6] = {};
+		f32 sum[9] = {}, most[9] = {};
+		u32 n[9] = {};
 		u32 pairs = 0, contacts = 0, dropped = 0;
+		u32 draws = 0, bufferWaits = 0;	// the last frame's
 		void add(u32 k, f32 v)
 		{
 			sum[k] += v;
@@ -474,6 +489,7 @@ private:
 	bool paused_ = false;
 	bool bench_ = false;
 	u32 benchStep_ = 0;
+	f32 nodesMs_ = 0.0f;
 	Sums sums_;
 	const char *dir_ = "/host_root/tmp/";
 };
