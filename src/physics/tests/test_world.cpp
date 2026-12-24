@@ -572,6 +572,65 @@ void testLateNodes()
 	CHECK(late > 10 || !useJobs);
 }
 
+// Lines see bodies where position() says they are: added, moved, removed, and stepped.
+void testRays()
+{
+	PhysicsWorld w;
+	PhysicsRayHit hit;
+	const Point3 left(-5, 0, 0), right(5, 0, 0);
+	CHECK(!w.rayCast(left, right, hit));	// not initialized
+	PhysicsConfig config;
+	config.gravity = Vector3(0.0f);
+	CHECK(ok(init(w, config)) && !w.rayCast(left, right, hit) && hit.body == kNoBody);
+	PhysicsBody b = PhysicsBody::sphere(0.5f, 1.0f);
+	b.position = Point3(-2, 0, 0);
+	const BodyId a = w.add(b);
+	b = PhysicsBody::box(Vector3(0.5f), 1.0f);
+	b.position = Point3(2, 0, 0);
+	const BodyId c = w.add(b);
+	CHECK(w.rayCast(left, right, hit) && hit.body == a && near(hit.position.getX(), -2.5f) && near(hit.fraction, 0.25f));
+	CHECK(near(hit.normal.getX(), -1.0f));
+	CHECK(w.rayCast(right, left, hit) && hit.body == c && near(hit.position.getX(), 2.5f) && near(hit.normal.getX(), 1.0f));
+	CHECK(w.rayCast(left, right, hit, a) && hit.body == c && near(hit.position.getX(), 1.5f));
+	CHECK(!w.rayCast(left, Point3(0.0f), hit, a));
+	step(w);
+	w.setTransform(a, Point3(-2, 3, 0), Quat::identity());
+	CHECK(w.rayCast(left, right, hit) && hit.body == c);
+	w.setTransform(a, Point3(-2, 0, 0), Quat::identity());
+	CHECK(w.rayCast(left, right, hit) && hit.body == a);
+	w.setVelocity(a, Vector3(0, 0, 60));
+	run(w, 2);
+	CHECK(w.rayCast(left, right, hit) && hit.body == c);
+	CHECK(w.rayCast(Point3(-2, 5, 2), Point3(-2, -5, 2), hit) && hit.body == a);
+	w.remove(c);
+	CHECK(!w.rayCast(left, right, hit) && w.rayCast(Point3(-2, 5, 2), Point3(-2, -5, 2), hit, c) && hit.body == a);
+	b.position = Point3(0.0f);
+	const BodyId d = w.add(b);
+	CHECK(d != c && w.rayCast(left, right, hit) && hit.body == d);
+	w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0, -4, 0)));
+	CHECK(w.rayCast(Point3(9, 0, 9), Point3(9, -8, 9), hit) && near(hit.position.getY(), -4.0f) && near(hit.fraction, 0.5f));
+
+	// A pile while it falls: straight down on a body from right above, that body or one over it.
+	PhysicsWorld pile;
+	CHECK(ok(init(pile)));
+	pile.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	BodyId ids[200];
+	u32 seed = 5;
+	for (BodyId &id : ids) {
+		b = random(seed) < 0.5f ? PhysicsBody::sphere(0.3f, 1.0f) : PhysicsBody::box(Vector3(0.3f), 1.0f);
+		b.position = Point3(4.0f * random(seed), 1.0f + 8.0f * random(seed), 4.0f * random(seed));
+		id = pile.add(b);
+	}
+	for (int i = 0; i < 60; ++i) {
+		step(pile);
+		for (const BodyId id : ids) {
+			const Point3 p = pile.position(id);
+			CHECK(pile.rayCast(Point3(p.getX(), 50.0f, p.getZ()), p, hit));
+			CHECK(hit.position.getY() >= p.getY() + 0.29f && (hit.body == id || pile.position(hit.body).getY() > p.getY() - 0.6f));
+		}
+	}
+}
+
 } // namespace
 
 int main()
@@ -584,6 +643,7 @@ int main()
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
 		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
+		{"lines", testRays},
 	};
 	int failures = 0, count = 0;
 	jobs.init();

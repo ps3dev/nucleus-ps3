@@ -13,6 +13,7 @@
 #include <nucleus/scene.hpp>
 
 #include "physics_jobs.h"
+#include "physics_rays.h"
 
 namespace nucleus {
 namespace {
@@ -103,6 +104,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	const u32 atChanges = place(changes, sizeof(PhysChange)), atHits = place(kHitsRoom, sizeof(PhysicsHit));
 	const u32 atFound = place(kMaxHits, sizeof(PhysHit));
 	const u32 atParents = place(bodies, sizeof(u16)), atStates = place(bodies, 1);
+	const u32 atSpheres = place((bodies + 3) / 4, sizeof(PhysSpheres4));
 	const u32 atQueued = bytes;		// with jobs: twice the same
 	if (config.jobs)
 		for (u32 i = 0; i < 2; ++i) {
@@ -121,6 +123,9 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	u8 *p = static_cast<u8 *>(memory_);
 	bodies_ = reinterpret_cast<PhysBody *>(p + atBodies);
 	added_ = reinterpret_cast<PhysBody *>(p + atAdded);
+	spheres_ = reinterpret_cast<PhysSpheres4 *>(p + atSpheres);
+	for (u32 i = 0; i < (bodies + 3) / 4; ++i)
+		spheres_[i].rr = pf4(-1.0f);
 	work_ = reinterpret_cast<PhysWork *>(p + atWork);
 	work_->bounds = reinterpret_cast<PhysBounds4 *>(p + atBounds);
 	work_->pairs = reinterpret_cast<PhysPair *>(p + atPairs);
@@ -194,6 +199,7 @@ void PhysicsWorld::release()
 	queued_[0] = queued_[1] = Queued();
 	memory_ = nullptr;
 	bodies_ = added_ = nullptr;
+	spheres_ = nullptr;
 	work_ = nullptr;
 	slots_ = nullptr;
 	changes_ = nullptr;
@@ -289,6 +295,8 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	s.last = s.now;
 	memcpy(s.velocity, b.velocity, sizeof(b.velocity));
 	memcpy(s.angular, b.angular, sizeof(b.angular));
+	spheres_[index / 4].rr[index % 4] = phys_ray_reach(&b);
+	placeSphere(index);
 	s.node = body.node;
 	s.user = body.user;
 	++stats_.bodies;
@@ -306,6 +314,7 @@ void PhysicsWorld::remove(BodyId id)
 	Slot &s = slots_[c->index];
 	touched_ = true;
 	s.used = false;
+	spheres_[c->index / 4].rr[c->index % 4] = -1.0f;
 	++s.generation;
 	s.node = nullptr;
 	s.user = nullptr;
@@ -325,6 +334,7 @@ void PhysicsWorld::setTransform(BodyId id, const Point3 &position, const Quat &r
 	memcpy(s.now.position, c->v, sizeof(s.now.position));
 	memcpy(s.now.rotation, c->v + 4, sizeof(s.now.rotation));
 	s.last = s.now;
+	placeSphere(c->index);
 	s.asleep = false;
 	s.placedStep = step_ + 1;
 	touched_ = true;
@@ -410,6 +420,51 @@ void *PhysicsWorld::user(BodyId id) const
 	return i < 0 ? nullptr : slots_[i].user;
 }
 
+// The sphere around a body, to where it is now.
+void PhysicsWorld::placeSphere(u32 index)
+{
+	PhysSpheres4 &s = spheres_[index / 4];
+	const f32 *p = slots_[index].now.position;
+	s.x[index % 4] = p[0];
+	s.y[index % 4] = p[1];
+	s.z[index % 4] = p[2];
+}
+
+bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore) const
+{
+	f32 a[3], b[3];
+	store(a, Vector3(from));
+	store(b, Vector3(to));
+	PhysRay ray;
+	if (!memory_ || !phys_ray(&ray, pv_load(a), pv_load(b)))
+		return false;
+
+	const s32 without = find(ignore);
+	s32 found = -1;
+	f32 most = 1.0f;
+	PhysV3 normal = pv3(0.0f, 0.0f, 0.0f);
+	for (u32 i = 0; i < end_; i += 4)
+		for (u32 bits = phys_ray_near(&spheres_[i / 4], &ray, most); bits;) {
+			const s32 lane = __builtin_clz(bits) - 28, k = static_cast<s32>(i) + lane;
+			bits &= ~(8u >> lane);
+			f32 t;
+			PhysV3 n;
+			if (k != without && phys_ray_body(&ray, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n)) {
+				found = k;
+				most = t;
+				normal = n;
+			}
+		}
+	if (found < 0)
+		return false;
+	const PhysV3 at = pv_madd(ray.from, ray.along, most);
+	hit.body = idOf(static_cast<u32>(found));
+	hit.position = Point3(at.x, at.y, at.z);
+	hit.normal = Vector3(normal.x, normal.y, normal.z);
+	hit.fraction = most;
+	return true;
+}
+
 //---------------------------------------------------------------------------------------------
 
 // The changes made since the last step, in their order (without jobs).
@@ -436,6 +491,7 @@ void PhysicsWorld::publish(u32 step, const void *poses, u32 stride, u32 count, c
 		const PhysPose &p = *reinterpret_cast<const PhysPose *>(static_cast<const u8 *>(poses) + i * stride);
 		memcpy(s.now.position, p.position, sizeof(p.position));
 		memcpy(s.now.rotation, p.rotation, sizeof(p.rotation));
+		placeSphere(i);
 		memcpy(s.velocity, p.velocity, sizeof(p.velocity));
 		memcpy(s.angular, p.angular, sizeof(p.angular));
 		s.asleep = (p.flags & PHYS_BODY_ASLEEP) != 0;

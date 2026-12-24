@@ -12,6 +12,7 @@ struct PhysChange;
 struct PhysFrame;
 struct PhysHit;
 struct PhysPose;
+struct PhysSpheres4;
 struct PhysStep;
 struct PhysWork;
 
@@ -85,6 +86,14 @@ struct PhysicsHit {
 	f32 speed;			// how fast they met, m/s
 };
 
+// What a line hits first.
+struct PhysicsRayHit {
+	BodyId body = kNoBody;
+	Point3 position = Point3(0.0f);
+	Vector3 normal = Vector3(0.0f);	// the surface's, towards the line's start
+	f32 fraction = 1.0f;			// of the way from its start to its end
+};
+
 struct PhysicsConfig {
 	u32 maxBodies = 640;		// up to PhysicsWorld::kMaxBodies, fixed ones and planes included
 	u32 maxPairs = 4096;		// pairs of bodies near each other: about 6 per body in a pile
@@ -150,6 +159,11 @@ public:
 	SceneNode *node(BodyId id) const;
 	void *user(BodyId id) const;
 
+	// The first body on the straight way between two points, or false: for shots, picking, the ground
+	// under something. It is answered at once, by the PPU, for where position() says the bodies are.
+	// One that the line starts in is not hit, and neither is ignore (the one asking, say). Wakes none.
+	bool rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore = kNoBody) const;
+
 	// Moves everything by dt seconds: call it with the same dt each time (Application's fixed step).
 	void step(f32 dt);
 	// On the SPUs: waits for the steps queued and takes their results now.
@@ -199,6 +213,7 @@ private:
 	s32 find(BodyId id) const;
 	BodyId idOf(u32 index) const { return static_cast<u32>(slots_[index].generation) << 16 | (index + 1); }
 	::PhysChange *change(BodyId id, u32 what);
+	void placeSphere(u32 index);
 	void makeChanges();
 	void describe(::PhysStep &s, f32 dt);
 	bool queueStep(f32 dt);
@@ -207,7 +222,8 @@ private:
 
 	void *memory_ = nullptr;		// everything below
 	::PhysBody *bodies_ = nullptr;	// [maxBodies_]: with jobs, theirs
-	::PhysBody *added_ = nullptr;	// [maxBodies_]: bodies whose Add waits
+	::PhysBody *added_ = nullptr;	// [maxBodies_]: as they were added; their shapes are read here later too
+	::PhysSpheres4 *spheres_ = nullptr;	// [(maxBodies_ + 3) / 4]: around where they are now
 	::PhysWork *work_ = nullptr;
 	Queued queued_[2] = {};			// step n: n % 2; without jobs only hits of the first
 	Slot *slots_ = nullptr;			// [maxBodies_]

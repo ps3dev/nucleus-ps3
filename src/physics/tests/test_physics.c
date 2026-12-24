@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "physics_rays.h"
 #include "physics_step.h"
 
 #define MAX_BODIES	600
@@ -762,6 +763,148 @@ static int test_hit_asleep(void)
 	return failed;
 }
 
+/* how far a point is outside a body; inside: negative */
+static float beyond(const PhysBody *b, PhysV3 p)
+{
+	const PhysV3 d = pv_sub(p, pv_load(b->position));
+	PhysM3 r;
+	PhysV3 q;
+	float most = -1e30f, out = 0.0f;
+	int i;
+
+	if (b->shape == PHYS_PLANE)
+		return pv_dot(p, pv_load(b->size)) - b->size_w;
+	if (b->shape == PHYS_SPHERE)
+		return sqrtf(pv_dot(d, d)) - b->size[0];
+	r = pm_from_quat(b->rotation);
+	q = pm_tmul(&r, d);
+	for (i = 0; i < 3; i++) {
+		const float s = pf_abs(pv_get(q, i)) - b->size[i];
+
+		most = pf_max(most, s);
+		out += s > 0.0f ? s * s : 0.0f;
+	}
+	return most > 0.0f ? sqrtf(out) : most;
+}
+
+/* the first body a line hits, the way the world does it: its number, or -1 */
+static int cast(PhysV3 from, PhysV3 to, float *t, PhysV3 *n)
+{
+	PhysSpheres4 s[(64 + 3) / 4];
+	PhysRay ray;
+	uint32_t i;
+	int hit = -1;
+
+	*t = 1.0f;
+	if (!phys_ray(&ray, from, to))
+		return -1;
+	for (i = 0; i < 64; i++) {
+		s[i / 4].x[i % 4] = i < body_count ? bodies[i].position[0] : 0.0f;
+		s[i / 4].y[i % 4] = i < body_count ? bodies[i].position[1] : 0.0f;
+		s[i / 4].z[i % 4] = i < body_count ? bodies[i].position[2] : 0.0f;
+		s[i / 4].rr[i % 4] = i < body_count ? phys_ray_reach(&bodies[i]) : -1.0f;
+	}
+	for (i = 0; i < body_count; i++) {
+		float at;
+		PhysV3 m;
+
+		if ((phys_ray_near(&s[i / 4], &ray, *t) & 8u >> i % 4) &&
+			phys_ray_body(&ray, &bodies[i], bodies[i].position, bodies[i].rotation, *t, &at, &m)) {
+			hit = (int)i;
+			*t = at;
+			*n = m;
+		}
+	}
+	return hit;
+}
+
+/* lines at one body each, whose answers are known */
+static int test_ray_known(void)
+{
+	int failed = 0;
+	PhysV3 n;
+	float t;
+
+	reset();
+	add_sphere(pv3(0, 0, 0), 1.0f, 1.0f);
+	CHECK(cast(pv3(-3, 0, 0), pv3(1, 0, 0), &t, &n) == 0 && fabsf(t - 0.5f) < 1e-6f && n.x < -0.999f, "%f", t);
+	CHECK(cast(pv3(-3, 0, 0), pv3(-1.01f, 0, 0), &t, &n) == -1, "ends before it");
+	CHECK(cast(pv3(3, 0, 0), pv3(5, 0, 0), &t, &n) == -1, "behind it");
+	CHECK(cast(pv3(0.5f, 0, 0), pv3(5, 0, 0), &t, &n) == -1, "starts inside");
+	CHECK(cast(pv3(-3, 1.01f, 0), pv3(3, 1.01f, 0), &t, &n) == -1, "past it");
+	CHECK(cast(pv3(-3, 0, 0), pv3(-3, 0, 0), &t, &n) == -1, "no line");
+	CHECK(cast(pv3(-1000, 0.5f, 0), pv3(1000, 0.5f, 0), &t, &n) == 0 &&
+			  fabsf(-1000.0f + 2000.0f * t + sqrtf(0.75f)) < 1e-3f && fabsf(n.y - 0.5f) < 1e-3f, "from far: %f, %f", t, n.y);
+	reset();
+	turn(add_box(pv3(0, 0, 0), pv3(1, 2, 3), 1.0f), pv3(0, 0, 1), 1.57079633f);	/* 2 along x now */
+	CHECK(cast(pv3(-4, 0, 0), pv3(4, 0, 0), &t, &n) == 0 && fabsf(t - 0.25f) < 1e-5f && n.x < -0.999f, "%f", t);
+	CHECK(cast(pv3(0, 5, 0), pv3(0, -5, 0), &t, &n) == 0 && fabsf(t - 0.4f) < 1e-5f && n.y > 0.999f, "%f", t);
+	CHECK(cast(pv3(0, 0, 0), pv3(0, -5, 0), &t, &n) == -1, "starts inside");
+	CHECK(cast(pv3(-4, 1.01f, 0), pv3(4, 1.01f, 0), &t, &n) == -1, "along its side");
+	reset();
+	add_plane(pv3(0, 1, 0), 1.0f);
+	CHECK(cast(pv3(7, 5, 0), pv3(9, -3, 0), &t, &n) == 0 && fabsf(t - 0.5f) < 1e-6f && n.y == 1.0f, "%f", t);
+	CHECK(cast(pv3(0, 5, 0), pv3(0, 1.01f, 0), &t, &n) == -1, "ends above it");
+	CHECK(cast(pv3(0, 0, 0), pv3(0, 5, 0), &t, &n) == -1, "from below");
+	CHECK(cast(pv3(0, 5, 0), pv3(9, 5, 0), &t, &n) == -1, "along it");
+	return failed;
+}
+
+/* random lines through random bodies: the hit is on the body's surface and faces the line, and no
+ * point of the line before it is in any body, found by trying many */
+static int test_ray_random(void)
+{
+	int failed = 0, set, i, k, hits = 0, lines = 0;
+
+	srand(21);
+	for (set = 0; set < 60; set++) {
+		reset();
+		if (set % 3 == 0)
+			add_plane(pv3(0, 1, 0), -3.0f);
+		while (body_count < 24) {
+			const PhysV3 at = pv3(5.0f * rnd2(), 3.0f * rnd2(), 5.0f * rnd2());
+			PhysBody *b;
+
+			if (rand() & 1)
+				b = add_sphere(at, 0.2f + rnd(), 1.0f);
+			else
+				b = add_box(at, pv3(0.1f + rnd(), 0.1f + rnd(), 0.1f + rnd()), 1.0f);
+			turn(b, pv3(rnd2(), rnd2(), rnd2() + 1.5f), 6.0f * rnd());
+		}
+		for (i = 0; i < 100; i++, lines++) {
+			const PhysV3 from = pv3(8.0f * rnd2(), 5.0f * rnd2(), 8.0f * rnd2()), to = pv3(8.0f * rnd2(), 5.0f * rnd2(), 8.0f * rnd2());
+			const PhysV3 d = pv_sub(to, from);
+			PhysV3 n = pv3(0, 0, 0);
+			float t;
+			const int hit = cast(from, to, &t, &n);
+
+			if (hit >= 0) {
+				const PhysV3 at = pv_madd(from, d, t);
+				const float out = beyond(&bodies[hit], at), up = beyond(&bodies[hit], pv_madd(at, n, 0.01f));
+
+				hits++;
+				CHECK(fabsf(out) < 1e-4f && t >= 0.0f && t < 1.0f, "%f from the surface, t %f", out, t);
+				CHECK(fabsf(up - 0.01f) < 2e-4f && pv_dot(n, d) < 0.0f && fabsf(pv_dot(n, n) - 1.0f) < 1e-4f, "normal: %f", up);
+			}
+			for (k = 0; k < (int)body_count; k++) {
+				int j;
+
+				if (beyond(&bodies[k], from) <= 0.0f) {
+					CHECK(k != hit, "it starts inside");
+					continue;
+				}
+				for (j = 0; j < 400 && (float)j / 400.0f < t; j++)
+					if (beyond(&bodies[k], pv_madd(from, d, (float)j / 400.0f)) < -1e-4f)
+						break;
+				CHECK(j == 400 || (float)j / 400.0f >= t, "body %d is in the way at %f, hit %d at %f", k, (float)j / 400.0f, hit, t);
+			}
+		}
+	}
+	INFO("%d of %d lines hit", hits, lines);
+	CHECK(hits > lines / 5 && hits < lines, "%d", hits);	/* neither all nor hardly any */
+	return failed;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -784,6 +927,8 @@ int main(int argc, char **argv)
 		{ "pile of 512", test_pile },
 		{ "pile of 512, asleep", test_pile_asleep },
 		{ "ball into a sleeping wall", test_hit_asleep },
+		{ "lines, known", test_ray_known },
+		{ "lines, random", test_ray_random },
 	};
 	size_t i;
 
