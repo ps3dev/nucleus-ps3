@@ -13,7 +13,8 @@
  *             makes them ready for the solver. A share starts in manifolds and constraints where
  *             it does among the pairs, so there are gaps between the jobs' contacts. Those of
  *             sleeping bodies are only kept: they have no constraint
- *   solve     one job: solves, moves the bodies, and closes the gaps in manifolds; copies what
+ *   solve     one job: groups the constraints by four in their place, solves, moves the bodies,
+ *             and closes the gaps in manifolds; copies what
  *             the PPU reads of the bodies, since the next step may follow at once
  *
  * With barriers between them. All are queued at once: each reads what the ones before it counted.
@@ -35,7 +36,7 @@ typedef struct PhysFrame {
 	uint64_t manifolds_ea;		/* PhysManifold[max_pairs]: written */
 	uint64_t old_ea;			/* PhysManifold[]: the last step's, without gaps */
 	uint64_t old_result_ea;		/* the last step's PhysResult: how many those are */
-	uint64_t constraints_ea;	/* PhysConstraint[max_pairs] */
+	uint64_t constraints_ea;	/* PhysConstraint[max_pairs]; then the PhysBatches */
 	uint64_t pair_counts_ea;	/* PhysCount[pair_jobs] */
 	uint64_t sleep_count_ea;	/* PhysCount: the ticks only */
 	uint64_t contact_counts_ea;	/* PhysCount[contact_jobs] */
@@ -85,7 +86,7 @@ typedef struct PhysResult {
 #define PHYS_PAIRS_CHUNK	512		/* 2 KB */
 #define PHYS_OLD_CHUNK		64		/* 10 KB */
 #define PHYS_OUT_CHUNK		32		/* 5 KB and 10 KB */
-#define PHYS_SOLVE_CHUNK	16		/* 5 KB */
+#define PHYS_SOLVE_CHUNK	16		/* 5 KB: 4 PhysBatches */
 #define PHYS_SOLVE_BUFFERS	3
 
 #define PHYS_CHANGES_SCRATCH(bodies)													\
@@ -105,6 +106,10 @@ typedef struct PhysResult {
 	 PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK * (sizeof(PhysConstraint) + sizeof(PhysManifold)) +	\
 	 PHYS_BODY_CHUNK * (sizeof(PhysBody) + sizeof(PhysPose)) + PHYS_HITS_MAX * sizeof(PhysHit))
 
+/* the solve job's windows lie where its last three buffers come later */
+PHYS_STATIC_ASSERT((PHYS_WINDOW + 1) * sizeof(PhysBatch) + PHYS_BODIES_MAX * sizeof(uint16_t) <=
+				   PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK * sizeof(PhysManifold) +
+				   PHYS_BODY_CHUNK * (sizeof(PhysBody) + sizeof(PhysPose)) + PHYS_HITS_MAX * sizeof(PhysHit), "no room");
 PHYS_STATIC_ASSERT(sizeof(PhysFrame) % 16 == 0 && sizeof(PhysFrame) == 176, "PhysFrame is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysCount) == 16 && sizeof(PhysResult) == 32, "DMAed: keep the sizes");
 

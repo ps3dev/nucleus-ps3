@@ -13,6 +13,7 @@ extern uint32_t test_dma_mask;
 }
 #endif
 #define mfc_getf(ls, ea, bytes, tag, tid, rid)	test_dma(ls, ea, bytes, tag, 0)
+#define mfc_put(ls, ea, bytes, tag, tid, rid)	test_dma(ls, ea, bytes, tag, 1)
 #define mfc_putf(ls, ea, bytes, tag, tid, rid)	test_dma(ls, ea, bytes, tag, 1)
 #define mfc_write_tag_mask(mask)				(test_dma_mask = (mask))
 #define mfc_read_tag_status_all()				test_dma_wait(test_dma_mask)

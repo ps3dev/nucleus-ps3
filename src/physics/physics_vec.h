@@ -16,6 +16,9 @@
 #include <spu_intrinsics.h>
 #endif
 
+/* what seldom runs or needs no speed: once in a job's program, not at every call */
+#define PHYS_APART		__attribute__((noinline, unused))
+
 /* p: aligned to 16 bytes */
 typedef float PhysF4Memory __attribute__((vector_size(16), may_alias));
 
@@ -215,6 +218,18 @@ static inline void pf4_transpose3(const PhysF4 *m, PhysF4 *t)
 	t[0] = pf4_shuffle(low, m[2], 0, 1, 4, 7);
 	t[1] = pf4_shuffle(low, m[2], 2, 3, 5, 7);
 	t[2] = pf4_shuffle(high, m[2], 0, 1, 6, 7);
+}
+
+/* four vectors' first lanes, their second, third and fourth */
+static inline void pf4_transpose4(PhysF4 a, PhysF4 b, PhysF4 c, PhysF4 d, PhysF4 *t)
+{
+	const PhysF4 ab = pf4_shuffle(a, b, 0, 4, 1, 5), cd = pf4_shuffle(c, d, 0, 4, 1, 5);
+	const PhysF4 ab2 = pf4_shuffle(a, b, 2, 6, 3, 7), cd2 = pf4_shuffle(c, d, 2, 6, 3, 7);
+
+	t[0] = pf4_shuffle(ab, cd, 0, 1, 4, 5);
+	t[1] = pf4_shuffle(ab, cd, 2, 3, 6, 7);
+	t[2] = pf4_shuffle(ab2, cd2, 0, 1, 4, 5);
+	t[3] = pf4_shuffle(ab2, cd2, 2, 3, 6, 7);
 }
 
 /* the rotation matrix's columns of a unit quaternion (x y z w); their fourth lanes: anything */

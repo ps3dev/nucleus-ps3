@@ -58,6 +58,8 @@ static void reset(void)
 		work.old = xcalloc(MAX_PAIRS, sizeof(PhysManifold));
 		work.solver_bodies = xcalloc(MAX_BODIES, sizeof(PhysSolverBody));
 		work.constraints = xcalloc(MAX_PAIRS, sizeof(PhysConstraint));
+		work.open = xcalloc(PHYS_WINDOW + 1, sizeof(PhysBatch));
+		work.in = xcalloc(MAX_BODIES, sizeof(uint16_t));
 		work.groups.parent = xcalloc(MAX_BODIES, sizeof(uint16_t));
 		work.groups.state = xcalloc(MAX_BODIES, 1);
 		work.max_pairs = MAX_PAIRS;
@@ -1097,6 +1099,180 @@ static int test_ray_random(void)
 	return failed;
 }
 
+static float random_in(float lo, float hi)
+{
+	return lo + (hi - lo) * (float)rand() / (float)RAND_MAX;
+}
+
+static PhysF4 random_unit(void)
+{
+	const PhysF4 v = { random_in(-1, 1), random_in(-1, 1), random_in(0.1f, 1), 0.0f };
+
+	return v * pf4_rsqrt(pf4_dot(v, v));
+}
+
+/* a contact's points of a finished batch: id and impulses */
+static void impulses_of(const PhysBatch *b, uint32_t lane, PhysF4 *out)
+{
+	uint32_t k;
+
+	for (k = 0; k < (phys_batch_contact(b, lane) & 7); k++)
+		out[k] = *phys_batch_impulse(b, lane, k);
+}
+
+/* the groups of four: every contact once, none with a moving body of another's; and the solver's
+ * loops for four give what those for one give */
+static int test_groups(void)
+{
+	enum { BODIES = 200, CONTACTS = 1200 };
+	static PhysSolverBody start[BODIES], one[BODIES], four[BODIES];
+	static PhysConstraint before[CONTACTS];
+	static uint8_t seen[CONTACTS];
+	PhysBatch *batches = (PhysBatch *)work.constraints;
+	PhysWindow window;
+	uint32_t i, k, j, count = 0, grouped = 0;
+	float worst = 0.0f;
+	int failed = 0;
+
+	srand(5);
+	memset(seen, 0, sizeof(seen));
+	for (i = 0; i < BODIES; i++) {
+		PhysSolverBody *s = &start[i];
+		const float mass = i % 7 ? random_in(0.2f, 2.0f) : 0.0f;		/* some do not move */
+
+		memset(s, 0, sizeof(*s));
+		for (k = 0; k < 3; k++) {
+			s->v[k] = random_in(-2, 2);
+			s->w[k] = random_in(-2, 2);
+			s->dp[k] = random_in(-0.01f, 0.01f);
+			s->dr[k] = random_in(-0.01f, 0.01f);
+			s->inertia[k][k] = 5.0f * mass;
+		}
+		s->inertia[0][1] = s->inertia[1][0] = 0.5f * mass;
+		s->inertia[1][2] = s->inertia[2][1] = -0.7f * mass;
+		s->has[PHYS_HAS_INV_MASS] = mass;
+	}
+	for (i = 0; i < CONTACTS; i++) {
+		PhysConstraint *c = &before[i];
+		const uint32_t points = 1 + (uint32_t)rand() % PHYS_POINTS_MAX;
+
+		memset(c, 0, sizeof(*c));
+		do {
+			c->a = (uint16_t)(rand() % BODIES);
+			c->b = (uint16_t)(rand() % BODIES);
+		} while (c->a == c->b || (c->a % 7 == 0 && c->b % 7 == 0));
+		c->contact = i * 8 + points;
+		c->friction = random_in(0, 1);
+		c->restitution = rand() % 2 ? 0.5f : 0.0f;
+		c->normal = random_unit();
+		pf4_basis(c->normal, &c->t1, &c->t2);
+		c->normal[3] = 30.0f;
+		c->t1[3] = 0.9f;
+		c->t2[3] = 0.1f;
+		for (k = 0; k < points; k++) {
+			PhysRow *r = &c->rows[k];
+			const uint32_t id = i * 16 + k;
+
+			r->ra = (PhysF4){ random_in(-0.5f, 0.5f), random_in(-0.5f, 0.5f), random_in(-0.5f, 0.5f), random_in(-0.02f, 0.02f) };
+			r->rb = (PhysF4){ random_in(-0.5f, 0.5f), random_in(-0.5f, 0.5f), random_in(-0.5f, 0.5f), random_in(0.1f, 0.3f) };
+			r->has = (PhysF4){ random_in(0.1f, 0.2f), random_in(-3, 0), 0.0f, random_in(0, 1) };
+			r->tangent = (PhysF4){ random_in(-0.1f, 0.1f), random_in(-0.1f, 0.1f), 0.0f, 0.0f };
+			memcpy((char *)&r->tangent + 8, &id, 4);
+		}
+	}
+	memcpy(work.constraints, before, sizeof(before));
+	phys_window_start(&window, work.open, work.in, BODIES);
+	for (i = 0; i < CONTACTS; i++) {
+		count += phys_window_add(&window, &work.constraints[i], start, &batches[count]);
+		CHECK(count * 4 <= i + 1, "batch %u over contact %u", count, i);
+	}
+	while (phys_window_end(&window, &batches[count]))
+		count++;
+	CHECK(count == CONTACTS / 4, "%u batches", count);
+	for (i = 0; i < BODIES; i++)
+		CHECK(!work.in[i], "body %u still in a group", i);
+
+	for (i = 0; i < count; i++) {
+		PhysBatch *b = &batches[i];
+		const int is_four = phys_is_four(b) != 0;
+		PhysConstraint alone[4];
+		uint32_t place[4];
+
+		grouped += is_four ? 4 : 0;
+		for (k = 0; k < 4; k++) {
+			const uint32_t contact = phys_batch_contact(b, k);
+
+			place[k] = contact >> 3;
+			CHECK(contact && place[k] < CONTACTS && !seen[place[k]], "contact %u", place[k]);
+			if (!contact || place[k] >= CONTACTS)
+				return 1;
+			seen[place[k]] = 1;
+			alone[k] = before[place[k]];
+			CHECK(contact == alone[k].contact, "contact %x, not %x", contact, alone[k].contact);
+			for (j = 0; is_four && j < k; j++)
+				CHECK((alone[j].a % 7 == 0 || (alone[j].a != alone[k].a && alone[j].a != alone[k].b)) &&
+					  (alone[j].b % 7 == 0 || (alone[j].b != alone[k].a && alone[j].b != alone[k].b)),
+					  "contacts %u and %u share a body", place[j], place[k]);
+		}
+		memcpy(one, start, sizeof(one));
+		memcpy(four, start, sizeof(four));
+		phys_warm_start(alone, 4, one);
+		phys_solve(alone, 4, one, 1 / 240.0f, 1);
+		phys_solve(alone, 4, one, 1 / 240.0f, 0);
+		phys_bounce(alone, 4, one);
+		phys_warm_start_batches(b, 1, four);
+		phys_solve_batches(b, 1, four, 1 / 240.0f, 1);
+		phys_solve_batches(b, 1, four, 1 / 240.0f, 0);
+		phys_bounce_batches(b, 1, four);
+		phys_batch_finish(b);
+		for (k = 0; k < BODIES; k++)
+			for (j = 0; j < 3; j++)
+				worst = pf_max(worst, pf_max(fabsf(one[k].v[j] - four[k].v[j]), fabsf(one[k].w[j] - four[k].w[j])));
+		for (k = 0; k < 4; k++) {
+			PhysF4 got[PHYS_POINTS_MAX];
+
+			impulses_of(b, k, got);
+			for (j = 0; j < phys_points(&alone[k]); j++) {
+				const PhysRow *r = &alone[k].rows[j];
+				uint32_t id;
+
+				memcpy(&id, &got[j], 4);
+				CHECK(id == place[k] * 16 + j, "point %x of contact %u", id, place[k]);
+				worst = pf_max(worst, fabsf(got[j][1] - r->has[PHYS_ROW_IMPULSE]));
+				worst = pf_max(worst, pf_max(fabsf(got[j][2] - r->tangent[0]), fabsf(got[j][3] - r->tangent[1])));
+			}
+		}
+	}
+	INFO("%u of %u in groups, four and one differ by %g at most", grouped, CONTACTS, worst);
+	CHECK(grouped > CONTACTS * 9 / 10, "%u in groups", grouped);
+	CHECK(worst < 1e-3f, "four and one differ by %f", worst);
+	return failed;
+}
+
+/* boxes on a loose slab: all contacts share it, so there are no groups, and they are solved one by one */
+static int test_slab(void)
+{
+	int failed = 0, i, on = 0;
+	uint32_t s, single = 0;
+
+	reset();
+	add_plane(pv3(0, 1, 0), 0.0f);
+	add_box(pv3(0, 0.25f, 0), pv3(4, 0.25f, 4), 200.0f);
+	for (i = 0; i < 100; i++)
+		add_box(pv3((i % 10 - 4.5f) * 0.7f, 0.72f, (i / 10 - 4.5f) * 0.7f), pv3(0.2f, 0.2f, 0.2f), 1.0f);
+	run(3.0f);
+	for (s = 0; s < (work.manifold_count + 3) / 4; s++)
+		single += !phys_is_four((const PhysBatch *)work.constraints + s);
+	for (i = 2; i < (int)body_count; i++)
+		on += fabsf(bodies[i].position[1] - 0.7f) < 0.01f && speed(&bodies[i]) < 0.02f;
+	INFO("%u contacts, %u batches without groups, %d of 100 at rest", work.manifold_count, single, on);
+	CHECK(work.manifold_count == 101, "%u contacts", work.manifold_count);
+	CHECK(single > 20, "%u batches without groups", single);
+	CHECK(on == 100, "%d of 100 at rest", on);
+	CHECK(fabsf(bodies[1].position[1] - 0.25f) < 0.01f, "the slab at %f", bodies[1].position[1]);
+	return failed;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -1116,6 +1292,8 @@ int main(int argc, char **argv)
 		{ "box and box", test_box_box },
 		{ "box and sphere", test_box_sphere },
 		{ "pairs in ranges", test_pair_ranges },
+		{ "groups of four", test_groups },
+		{ "boxes on a loose slab", test_slab },
 		{ "pile of 512", test_pile },
 		{ "pile of 512, asleep", test_pile_asleep },
 		{ "ball into a sleeping wall", test_hit_asleep },

@@ -113,6 +113,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	const u32 atChanges = place(changes, sizeof(PhysChange)), atHits = place(kHitsRoom, sizeof(PhysicsHit));
 	const u32 atFound = place(kMaxHits, sizeof(PhysHit));
 	const u32 atParents = place(bodies, sizeof(u16)), atStates = place(bodies, 1);
+	const u32 atOpen = place(PHYS_WINDOW + 1, sizeof(PhysBatch)), atIn = place(bodies, sizeof(u16));
 	const u32 atSpheres = place((bodies + 3) / 4, sizeof(PhysSpheres4));
 	const u32 atQueued = bytes;		// with jobs: twice the same
 	if (config.jobs)
@@ -142,6 +143,8 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	work_->old = reinterpret_cast<PhysManifold *>(p + atOld);
 	work_->solver_bodies = reinterpret_cast<PhysSolverBody *>(p + atSolver);
 	work_->constraints = reinterpret_cast<PhysConstraint *>(p + atConstraints);
+	work_->open = reinterpret_cast<PhysBatch *>(p + atOpen);
+	work_->in = reinterpret_cast<u16 *>(p + atIn);
 	work_->groups.parent = reinterpret_cast<u16 *>(p + atParents);
 	work_->groups.state = p + atStates;
 	work_->max_pairs = pairs;

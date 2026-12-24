@@ -5,7 +5,8 @@
  * Phase 3: sequential impulses over PHYS_SUBSTEPS short steps. Each one adds gravity, solves the
  * contacts once with a soft push out of overlaps, moves the bodies, and solves once more without
  * the push, so it adds no energy. Impulses carry over from step to step. Contacts are taken in the
- * same order every time: the same input gives the same result.
+ * same order every time: the same input gives the same result. Most are solved four at once
+ * (physics_four.h); here are the loops for one.
  *
  * The passes take any run of the contacts, so that a job can stream them through its memory:
  *
@@ -15,7 +16,7 @@
  *     phys_warm_start() and phys_solve(push 1), over all contacts each
  *     phys_end_substep() for every body
  *     phys_solve(push 0) over all contacts
- *   phys_bounce() over all contacts, then phys_store() for each contact and phys_store_body()
+ *   phys_bounce() over all contacts, then phys_store_body() for every body
  */
 
 #include "physics_math.h"
@@ -49,7 +50,7 @@ typedef struct PhysRow {
 	PhysF4 ra;				/* from a's centre; and the separation at the step's start */
 	PhysF4 rb;				/* from b's; and the mass along the normal */
 	PhysF4 has;				/* PHYS_ROW_* */
-	PhysF4 tangent;			/* the impulses along t1 and t2, 0, 0 */
+	PhysF4 tangent;			/* the impulses along t1 and t2, PhysPoint::id, anything */
 } PhysRow;
 
 /* lanes of PhysRow::has */
@@ -61,7 +62,7 @@ typedef struct PhysRow {
 /* a pair's contact while it is solved: 320 bytes */
 typedef struct PhysConstraint {
 	uint16_t a, b;
-	uint32_t count;
+	uint32_t contact;		/* 8 times its place among the contacts, and how many points it has */
 	float friction;
 	float restitution;
 	PhysF4 normal;			/* and the soft push's rate */
@@ -73,6 +74,11 @@ typedef struct PhysConstraint {
 PHYS_STATIC_ASSERT(sizeof(PhysSolverBody) == 144, "keep the size stated");
 PHYS_STATIC_ASSERT(sizeof(PhysRow) == 64, "keep the size stated");
 PHYS_STATIC_ASSERT(sizeof(PhysConstraint) == 320, "PhysConstraint is DMAed: keep its size");
+
+static inline uint32_t phys_points(const PhysConstraint *c)
+{
+	return c->contact & 7;
+}
 
 static inline void phys_solver_body(const PhysBody *b, const PhysStep *step, PhysSolverBody *s)
 {
@@ -147,9 +153,9 @@ static inline PhysF4 phys_turning(const PhysSolverBody *s, PhysF4 r, PhysF4 axis
 	return x * pf4_mul(s->inertia, x);
 }
 
-/* pa, pb: the bodies' positions at the step's start */
-static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *a, const PhysSolverBody *b, PhysF4 pa,
-								   PhysF4 pb, const PhysSoft *soft, PhysConstraint *c)
+/* place: m's among the contacts; pa, pb: the bodies' positions at the step's start */
+static inline void phys_constraint(const PhysManifold *m, uint32_t place, const PhysSolverBody *a, const PhysSolverBody *b,
+								   PhysF4 pa, PhysF4 pb, const PhysSoft *soft, PhysConstraint *c)
 {
 	const PhysF4 none = pf4(0.0f), n = pf4_xyz(pf4_load(m->normal));
 	const PhysF4 mass_a = pf4_lane(a->has, PHYS_HAS_INV_MASS), mass_b = pf4_lane(b->has, PHYS_HAS_INV_MASS);
@@ -161,6 +167,7 @@ static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *
 
 	pf4_basis(n, &t1, &t2);
 	pf4_store((float *)c, pf4_load((const float *)m));	/* a, b, count, friction, restitution */
+	c->contact = place * 8 + count;
 	c->normal = pf4_with(n, pf4_lane(push, 0));
 	c->t1 = pf4_with(t1, pf4_lane(push, 1));
 	c->t2 = pf4_with(t2, pf4_lane(push, 2));
@@ -180,7 +187,7 @@ static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *
 		r->ra = pf4_with(ra, at);
 		r->rb = pf4_with(rb, pf4_lane(mass, 0));
 		r->has = pf4_shuffle(pf4_shuffle(mass, k, 1, 7, 1, 7), pf4_shuffle(none, had, 0, 5, 0, 5), 0, 1, 4, 5);
-		r->tangent = pf4_shuffle(had, none, 2, 3, 4, 5);
+		r->tangent = pf4_shuffle(had, had, 2, 3, 0, 0);
 	}
 }
 
@@ -204,7 +211,7 @@ static inline void phys_end_substep(PhysSolverBody *s, float h)
 	s->rotation = turned * pf4_rsqrt(pf4_lane(pf4_sums(squares, squares), 0) + pf4_lane(squares, 3));
 }
 
-static inline void phys_warm_start(const PhysConstraint *c, uint32_t count, PhysSolverBody *bodies)
+static PHYS_APART void phys_warm_start(const PhysConstraint *c, uint32_t count, PhysSolverBody *bodies)
 {
 	uint32_t i, k;
 
@@ -213,7 +220,7 @@ static inline void phys_warm_start(const PhysConstraint *c, uint32_t count, Phys
 		const PhysF4 n = pf4_xyz(c->normal), t1 = pf4_xyz(c->t1), t2 = pf4_xyz(c->t2);
 		PhysF4 sum = { 0.0f, 0.0f, 0.0f, 0.0f }, turn_a = sum, turn_b = sum;
 
-		for (k = 0; k < c->count; k++) {
+		for (k = 0; k < phys_points(c); k++) {
 			const PhysRow *r = &c->rows[k];
 			const PhysF4 p = pf4_madd(t2, pf4_lane(r->tangent, 1),
 									  pf4_madd(t1, pf4_lane(r->tangent, 0), n * pf4_lane(r->has, PHYS_ROW_IMPULSE)));
@@ -230,7 +237,7 @@ static inline void phys_warm_start(const PhysConstraint *c, uint32_t count, Phys
 }
 
 /* push: 1 pushes overlapping bodies apart, 0 only keeps them from closing in. h: a substep */
-static inline void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverBody *bodies, float h, int push)
+static PHYS_APART void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverBody *bodies, float h, int push)
 {
 	const PhysF4 inv_h = pf4(1.0f / h), none = pf4(0.0f), one = pf4(1.0f), fastest = pf4(-PHYS_PUSH_SPEED);
 	uint32_t i, k;
@@ -246,7 +253,7 @@ static inline void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverBody 
 		PhysF4 va = a->v, wa = a->w, vb = b->v, wb = b->w;
 
 		/* friction first, the normal last: not to sink in matters more */
-		for (k = 0; k < c->count; k++) {
+		for (k = 0; k < phys_points(c); k++) {
 			PhysRow *r = &c->rows[k];
 			const PhysF4 ra = r->ra, rb = r->rb, dv = phys_relative(va, wa, vb, wb, ra, rb), was = r->tangent;
 			const PhysF4 limit = friction * pf4_lane(r->has, PHYS_ROW_IMPULSE);
@@ -255,13 +262,13 @@ static inline void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverBody 
 			const PhysF4 now = to * pf4_select(one, limit * pf4_rsqrt(pf4_max(ll, pf4(1e-30f))), pf4_above(ll, limit * limit));
 			const PhysF4 d = now - was, p = pf4_madd(t2, pf4_lane(d, 1), t1 * pf4_lane(d, 0));
 
-			r->tangent = now;
+			r->tangent = pf4_shuffle(now, was, 0, 1, 6, 7);
 			va = pf4_nmsub(p, ma, va);
 			wa = wa - pf4_mul(a->inertia, pf4_cross(ra, p));
 			vb = pf4_madd(p, mb, vb);
 			wb = wb + pf4_mul(b->inertia, pf4_cross(rb, p));
 		}
-		for (k = 0; k < c->count; k++) {
+		for (k = 0; k < phys_points(c); k++) {
 			PhysRow *r = &c->rows[k];
 			const PhysF4 ca = pf4_cross(r->ra, n), cb = pf4_cross(r->rb, n);
 			const PhysF4 was = pf4_lane(r->has, PHYS_ROW_IMPULSE), mass = pf4_lane(r->rb, 3);
@@ -289,7 +296,7 @@ static inline void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverBody 
 	}
 }
 
-static inline void phys_bounce(PhysConstraint *c, uint32_t count, PhysSolverBody *bodies)
+static PHYS_APART void phys_bounce(PhysConstraint *c, uint32_t count, PhysSolverBody *bodies)
 {
 	uint32_t i, k;
 
@@ -299,7 +306,7 @@ static inline void phys_bounce(PhysConstraint *c, uint32_t count, PhysSolverBody
 
 		if (c->restitution <= 0.0f)
 			continue;
-		for (k = 0; k < c->count; k++) {
+		for (k = 0; k < phys_points(c); k++) {
 			PhysRow *r = &c->rows[k];
 			const PhysF4 was = pf4_lane(r->has, PHYS_ROW_IMPULSE), ca = pf4_cross(r->ra, n), cb = pf4_cross(r->rb, n);
 			PhysF4 vn, now, d;
@@ -316,23 +323,6 @@ static inline void phys_bounce(PhysConstraint *c, uint32_t count, PhysSolverBody
 			b->v = pf4_madd(n * d, pf4_lane(b->has, PHYS_HAS_INV_MASS), b->v);
 			b->w = pf4_madd(pf4_mul(b->inertia, cb), d, b->w);
 		}
-	}
-}
-
-static inline int phys_is_of(const PhysConstraint *c, const PhysManifold *m)
-{
-	return c->a == m->a && c->b == m->b;
-}
-
-/* the impulses, for the next step */
-static inline void phys_store(const PhysConstraint *c, PhysManifold *m)
-{
-	uint32_t i;
-
-	for (i = 0; i < c->count; i++) {
-		m->points[i].normal_impulse = c->rows[i].has[PHYS_ROW_IMPULSE];
-		m->points[i].tangent_impulse[0] = c->rows[i].tangent[0];
-		m->points[i].tangent_impulse[1] = c->rows[i].tangent[1];
 	}
 }
 

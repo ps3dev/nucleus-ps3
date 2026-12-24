@@ -151,7 +151,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 						phys_solver_body(&bodies[a], &f->step, &sa);
 					last_a = a;
 					phys_solver_body(&bodies[b], &f->step, &sb);
-					phys_constraint(m, &sa, &sb, pf4_load(bodies[a].position), pf4_load(bodies[b].position), &soft,
+					phys_constraint(m, out.next + out.held, &sa, &sb, pf4_load(bodies[a].position), pf4_load(bodies[b].position), &soft,
 									&out.constraints[out.which * PHYS_OUT_CHUNK + out.awake++]);
 					count.awake++;
 				}

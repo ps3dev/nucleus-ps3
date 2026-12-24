@@ -4,6 +4,7 @@
 /* A whole step in one go, on one processor: the reference for the SPU jobs (physics_jobs.h). */
 
 #include "physics_contacts.h"
+#include "physics_four.h"
 #include "physics_pairs.h"
 #include "physics_sleep.h"
 #include "physics_solve.h"
@@ -15,7 +16,9 @@ typedef struct PhysWork {
 	PhysManifold *manifolds;		/* [max_pairs]: this step's contacts, ordered by a, then b */
 	PhysManifold *old;				/* [max_pairs]: the last step's */
 	PhysSolverBody *solver_bodies;	/* [bodies] */
-	PhysConstraint *constraints;	/* [max_pairs] */
+	PhysConstraint *constraints;	/* [max_pairs, a multiple of 4]; then the PhysBatches */
+	PhysBatch *open;				/* [PHYS_WINDOW + 1] */
+	uint16_t *in;					/* [bodies]: with it, to group the constraints */
 	PhysGroups groups;
 	uint32_t max_pairs;
 	uint32_t pair_count;			/* found, max_pairs at most */
@@ -69,7 +72,9 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	const PhysSoft soft = phys_soft(step);
 	const uint32_t old_count = work->manifold_count;
 	PhysManifold *swap = work->old;
-	uint32_t i, s, n, awake;	/* contacts to solve */
+	PhysBatch *batches = (PhysBatch *)work->constraints;
+	PhysWindow window;
+	uint32_t i, k, s, n, awake, solve = 0;	/* contacts to solve, and batches */
 
 	work->old = work->manifolds;
 	work->manifolds = swap;
@@ -107,27 +112,38 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 		} else {
 			phys_collide(&bodies[a], &bodies[b], a, b, old, m);
 			if (m->count)
-				phys_constraint(m, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(bodies[a].position),
+				phys_constraint(m, n, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(bodies[a].position),
 								pf4_load(bodies[b].position), &soft, &work->constraints[awake++]);
 		}
 		if (m->count)
 			n++;
 	}
 	work->manifold_count = n;
+	phys_window_start(&window, work->open, work->in, count);
+	for (i = 0; i < awake; i++)
+		solve += phys_window_add(&window, &work->constraints[i], work->solver_bodies, &batches[solve]);
+	while (phys_window_end(&window, &batches[solve]))
+		solve++;
 
 	for (s = 0; s < PHYS_SUBSTEPS; s++) {
 		for (i = 0; i < count; i++)
 			phys_begin_substep(&work->solver_bodies[i], gravity);
-		phys_warm_start(work->constraints, awake, work->solver_bodies);
-		phys_solve(work->constraints, awake, work->solver_bodies, h, 1);
+		phys_warm_start_batches(batches, solve, work->solver_bodies);
+		phys_solve_batches(batches, solve, work->solver_bodies, h, 1);
 		for (i = 0; i < count; i++)
 			phys_end_substep(&work->solver_bodies[i], h);
-		phys_solve(work->constraints, awake, work->solver_bodies, h, 0);
+		phys_solve_batches(batches, solve, work->solver_bodies, h, 0);
 	}
-	phys_bounce(work->constraints, awake, work->solver_bodies);
-	for (i = 0, s = 0; i < n && s < awake; i++)	/* the constraints are some of the contacts, in their order */
-		if (phys_is_of(&work->constraints[s], &work->manifolds[i]))
-			phys_store(&work->constraints[s++], &work->manifolds[i]);
+	phys_bounce_batches(batches, solve, work->solver_bodies);
+	for (s = 0; s < solve; s++) {				/* the impulses, for the next step */
+		phys_batch_finish(&batches[s]);
+		for (i = 0; i < 4; i++) {
+			const uint32_t contact = phys_batch_contact(&batches[s], i);
+
+			for (k = 0; k < (contact & 7); k++)
+				pf4_store((float *)&work->manifolds[contact >> 3].points[k].id, *phys_batch_impulse(&batches[s], i, k));
+		}
+	}
 	for (i = 0; i < count; i++)
 		if (bodies[i].flags & PHYS_BODY_ACTIVE)
 			phys_store_body(&work->solver_bodies[i], step, &bodies[i]);
