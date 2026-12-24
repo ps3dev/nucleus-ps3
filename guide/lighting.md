@@ -140,8 +140,8 @@ mode):
 | overview (from high above) | 11.4 ms | 9.9 ms | 8.0 ms | 0.2 ms |
 | close (low over the floor, in the cones) | 24.3 ms | 21.7 ms | 12.8 ms | 0.3 ms |
 
-Without the particles (`--no-particles`, measured with an earlier version) the scene took field 13.4 / 8.7 / 7.4, row 16.3 /
-12.6 / 8.7, fence 17.3 / 16.4 / 9.9, overview 11.4 / 9.9 / 8.1 and close 24.3 / 22.2 / 12.9 ms.
+Without the particles (`--no-particles`) the scene took field 13.3 / 8.5 / 7.1, row 16.2 /
+12.2 / 8.4, fence 17.2 / 15.8 / 9.6, overview 11.2 / 9.6 / 7.7 and close 24.1 / 21.4 / 12.5 ms.
 The decals, with relief in the deferred modes, are in all of these: drawing them takes 0.02 ms
 (overview) to 0.6 ms (close).
 
@@ -165,5 +165,5 @@ filtering) this much of it (`--no-spots` and `--no-spot-shadows` leave them out)
 In DeferredSpu all of it is the shadows: the SPUs light the spots without one, for no GPU time. Only
 in the close view does that keep the SPUs so busy that the GPU waits 5.0 ms for them, more than the
 shadowed passes take. Forward's passes are masked to the lights' cones by stencil; without the masks
-(`--no-spot-masks`, measured with an earlier version) the spots took it 6.5 ms in the fence view, and
-the close view's shadowed ones took DeferredSpu to 19 ms, past a 60 Hz frame.
+(`--no-spot-masks`) the spots took it 6.2 ms in the fence view, and the close view's shadowed ones took
+DeferredSpu to 17.5 ms, past a 60 Hz frame.
