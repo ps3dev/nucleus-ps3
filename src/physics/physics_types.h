@@ -16,8 +16,9 @@ extern "C" {
 #endif
 
 #define PHYS_SPHERE		0	/* size[0]: radius */
-#define PHYS_BOX		1	/* size: half extents */
-#define PHYS_PLANE		2	/* size: unit normal, size_w: offset; solid where normal . p < offset. Fixed */
+#define PHYS_CAPSULE	1	/* size[0]: radius, size[1]: half the length between its round ends, along y */
+#define PHYS_BOX		2	/* size: half extents */
+#define PHYS_PLANE		3	/* size: unit normal, size_w: offset; solid where normal . p < offset. Fixed */
 
 #define PHYS_POINTS_MAX	4
 #define PHYS_SUBSTEPS	4

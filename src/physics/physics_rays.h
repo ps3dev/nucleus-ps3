@@ -45,6 +45,8 @@ static inline float phys_ray_reach(const PhysBody *b)
 		return 1e30f;
 	if (b->shape == PHYS_SPHERE)
 		r = b->size[0];
+	else if (b->shape == PHYS_CAPSULE)
+		r = b->size[0] + b->size[1];
 	else
 		r = sqrtf(b->size[0] * b->size[0] + b->size[1] * b->size[1] + b->size[2] * b->size[2]);
 	r = 1.001f * r + 0.001f;
@@ -80,6 +82,43 @@ static inline int phys_ray_sphere(const PhysRay *r, PhysV3 centre, float radius,
 	*t = at;
 	*normal = pv_scale(pv_madd(from, r->along, at), 1.0f / radius);
 	return 1;
+}
+
+static inline int phys_ray_capsule(const PhysRay *r, PhysV3 centre, PhysV3 axis, float radius, float half, float most, float *t,
+								   PhysV3 *normal)
+{
+	const PhysV3 from = pv_sub(r->from, centre);
+	const float f = pv_dot(from, axis), d = pv_dot(r->along, axis);
+	/* its line's distance from the start; what of both lies across it */
+	const PhysV3 off = pv_madd(from, axis, -pf_clamp(f, -half, half));
+	const PhysV3 across = pv_madd(from, axis, -f), going = pv_madd(r->along, axis, -d);
+	const float square = pv_dot(going, going);
+	int hit;
+
+	if (pv_dot(off, off) <= radius * radius)
+		return 0;
+	if (square * r->inv_square > 1e-8f) {
+		const float nearest = -pv_dot(across, going) / square;
+		const PhysV3 e = pv_madd(across, going, nearest);
+		const float in = radius * radius - pv_dot(e, e);
+
+		if (in <= 0.0f)
+			return 0;
+		else {
+			const float at = nearest - sqrtf(in / square);
+
+			if (pf_abs(f + at * d) <= half) {
+				if (at < 0.0f || at >= most)
+					return 0;
+				*t = at;
+				*normal = pv_scale(pv_madd(across, going, at), 1.0f / radius);
+				return 1;
+			}
+		}
+	}
+	/* not between the round ends: one of them, or nothing */
+	hit = phys_ray_sphere(r, pv_madd(centre, axis, half), radius, most, t, normal);
+	return phys_ray_sphere(r, pv_madd(centre, axis, -half), radius, hit ? *t : most, t, normal) || hit;
 }
 
 static inline int phys_ray_box(const PhysRay *r, PhysV3 centre, const PhysM3 *axes, const float *half, float most, float *t,
@@ -139,6 +178,8 @@ static inline int phys_ray_body(const PhysRay *r, const PhysBody *b, const float
 
 		return phys_ray_box(r, pv_load(position), &axes, b->size, most, t, normal);
 	}
+	if (b->shape == PHYS_CAPSULE)
+		return phys_ray_capsule(r, pv_load(position), pm_from_quat(rotation).c[1], b->size[0], b->size[1], most, t, normal);
 	return phys_ray_sphere(r, pv_load(position), b->size[0], most, t, normal);
 }
 

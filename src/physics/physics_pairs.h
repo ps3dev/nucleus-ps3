@@ -10,6 +10,12 @@
 #include "physics_types.h"
 #include "physics_vec.h"
 
+/* from a capsule's centre to the middle of its upper round end */
+static inline PhysV3 phys_capsule_half(const PhysBody *b)
+{
+	return pv_scale(pm_from_quat(b->rotation).c[1], b->size[1]);
+}
+
 static inline void phys_bounds(const PhysBody *body, PhysBounds *out)
 {
 	const PhysV3 p = pv_load(body->position);
@@ -33,6 +39,10 @@ static inline void phys_bounds(const PhysBody *body, PhysBounds *out)
 	}
 	if (body->shape == PHYS_SPHERE) {
 		e = pv3(body->size[0], body->size[0], body->size[0]);
+	} else if (body->shape == PHYS_CAPSULE) {
+		const PhysV3 y = phys_capsule_half(body);
+
+		e = pv3(pf_abs(y.x) + body->size[0], pf_abs(y.y) + body->size[0], pf_abs(y.z) + body->size[0]);
 	} else {
 		const PhysM3 r = pm_from_quat(body->rotation);
 		const PhysV3 x = pv_scale(r.c[0], body->size[0]), y = pv_scale(r.c[1], body->size[1]),

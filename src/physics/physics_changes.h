@@ -9,6 +9,16 @@
 #include "physics_math.h"
 #include "physics_types.h"
 
+/* the inverse inertia of a capsule along y: a cylinder and two half balls of the same stuff */
+static inline void phys_capsule_inertia(float *inv, float r, float half, float mass)
+{
+	const float cylinder = mass * half / (half + (2.0f / 3.0f) * r), ends = mass - cylinder;
+
+	inv[1] = 1.0f / (0.5f * cylinder * r * r + 0.4f * ends * r * r);
+	inv[0] = inv[2] = 1.0f / (cylinder * (0.25f * r * r + half * half / 3.0f) +
+							  ends * (0.4f * r * r + half * half + 0.75f * r * half));
+}
+
 #define PHYS_ADD			0	/* the body is in a list of its own, by index */
 #define PHYS_REMOVE			1
 #define PHYS_PLACE			2	/* v: position, v + 4: rotation */

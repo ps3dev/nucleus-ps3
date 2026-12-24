@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "physics_changes.h"
 #include "physics_rays.h"
 #include "physics_step.h"
 
@@ -81,7 +82,9 @@ static PhysBody *add(uint32_t shape, PhysV3 at, PhysV3 size, float mass)
 	b->gravity_scale = 1.0f;
 	if (mass > 0.0f) {
 		b->inv_mass = 1.0f / mass;
-		if (shape == PHYS_SPHERE) {
+		if (shape == PHYS_CAPSULE) {
+			phys_capsule_inertia(b->inv_inertia, size.x, size.y, mass);
+		} else if (shape == PHYS_SPHERE) {
 			b->inv_inertia[0] = b->inv_inertia[1] = b->inv_inertia[2] = 2.5f / (mass * size.x * size.x);
 		} else {
 			b->inv_inertia[0] = 3.0f / (mass * (size.y * size.y + size.z * size.z));
@@ -94,6 +97,8 @@ static PhysBody *add(uint32_t shape, PhysV3 at, PhysV3 size, float mass)
 
 static PhysBody *add_box(PhysV3 at, PhysV3 half, float mass) { return add(PHYS_BOX, at, half, mass); }
 static PhysBody *add_sphere(PhysV3 at, float r, float mass) { return add(PHYS_SPHERE, at, pv3(r, 0, 0), mass); }
+
+static PhysBody *add_capsule(PhysV3 at, float r, float half, float mass) { return add(PHYS_CAPSULE, at, pv3(r, half, 0), mass); }
 
 static PhysBody *add_plane(PhysV3 n, float offset)
 {
@@ -776,6 +781,11 @@ static float beyond(const PhysBody *b, PhysV3 p)
 		return pv_dot(p, pv_load(b->size)) - b->size_w;
 	if (b->shape == PHYS_SPHERE)
 		return sqrtf(pv_dot(d, d)) - b->size[0];
+	if (b->shape == PHYS_CAPSULE) {
+		r = pm_from_quat(b->rotation);
+		q = pv_madd(d, r.c[1], -pf_clamp(pv_dot(d, r.c[1]), -b->size[1], b->size[1]));
+		return sqrtf(pv_dot(q, q)) - b->size[0];
+	}
 	r = pm_from_quat(b->rotation);
 	q = pm_tmul(&r, d);
 	for (i = 0; i < 3; i++) {
@@ -842,11 +852,190 @@ static int test_ray_known(void)
 	CHECK(cast(pv3(0, 0, 0), pv3(0, -5, 0), &t, &n) == -1, "starts inside");
 	CHECK(cast(pv3(-4, 1.01f, 0), pv3(4, 1.01f, 0), &t, &n) == -1, "along its side");
 	reset();
+	turn(add_capsule(pv3(0, 0, 0), 0.5f, 1.5f, 1.0f), pv3(0, 0, 1), 1.57079633f);	/* along x */
+	CHECK(cast(pv3(-4, 0, 0), pv3(4, 0, 0), &t, &n) == 0 && fabsf(t - 0.25f) < 1e-5f && n.x < -0.999f, "along its axis: %f", t);
+	CHECK(cast(pv3(1, 2, 0), pv3(1, -2, 0), &t, &n) == 0 && fabsf(t - 0.375f) < 1e-5f && n.y > 0.999f, "%f", t);
+	CHECK(cast(pv3(1.4f, 0, 0), pv3(1.4f, 5, 0), &t, &n) == -1, "starts inside");
+	CHECK(cast(pv3(1.95f, 1, 0.4f), pv3(1.95f, -1, 0.4f), &t, &n) == -1, "past its end");
+	reset();
 	add_plane(pv3(0, 1, 0), 1.0f);
 	CHECK(cast(pv3(7, 5, 0), pv3(9, -3, 0), &t, &n) == 0 && fabsf(t - 0.5f) < 1e-6f && n.y == 1.0f, "%f", t);
 	CHECK(cast(pv3(0, 5, 0), pv3(0, 1.01f, 0), &t, &n) == -1, "ends above it");
 	CHECK(cast(pv3(0, 0, 0), pv3(0, 5, 0), &t, &n) == -1, "from below");
 	CHECK(cast(pv3(0, 5, 0), pv3(9, 5, 0), &t, &n) == -1, "along it");
+	return failed;
+}
+
+/* a capsule against everything: its line's points tried one by one say how near the two are, the
+ * points lie on both, and swapping them only turns the normal round */
+static int test_capsule_contacts(void)
+{
+	static const char *const names[] = { "sphere", "capsule", "box", "plane" };
+	int failed = 0, n, i, touching[4] = { 0 }, two[4] = { 0 }, through = 0;
+
+	srand(31);
+	for (n = 0; n < 24000; n++) {
+		const int with = n % 4, flat = n % 8 >= 4;
+		PhysBody *a, *b;
+		PhysManifold m, w;
+		PhysM3 r;
+		PhysV3 nm, c;
+		float nearest = 1e30f, least = 1e30f, after = 1e30f, off_a = 0.0f, off_b = 0.0f;
+
+		reset();
+		b = add_capsule(pv3(1.4f * rnd2(), 1.4f * rnd2(), 1.4f * rnd2()), 0.1f + 0.3f * rnd(), 0.8f * rnd(), 1.0f);
+		if (with == 0)
+			a = add_sphere(pv3(0, 0, 0), 0.1f + 0.5f * rnd(), 1.0f);
+		else if (with == 1)
+			a = add_capsule(pv3(0, 0, 0), 0.1f + 0.3f * rnd(), 0.8f * rnd(), 1.0f);
+		else if (with == 2)
+			a = add_box(pv3(0, 0, 0), pv3(0.2f + 0.6f * rnd(), 0.2f + 0.6f * rnd(), 0.2f + 0.6f * rnd()), 1.0f);
+		else
+			a = add_plane(pv3(0, 1, 0), 0.0f);
+		if (flat) {	/* lying on each other, or nearly */
+			turn(b, pv3(1, 0.02f * rnd2(), 0.02f * rnd2()), 1.5707963f + 0.02f * rnd2());
+			if (with == 1)
+				turn(a, pv3(1, 0, 0), 1.5707963f);
+		} else {
+			turn_random(b);
+			if (with != 3)
+				turn_random(a);
+		}
+		r = pm_from_quat(b->rotation);
+		c = pv_load(b->position);
+		for (i = 0; i <= 200; i++)
+			nearest = pf_min(nearest, beyond(a, pv_madd(c, r.c[1], b->size[1] * (0.01f * (float)i - 1.0f))));
+		nearest -= b->size[0];
+		phys_collide(a, b, 0, 1, 0, &m);
+		if (!m.count) {
+			CHECK(nearest > PHYS_MARGIN - 1e-3f, "%s %d: missed at %f", names[with], n, nearest);
+			continue;
+		}
+		touching[with]++;
+		two[with] += m.count == 2;
+		nm = pv_load(m.normal);
+		CHECK(fabsf(pv_dot(nm, nm) - 1.0f) < 1e-3f, "%s %d: normal's length %f", names[with], n, pv_dot(nm, nm));
+		for (i = 0; i < (int)m.count; i++) {
+			const PhysV3 p = pv_load(m.points[i].position);
+			const float half = 0.5f * m.points[i].separation;
+			const float on_a = beyond(a, pv_madd(p, nm, -half)), on_b = beyond(b, pv_madd(p, nm, half));
+
+			/* the deepest exactly; the other end of a line not quite parallel may lie a little beside an edge,
+			 * or inside the capsule. A deep one's points may lie inside */
+			if (2.0f * half < least) {
+				least = 2.0f * half;
+				off_a = on_a;
+				off_b = on_b;
+			}
+			CHECK(on_a < 0.04f && on_b < 4e-3f, "%s %d: point %d of %u at %f is off: %f %f (nearest %f)", names[with], n, i, m.count,
+				  2.0f * half, on_a, on_b, nearest);
+		}
+		CHECK(off_a < 4e-3f && off_b < 4e-3f && (nearest < -0.05f || (off_a > -4e-3f && off_b > -4e-3f)),
+			  "%s %d: deepest point at %f is off: %f %f (nearest %f)", names[with], n, least, off_a, off_b, nearest);
+		if (with == 3 || nearest > 0.001f - b->size[0]) {
+			CHECK(fabsf(least - nearest) < 4e-3f, "%s %d: %f deep, not %f", names[with], n, least, nearest);
+		} else {
+			/* the line runs through: moved apart as said, they only touch */
+			through++;
+			for (i = 0; i <= 200; i++)
+				after = pf_min(after, beyond(a, pv_madd(pv_madd(c, nm, -least), r.c[1], b->size[1] * (0.01f * (float)i - 1.0f))));
+			CHECK(fabsf(after - b->size[0]) < 0.02f, "%s %d: %f apart after moving out by %f", names[with], n, after - b->size[0], -least);
+		}
+		phys_collide(b, a, 0, 1, 0, &w);
+		if (with != 1)
+			CHECK(w.count == m.count && pv_dot(nm, pv_load(w.normal)) < -0.999f, "%s %d: swapped", names[with], n);
+	}
+	for (i = 0; i < 4; i++) {
+		INFO("%s: %d touch, %d at two points", names[i], touching[i], two[i]);
+		CHECK(touching[i] > 500 && (i == 0 || two[i] > 100), "%s: %d touch, %d at two points", names[i], touching[i], two[i]);
+	}
+	CHECK(through > 100, "%d", through);
+	return failed;
+}
+
+/* capsules come to rest lying, on their round end only while upright, and sleep */
+static int test_capsule_rest(void)
+{
+	int failed = 0, i, k;
+	PhysBody *b;
+	PhysM3 r;
+
+	reset();
+	add_plane(pv3(0, 1, 0), 0);
+	for (i = 0; i < 6; i++)
+		turn(add_capsule(pv3(3.0f * (float)i, 2, 0), 0.3f, 0.5f, 2.0f), pv3(1, 0.3f * (float)i, 0.2f), 0.3f * (float)i + 0.1f);
+	b = add_capsule(pv3(0, 2, 5), 0.3f, 0.5f, 2.0f);	/* upright */
+	turn(b, pv3(0, 1, 0), 1.0f);
+	b->inv_inertia[0] = b->inv_inertia[1] = b->inv_inertia[2] = 0.0f;
+	step.still_speed = 0.1f;
+	run(10.0f);
+	for (i = 1; i < 7; i++) {
+		r = pm_from_quat(bodies[i].rotation);
+		CHECK(fabsf(r.c[1].y) < 0.03f && fabsf(bodies[i].position[1] - 0.3f) < 0.01f, "%d: height %f, axis' %f", i,
+			  bodies[i].position[1], r.c[1].y);
+		CHECK(bodies[i].flags & PHYS_BODY_ASLEEP, "%d: awake at speed %f", i, speed(&bodies[i]));
+	}
+	r = pm_from_quat(b->rotation);
+	CHECK(r.c[1].y > 0.9999f && fabsf(b->position[1] - 0.8f) < 0.01f && (b->flags & PHYS_BODY_ASLEEP), "upright: height %f, axis' %f",
+		  b->position[1], r.c[1].y);
+
+	/* pushed, it slides and stands; friction stops it as it stops a box: v^2 / (2 mu g) */
+	b->velocity[0] = 3.0f;
+	b->still = 0.0f;
+	b->flags &= ~PHYS_BODY_ASLEEP;
+	run(3.0f);
+	r = pm_from_quat(b->rotation);
+	CHECK(r.c[1].y > 0.9999f && fabsf(b->position[0] - 9.0f / (2.0f * 0.5f * 10.0f)) < 0.05f, "slid %f, axis' height %f",
+		  b->position[0], r.c[1].y);
+
+	/* a board across two lying capsules, a box on it: they stay */
+	reset();
+	add_plane(pv3(0, 1, 0), 0);
+	for (k = -1; k <= 1; k += 2)
+		turn(add_capsule(pv3((float)k, 0.25f, 0), 0.25f, 0.5f, 5.0f), pv3(1, 0, 0), 1.5707963f);
+	add_box(pv3(0, 0.6f, 0), pv3(1.5f, 0.1f, 0.5f), 5.0f);
+	add_box(pv3(0, 0.95f, 0), pv3(0.25f, 0.25f, 0.25f), 5.0f);
+	step.still_speed = 0.1f;
+	run(8.0f);
+	CHECK(fabsf(bodies[4].position[1] - 0.95f) < 0.02f && fabsf(bodies[4].position[0]) < 0.05f && fabsf(bodies[1].position[0] + 1.0f) < 0.05f,
+		  "box at %f %f, capsule at %f", bodies[4].position[0], bodies[4].position[1], bodies[1].position[0]);
+	CHECK(bodies[4].flags & PHYS_BODY_ASLEEP, "awake at speed %f", speed(&bodies[4]));
+	return failed;
+}
+
+/* a heap of all shapes in a pit comes to rest, none gone through the floor or a wall */
+static int test_capsule_pile(void)
+{
+	int failed = 0, i, asleep = 0;
+	float deep = 0.0f;
+
+	reset();
+	srand(17);
+	add_plane(pv3(0, 1, 0), 0);
+	add_plane(pv3(1, 0, 0), -4);
+	add_plane(pv3(-1, 0, 0), -4);
+	add_plane(pv3(0, 0, 1), -4);
+	add_plane(pv3(0, 0, -1), -4);
+	for (i = 0; i < 300; i++) {
+		const PhysV3 at = pv3(3.3f * rnd2(), 1.0f + 0.04f * (float)i, 3.3f * rnd2());
+		PhysBody *b = i % 6 == 0 ? add_sphere(at, 0.25f, 1.0f) : i % 3 == 0 ? add_box(at, pv3(0.25f, 0.2f, 0.3f), 1.0f)
+						: add_capsule(at, 0.15f + 0.1f * rnd(), 0.35f * rnd(), 1.0f);
+
+		turn_random(b);
+		b->angular_damping = 0.05f;
+	}
+	step.still_speed = 0.1f;
+	run(20.0f);
+	for (i = 5; i < (int)body_count; i++) {
+		const PhysV3 y = bodies[i].shape == PHYS_CAPSULE ? phys_capsule_half(&bodies[i]) : pv3(0, 0, 0);
+
+		asleep += (bodies[i].flags & PHYS_BODY_ASLEEP) != 0;
+		if (bodies[i].shape != PHYS_BOX)
+			deep = pf_max(deep, bodies[i].size[0] + pf_abs(y.y) - bodies[i].position[1]);
+		CHECK(fabsf(bodies[i].position[0]) < 4.0f && fabsf(bodies[i].position[2]) < 4.0f && bodies[i].position[1] > 0.0f, "%d is out", i);
+	}
+	INFO("%d of 300 asleep, deepest in the floor %f", asleep, deep);
+	CHECK(asleep > 270 && deep < 0.03f, "%d asleep, %f deep", asleep, deep);
 	return failed;
 }
 
@@ -865,8 +1054,10 @@ static int test_ray_random(void)
 			const PhysV3 at = pv3(5.0f * rnd2(), 3.0f * rnd2(), 5.0f * rnd2());
 			PhysBody *b;
 
-			if (rand() & 1)
+			if (body_count % 3 == 0)
 				b = add_sphere(at, 0.2f + rnd(), 1.0f);
+			else if (body_count % 3 == 1)
+				b = add_capsule(at, 0.1f + 0.5f * rnd(), 1.5f * rnd(), 1.0f);
 			else
 				b = add_box(at, pv3(0.1f + rnd(), 0.1f + rnd(), 0.1f + rnd()), 1.0f);
 			turn(b, pv3(rnd2(), rnd2(), rnd2() + 1.5f), 6.0f * rnd());
@@ -927,6 +1118,9 @@ int main(int argc, char **argv)
 		{ "pile of 512", test_pile },
 		{ "pile of 512, asleep", test_pile_asleep },
 		{ "ball into a sleeping wall", test_hit_asleep },
+		{ "capsule and everything", test_capsule_contacts },
+		{ "capsules at rest", test_capsule_rest },
+		{ "pile with capsules", test_capsule_pile },
 		{ "lines, known", test_ray_known },
 		{ "lines, random", test_ray_random },
 	};

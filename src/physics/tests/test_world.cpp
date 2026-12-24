@@ -67,6 +67,7 @@ void testInit()
 	CHECK(init(w, c) == Result::ErrAlreadyInitialized);
 	CHECK(w.add(PhysicsBody::box(Vector3(0.0f), 1.0f)) == kNoBody);
 	CHECK(w.add(PhysicsBody::sphere(1.0f, -1.0f)) == kNoBody);
+	CHECK(w.add(PhysicsBody::capsule(0.0f, 1.0f, 1.0f)) == kNoBody && w.add(PhysicsBody::capsule(1.0f, -1.0f, 1.0f)) == kNoBody);
 	for (int i = 0; i < 3; ++i)
 		CHECK(w.add(PhysicsBody::sphere(1.0f, 1.0f)) != kNoBody);
 	CHECK(w.add(PhysicsBody::sphere(1.0f, 1.0f)) == kNoBody);	// full
@@ -329,7 +330,10 @@ void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 				continue;
 			if (!id && change < 40) {
 				const Vector3 size(0.2f + 0.3f * random(seed), 0.2f + 0.3f * random(seed), 0.2f + 0.3f * random(seed));
-				PhysicsBody b = random(seed) < 0.3f ? PhysicsBody::sphere(size.getX(), 1.0f) : PhysicsBody::box(size, 1.0f);
+				const f32 kind = random(seed);
+				PhysicsBody b = kind < 0.2f ? PhysicsBody::sphere(size.getX(), 1.0f)
+							  : kind < 0.5f ? PhysicsBody::capsule(0.7f * size.getX(), size.getY(), 1.0f) : PhysicsBody::box(size, 1.0f);
+				b.upright = kind > 0.45f && kind < 0.5f;
 				b.position = place[k] = to;
 				b.rotation = Quat(random(seed), random(seed), random(seed), 1.0f);
 				b.restitution = 0.3f * random(seed);
@@ -572,6 +576,33 @@ void testLateNodes()
 	CHECK(late > 10 || !useJobs);
 }
 
+// A character: it stands whatever hits it, turns when the game says so, and finds the ground below.
+void testUpright()
+{
+	PhysicsWorld w;
+	CHECK(ok(init(w)));
+	w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	PhysicsBody b = PhysicsBody::capsule(0.3f, 0.6f, 70.0f);
+	b.position = Point3(0, 1.5f, 0);
+	b.upright = true;
+	const BodyId man = w.add(b);
+	run(w, 60);
+	CHECK(near(w.position(man).getY(), 0.9f, 0.01f));
+	b = PhysicsBody::sphere(0.2f, 5.0f);
+	b.position = Point3(-3, 1.4f, 0.1f);
+	b.velocity = Vector3(12, 0, 0);
+	w.add(b);
+	run(w, 60);
+	CHECK(w.position(man).getX() > 0.02f && near(w.rotation(man).getY(), 0.0f) && near(w.rotation(man).getW(), 1.0f));
+	PhysicsRayHit hit;
+	const Point3 p = w.position(man);
+	CHECK(w.rayCast(p, Point3(p.getX(), p.getY() - 1.0f, p.getZ()), hit, man) && near(hit.position.getY(), 0.0f) && near(hit.fraction, 0.9f, 0.01f));
+	CHECK(w.rayCast(Point3(p.getX(), 5, p.getZ()), p, hit) && hit.body == man && near(hit.position.getY(), p.getY() + 0.9f, 1e-3f));
+	w.setAngularVelocity(man, Vector3(0, 3, 0));
+	run(w, 30);
+	CHECK(w.rotation(man).getY() > 0.5f && near(w.rotation(man).getX(), 0.0f));
+}
+
 // Lines see bodies where position() says they are: added, moved, removed, and stepped.
 void testRays()
 {
@@ -643,7 +674,7 @@ int main()
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
 		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
-		{"lines", testRays},
+		{"lines", testRays}, {"upright", testUpright},
 	};
 	int failures = 0, count = 0;
 	jobs.init();

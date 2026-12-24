@@ -65,6 +65,15 @@ PhysicsBody PhysicsBody::sphere(f32 radius, f32 mass)
 	return b;
 }
 
+PhysicsBody PhysicsBody::capsule(f32 radius, f32 halfHeight, f32 mass)
+{
+	PhysicsBody b;
+	b.shape = PhysicsShape::Capsule;
+	b.size = Vector3(radius, halfHeight, radius);
+	b.mass = mass;
+	return b;
+}
+
 PhysicsBody PhysicsBody::plane(const Vector3 &normal, const Point3 &point)
 {
 	PhysicsBody b;
@@ -240,10 +249,11 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	if (!memory_)
 		return kNoBody;
 	const bool plane = body.shape == PhysicsShape::Plane, sphere = body.shape == PhysicsShape::Sphere;
+	const bool capsule = body.shape == PhysicsShape::Capsule, box = body.shape == PhysicsShape::Box;
 	f32 size[3];
 	store(size, body.size);
 	if (body.mass < 0.0f || (plane && body.mass != 0.0f) ||
-		(!plane && (size[0] <= 0.0f || (!sphere && (size[1] <= 0.0f || size[2] <= 0.0f)))))
+		(!plane && size[0] <= 0.0f) || (box && (size[1] <= 0.0f || size[2] <= 0.0f)) || (capsule && size[1] < 0.0f))
 		return kNoBody;
 
 	u32 index = 0;
@@ -261,7 +271,7 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 
 	PhysBody &b = added_[index];
 	memset(&b, 0, sizeof(b));
-	b.shape = plane ? PHYS_PLANE : sphere ? PHYS_SPHERE : PHYS_BOX;
+	b.shape = plane ? PHYS_PLANE : sphere ? PHYS_SPHERE : capsule ? PHYS_CAPSULE : PHYS_BOX;
 	b.flags = PHYS_BODY_ACTIVE | PHYS_BODY_FRESH;
 	memcpy(b.size, size, sizeof(size));
 	store(b.rotation, normalize(body.rotation));
@@ -281,7 +291,11 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 		memset(b.angular, 0, sizeof(b.angular));
 	} else if (body.mass > 0.0f) {
 		b.inv_mass = 1.0f / body.mass;
-		if (sphere) {
+		if (body.upright) {
+			// Its inertia is without end: 0, as it is.
+		} else if (capsule) {
+			phys_capsule_inertia(b.inv_inertia, size[0], size[1], body.mass);
+		} else if (sphere) {
 			b.inv_inertia[0] = b.inv_inertia[1] = b.inv_inertia[2] = 2.5f / (body.mass * size[0] * size[0]);
 		} else {
 			const f32 xx = size[0] * size[0], yy = size[1] * size[1], zz = size[2] * size[2];
@@ -448,7 +462,7 @@ bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &
 			const s32 lane = __builtin_clz(bits) - 28, k = static_cast<s32>(i) + lane;
 			bits &= ~(8u >> lane);
 			f32 t;
-			PhysV3 n;
+			PhysV3 n = normal;
 			if (k != without && phys_ray_body(&ray, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n)) {
 				found = k;
 				most = t;

@@ -5,6 +5,9 @@
  * Phase 2: a pair's contact points. Box against box is a separating axis test over the 15 axes;
  * the axis they overlap least along gives either a face, against which the other box's nearest
  * face is clipped, or a pair of edges. At most 4 of a face's points are kept.
+ *
+ * A capsule is a line with a radius: its contact is at the line's point nearest to the other body,
+ * and where it lies along that, at the two ends of the stretch they share.
  */
 
 #include "physics_math.h"
@@ -93,6 +96,240 @@ static inline void phys_plane_sphere(const PhysBody *plane, const PhysBody *sphe
 		return;
 	pv_store(m->normal, n);
 	phys_point(m, pv_madd(c, n, -(sphere->size[0] + 0.5f * s)), s, 0);
+}
+
+/* A capsule's line against something along the normal n, from that to the capsule: the points at
+ * the line's places lo and hi (each if it is near enough), and at best unless one of these is as
+ * deep. at: the separation at the line's middle, slope: its change along the line. */
+static inline void phys_capsule_points(PhysManifold *m, PhysV3 c, PhysV3 u, float radius, PhysV3 n, float at, float slope, float lo,
+									   float hi, float best)
+{
+	const float s[3] = { lo, hi, best };
+	float deepest = 1e30f;
+	uint32_t i;
+
+	pv_store(m->normal, n);
+	for (i = 0; i < 3; i++) {
+		const float d = at + slope * s[i];
+
+		if (d > PHYS_MARGIN || (i == 1 && hi - lo < 1e-3f) || (i == 2 && d > deepest - 0.001f))
+			continue;
+		deepest = pf_min(deepest, d);
+		phys_point(m, pv_madd(pv_madd(c, u, s[i]), n, -(radius + 0.5f * d)), d, i + 1);
+	}
+}
+
+static inline void phys_plane_capsule(const PhysBody *plane, const PhysBody *capsule, PhysManifold *m)
+{
+	const PhysV3 n = pv_load(plane->size), c = pv_load(capsule->position), u = pm_from_quat(capsule->rotation).c[1];
+	const float slope = pv_dot(n, u), h = capsule->size[1];
+
+	phys_capsule_points(m, c, u, capsule->size[0], n, pv_dot(n, c) - plane->size_w - capsule->size[0], slope, -h, h,
+						slope > 0.0f ? -h : h);
+}
+
+static inline void phys_capsule_sphere(const PhysBody *capsule, const PhysBody *sphere, PhysManifold *m)
+{
+	const PhysV3 c = pv_load(capsule->position), u = pm_from_quat(capsule->rotation).c[1], b = pv_load(sphere->position);
+	const PhysV3 a = pv_madd(c, u, pf_clamp(pv_dot(pv_sub(b, c), u), -capsule->size[1], capsule->size[1])), d = pv_sub(b, a);
+	const float r = capsule->size[0] + sphere->size[0], dist = sqrtf(pv_dot(d, d));
+	PhysV3 n, t;
+
+	if (dist > r + PHYS_MARGIN)
+		return;
+	if (dist > 1e-6f)
+		n = pv_scale(d, 1.0f / dist);
+	else
+		pv_basis(u, &n, &t);
+	pv_store(m->normal, n);
+	phys_point(m, pv_madd(a, n, capsule->size[0] + 0.5f * (dist - r)), dist - r, 0);
+}
+
+static inline void phys_capsule_capsule(const PhysBody *a, const PhysBody *b, PhysManifold *m)
+{
+	const PhysV3 ca = pv_load(a->position), cb = pv_load(b->position), d = pv_sub(ca, cb);
+	const PhysV3 u = pm_from_quat(a->rotation).c[1], v = pm_from_quat(b->rotation).c[1];
+	const float ha = a->size[1], hb = b->size[1], r = a->size[0] + b->size[0];
+	const float uv = pv_dot(u, v), du = pv_dot(d, u), dv = pv_dot(d, v), apart = 1.0f - uv * uv;
+	float s, t, dist, lo, hi;
+	PhysV3 e, n, x;
+
+	/* the lines' places nearest to each other: s on b's, t on a's */
+	s = apart > 1e-6f ? pf_clamp((dv - uv * du) / apart, -hb, hb) : 0.0f;
+	t = pf_clamp(uv * s - du, -ha, ha);
+	s = pf_clamp(uv * t + dv, -hb, hb);
+	e = pv_sub(pv_madd(cb, v, s), pv_madd(ca, u, t));
+	dist = sqrtf(pv_dot(e, e));
+	if (dist > r + PHYS_MARGIN)
+		return;
+	if (dist > 1e-6f) {
+		n = pv_scale(e, 1.0f / dist);
+	} else if (apart > 1e-6f) {	/* the lines cross */
+		n = pv_scale(pv_cross(u, v), 1.0f / sqrtf(apart));
+		if (pv_dot(n, d) > 0.0f)
+			n = pv_neg(n);
+	} else {
+		pv_basis(u, &n, &x);
+	}
+	/* side by side: the stretch of b's line beside a's */
+	lo = hi = s;
+	if (apart < 0.002f) {
+		lo = pf_max(dv - ha, -hb);
+		hi = pf_min(dv + ha, hb);
+		if (lo > hi)
+			lo = hi = s;
+	}
+	if (lo == hi)
+		phys_capsule_points(m, cb, v, b->size[0], n, dist - r, 0.0f, s, s, s);
+	else	/* the separation along n of the points side by side */
+		phys_capsule_points(m, cb, v, b->size[0], n, du * pv_dot(n, u) - pv_dot(n, d) - r, pv_dot(n, v) - uv * pv_dot(n, u), lo, hi, s);
+}
+
+/* how fast the distance from a box to a line's place s changes there, times that distance */
+static inline float phys_line_box_slope(const float *c, const float *u, const float *half, float s)
+{
+	float sum = 0.0f;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		const float p = c[i] + s * u[i];
+
+		sum += u[i] * (p - pf_clamp(p, -half[i], half[i]));
+	}
+	return sum;
+}
+
+static inline void phys_box_capsule(const PhysBody *box, const PhysBody *capsule, PhysManifold *m)
+{
+	const PhysM3 r = pm_from_quat(box->rotation);
+	const PhysV3 centre = pv_load(capsule->position), axis = pm_from_quat(capsule->rotation).c[1];
+	const PhysV3 cl = pm_tmul(&r, pv_sub(centre, pv_load(box->position))), ul = pm_tmul(&r, axis);
+	const float c[3] = { cl.x, cl.y, cl.z }, u[3] = { ul.x, ul.y, ul.z };
+	const float *half = box->size;
+	const float radius = capsule->size[0], h = capsule->size[1];
+	float n[3], lo = -h, hi = h, glo, ghi, best, dd = 0.0f, dist = 1e30f, at, slope;
+	int i, face = 0, along = -1;
+
+	/* The line's place nearest to the box: the distance only falls, then only rises along the line,
+	 * and between the box's planes its square is a parabola. */
+	for (i = 0; i < 6; i++) {
+		const float d = u[i >> 1];
+
+		if (pf_abs(d) > 1e-6f) {
+			const float s = ((i & 1 ? half[i >> 1] : -half[i >> 1]) - c[i >> 1]) / d;
+
+			if (s > lo && s < hi) {
+				const float g = phys_line_box_slope(c, u, half, s);
+
+				if (g < 0.0f)
+					lo = s;
+				else if (g > 0.0f)
+					hi = s;
+				else
+					lo = hi = s;
+			}
+		}
+	}
+	glo = phys_line_box_slope(c, u, half, lo);
+	ghi = phys_line_box_slope(c, u, half, hi);
+	if (glo >= 0.0f && ghi <= 0.0f)
+		best = 0.5f * (lo + hi);	/* as near everywhere between */
+	else
+		best = glo >= 0.0f ? lo : ghi <= 0.0f ? hi : lo - (hi - lo) * glo / (ghi - glo);
+
+	for (i = 0; i < 3; i++) {
+		const float p = c[i] + best * u[i];
+
+		n[i] = p - pf_clamp(p, -half[i], half[i]);
+		dd += n[i] * n[i];
+	}
+	if (dd > (radius + PHYS_MARGIN) * (radius + PHYS_MARGIN))
+		return;
+	if (dd > 1e-10f) {
+		dist = sqrtf(dd);
+		for (i = 0; i < 3; i++)
+			n[i] /= dist;
+	} else {
+		/* the line runs through the box: out the shortest way, through a face or over an edge */
+		float most = -1e30f;
+
+		for (i = 0; i < 3; i++) {
+			const float s = pf_abs(c[i]) - half[i] - h * pf_abs(u[i]);
+
+			if (s > most) {
+				most = s;
+				n[0] = n[1] = n[2] = 0.0f;
+				n[i] = c[i] < 0.0f ? -1.0f : 1.0f;
+			}
+		}
+		for (i = 0; i < 3; i++) {
+			const int j = i == 2 ? 0 : i + 1, k = i == 0 ? 2 : i - 1;
+			const float ll = u[j] * u[j] + u[k] * u[k];
+
+			if (ll > 1e-3f) {
+				/* the line x the box's axis i */
+				const float inv = 1.0f / sqrtf(ll), nj = u[k] * inv, nk = -u[j] * inv, d = c[j] * nj + c[k] * nk;
+				const float s = pf_abs(d) - half[j] * pf_abs(nj) - half[k] * pf_abs(nk);
+
+				if (s > most + PHYS_EDGE_TOLERANCE) {
+					most = s;
+					n[i] = 0.0f;
+					n[j] = d < 0.0f ? -nj : nj;
+					n[k] = d < 0.0f ? -nk : nk;
+					/* the line's place nearest to that edge, along i */
+					best = pf_clamp(((n[j] < 0.0f ? -half[j] : half[j]) - c[j]) * u[j] / ll +
+										((n[k] < 0.0f ? -half[k] : half[k]) - c[k]) * u[k] / ll, -h, h);
+				}
+			}
+		}
+	}
+
+	for (i = 1; i < 3; i++)
+		if (pf_abs(n[i]) > pf_abs(n[face]))
+			face = i;
+	lo = -h;
+	hi = h;
+	if (pf_abs(n[face]) > 0.996f) {
+		/* (nearly) square to a face: the stretch of the line over it */
+		for (i = 0; i < 3; i++) {
+			if (i == face)
+				continue;
+			if (pf_abs(u[i]) > 1e-6f) {
+				const float s = c[i] / u[i], w = half[i] / pf_abs(u[i]);
+
+				lo = pf_max(lo, -s - w);
+				hi = pf_min(hi, -s + w);
+			} else if (pf_abs(c[i]) > half[i]) {
+				hi = lo - 1.0f;
+			}
+		}
+		if (lo <= hi) {
+			const float side = n[face] < 0.0f ? -1.0f : 1.0f, low = side * u[face] > 0.0f ? lo : hi;
+
+			/* not when what is nearest lies beside the face */
+			if (side * (c[face] + low * u[face]) - half[face] < dist + 0.002f) {
+				n[face] = side;
+				n[face == 2 ? 0 : face + 1] = n[face == 0 ? 2 : face - 1] = 0.0f;
+				best = low;
+				along = face;
+			}
+		}
+	}
+	if (along < 0) {
+		/* over an edge: the stretch along it, if the line goes the same way; else a point */
+		for (i = 0; i < 3; i++)
+			if (pf_abs(n[i]) < 1e-3f && pf_abs(u[i]) > 0.999f) {
+				along = i;
+				lo = pf_max(-h, -c[i] * u[i] - half[i]);
+				hi = pf_min(h, -c[i] * u[i] + half[i]);
+			}
+		if (along < 0 || lo > hi)
+			lo = hi = best;
+	}
+	at = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - radius -
+		 (half[0] * pf_abs(n[0]) + half[1] * pf_abs(n[1]) + half[2] * pf_abs(n[2]));
+	slope = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
+	phys_capsule_points(m, centre, axis, radius, pm_mul(&r, pv3(n[0], n[1], n[2])), at, slope, lo, hi, best);
 }
 
 /* the 4 of n points that hold the pair best: the deepest, the farthest from it, and the farthest
@@ -381,11 +618,20 @@ static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t i
 			phys_plane_sphere(p, q, m);
 		else if (q->shape == PHYS_BOX)
 			phys_plane_box(p, q, m);
+		else if (q->shape == PHYS_CAPSULE)
+			phys_plane_capsule(p, q, m);
 	} else if (p->shape == PHYS_BOX) {
 		if (q->shape == PHYS_SPHERE)
 			phys_box_sphere(p, q, m);
+		else if (q->shape == PHYS_CAPSULE)
+			phys_box_capsule(p, q, m);
 		else
 			phys_box_box(p, q, m);
+	} else if (p->shape == PHYS_CAPSULE) {
+		if (q->shape == PHYS_SPHERE)
+			phys_capsule_sphere(p, q, m);
+		else
+			phys_capsule_capsule(p, q, m);
 	} else {
 		phys_sphere_sphere(p, q, m);
 	}

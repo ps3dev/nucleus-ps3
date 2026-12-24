@@ -20,7 +20,7 @@ namespace nucleus {
 
 class SceneNode;
 
-// Rigid bodies that fall, collide, stack and come to rest: spheres, boxes and planes.
+// Rigid bodies that fall, collide, stack and come to rest: spheres, capsules, boxes and planes.
 //
 //   PhysicsWorld world;
 //   world.init();
@@ -53,12 +53,13 @@ class SceneNode;
 using BodyId = u32;
 constexpr BodyId kNoBody = 0;
 
-enum class PhysicsShape : u8 { Sphere, Box, Plane };
+enum class PhysicsShape : u8 { Sphere, Box, Plane, Capsule };
 
 // What a body starts as.
 struct PhysicsBody {
 	PhysicsShape shape = PhysicsShape::Box;
-	Vector3 size = Vector3(0.5f);	// Box: half extents; Sphere: x is the radius; Plane: its normal
+	Vector3 size = Vector3(0.5f);	// Box: half extents; Sphere: x is the radius; Plane: its normal;
+									// Capsule: x is the radius, y half its length without the round ends
 	f32 mass = 1.0f;				// 0: fixed. It moves by its own velocity only, and nothing stops it
 	Point3 position = Point3(0.0f);	// the centre; Plane: a point on it
 	Quat rotation = Quat::identity();
@@ -69,11 +70,14 @@ struct PhysicsBody {
 	f32 linearDamping = 0.0f;		// fraction of the velocity lost per second (for small values)
 	f32 angularDamping = 0.05f;
 	f32 gravityScale = 1.0f;
+	bool upright = false;			// nothing turns it but the game: for characters
 	SceneNode *node = nullptr;		// follows the body: a node without a parent. Not owned
 	void *user = nullptr;
 
 	static PhysicsBody box(const Vector3 &halfExtents, f32 mass);
 	static PhysicsBody sphere(f32 radius, f32 mass);
+	// A cylinder with round ends, along its y axis: 2 * (halfHeight + radius) high.
+	static PhysicsBody capsule(f32 radius, f32 halfHeight, f32 mass);
 	// Solid on the side the normal points away from, without end. Fixed.
 	static PhysicsBody plane(const Vector3 &normal, const Point3 &point);
 };
