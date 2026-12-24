@@ -14,8 +14,8 @@ void main(float4 color : COLOR0,
 {
 	const float4 z = tex2Dproj(depthBuffer, screen);
 	// The bytes made whole: as read they are a little off, and where the top one changes the depth
-	// jumps enough to tip the normal below (a dotted line across walls). The shaders that only need
-	// the position do without.
+	// jumps enough to tip the normal below (a dotted line across walls). Most shaders that only
+	// need the position do without.
 	const float d = dot(floor(z.arg * 255.0f + 0.5f), float3(65536.0f / 16777215.0f, 256.0f / 16777215.0f,
 															1.0f / 16777215.0f));
 	const float3 p = camera.xyz + ray.xyz * (scale.w / ((d + camera.w) * screen.z));
