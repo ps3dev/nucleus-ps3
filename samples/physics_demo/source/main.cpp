@@ -283,12 +283,14 @@ private:
 			}
 			seed_ = 11;
 			for (u32 i = 0; i < many; ++i) {
-				const Point3 at(1.0f - pit + 1.7f * static_cast<f32>(i % row), 1.0f + layer * static_cast<f32>(i / (row * row)),
+				Point3 at(1.0f - pit + 1.7f * static_cast<f32>(i % row), 1.0f + layer * static_cast<f32>(i / (row * row)),
 								1.0f - pit + 1.7f * static_cast<f32>(i / row % row));
 				PhysicsBody b = i % 4 == 0 ? PhysicsBody::sphere(random(0.25f, 0.45f), 200.0f)
 										   : PhysicsBody::box(Vector3(random(0.25f, 0.45f), random(0.25f, 0.45f), random(0.25f, 0.45f)), 200.0f);
 				if (which == kCapsules && i % 4 != 3) {		// every fourth stays a box, or a ball
-					const bool upright = i % 16 == 5;		// a person
+					// a person, each layer's elsewhere, and none right above another: they would balance
+					const bool upright = i % 4 == 1 && (i / 4 + i / 64) % 4 == 1;
+					at += Vector3(random(-0.15f, 0.15f), 0.0f, random(-0.15f, 0.15f));
 					const f32 radius = upright ? 0.3f : random(kThinnest, 0.25f);
 					b = i % 8 == 0 ? PhysicsBody::sphere(random(0.25f, 0.45f), 200.0f)
 								   : PhysicsBody::capsule(radius, kCapsuleLength * radius, upright ? 80.0f : 200.0f);
