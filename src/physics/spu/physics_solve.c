@@ -1,6 +1,8 @@
 /* The solve job: solves the contacts and moves the bodies (physics/physics_jobs.h). Every body
  * stays in local memory; the contacts stream through, once a pass. */
 
+#include <string.h>
+
 #include "physics_dma.h"
 
 typedef struct Solve {
@@ -99,6 +101,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	const uint32_t n = f->body_count;
 	Solve s;
 	PhysBody *chunk;
+	PhysPose *poses;
 	PhysResult result __attribute__((aligned(16)));
 	uint32_t i, k, found = 0;
 	PHYS_START();
@@ -109,7 +112,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	s.constraints = (PhysConstraint *)(s.bodies + n);
 	s.manifolds = (PhysManifold *)(s.constraints + PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK);
 	chunk = (PhysBody *)(s.manifolds + PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK);
-	s.hits = (PhysHit *)(chunk + PHYS_BODY_CHUNK);
+	poses = (PhysPose *)(chunk + PHYS_BODY_CHUNK);
+	s.hits = (PhysHit *)(poses + PHYS_BODY_CHUNK);
 	s.contacts = s.hit_count = 0;
 	s.h = f->step.dt / PHYS_SUBSTEPS;
 
@@ -147,9 +151,12 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 
 		phys_get(chunk, f->bodies_ea + i * sizeof(PhysBody), some * sizeof(PhysBody), TAG);
 		phys_wait(1u << TAG);
-		for (k = 0; k < some; k++)
+		for (k = 0; k < some; k++) {
 			if (chunk[k].flags & PHYS_BODY_ACTIVE)
 				phys_store_body(&s.bodies[i + k], &chunk[k]);
+			memcpy(&poses[k], &chunk[k], sizeof(PhysPose));
+		}
+		phys_put(poses, f->poses_ea + i * sizeof(PhysPose), some * sizeof(PhysPose), TAG);
 		phys_put(chunk, f->bodies_ea + i * sizeof(PhysBody), some * sizeof(PhysBody), TAG);
 	}
 	if (s.hit_count)

@@ -44,6 +44,17 @@ typedef struct PhysBody {
 	uint32_t pad[4];
 } __attribute__((aligned(16))) PhysBody;
 
+/* the first half of a PhysBody: what a step changes, and the PPU reads */
+typedef struct PhysPose {
+	float position[3];
+	float inv_mass;
+	float rotation[4];
+	float velocity[3];
+	float friction;
+	float angular[3];
+	float restitution;
+} __attribute__((aligned(16))) PhysPose;
+
 #define PHYS_BODY_ACTIVE	1	/* else the slot is free */
 #define PHYS_BODY_FRESH		2	/* added since the last step: takes nothing over from its slot's last body */
 
@@ -104,6 +115,7 @@ typedef struct PhysStep {
 #define PHYS_STATIC_ASSERT _Static_assert
 #endif
 PHYS_STATIC_ASSERT(sizeof(PhysBody) == 128, "PhysBody is DMAed: keep its size");
+PHYS_STATIC_ASSERT(sizeof(PhysPose) == 64 && __builtin_offsetof(PhysBody, size) == 64, "PhysPose is half a PhysBody");
 PHYS_STATIC_ASSERT(sizeof(PhysBounds) == 32, "PhysBounds is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysPoint) == 32, "PhysPoint is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysHit) == 32, "PhysHit is DMAed: keep its size");

@@ -36,6 +36,12 @@ Vector3 vector(const f32 *p) { return Vector3(p[0], p[1], p[2]); }
 
 u64 ea(const void *p) { return reinterpret_cast<uintptr_t>(p); }
 
+// The frame, then what the jobs count: PhysCount[2][PHYS_JOBS_MAX], PhysResult.
+constexpr u32 kFrameBytes = sizeof(PhysFrame) + 2 * PHYS_JOBS_MAX * sizeof(PhysCount) + sizeof(PhysResult);
+
+PhysCount *counts(PhysFrame *f) { return reinterpret_cast<PhysCount *>(f + 1); }
+PhysResult *result(PhysFrame *f) { return reinterpret_cast<PhysResult *>(counts(f) + 2 * PHYS_JOBS_MAX); }
+
 constexpr f32 kTicksPerMs = 79800.0f;	// the SPUs' decrementer
 
 } // namespace
@@ -80,7 +86,7 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	if (config.jobs && (!config.jobs->ready() || config.group > 15))
 		return Result::ErrInvalidArgument;
 
-	const u32 bodies = config.maxBodies, pairs = (config.maxPairs + 3) & ~3u, commands = bodies * 5;
+	const u32 bodies = config.maxBodies, pairs = (config.maxPairs + 3) & ~3u, changes = bodies * 5;
 	// Laid out one after the other, each on a cache line of its own.
 	u32 bytes = 0;
 	auto place = [&bytes](u32 count, u32 size) {
@@ -93,12 +99,18 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	const u32 atPairs = place(pairs * (config.jobs ? kJobs : 1), sizeof(PhysPair)), atManifolds = place(pairs, sizeof(PhysManifold));
 	const u32 atOld = place(pairs, sizeof(PhysManifold)), atSolver = place(bodies, sizeof(PhysSolverBody));
 	const u32 atConstraints = place(pairs, sizeof(PhysConstraint)), atSlots = place(bodies, sizeof(Slot));
-	const u32 atCommands = place(commands, sizeof(Command)), atHits = place(kMaxHits, sizeof(PhysicsHit));
+	const u32 atChanges = place(changes, sizeof(PhysChange)), atHits = place(kHitsRoom, sizeof(PhysicsHit));
 	const u32 atFound = place(kMaxHits, sizeof(PhysHit));
-	// The frame, then what the jobs count: PhysCount[2][kJobs], PhysResult.
-	const u32 atFrame = place(1, sizeof(PhysFrame));
-	place(1, 2 * kJobs * sizeof(PhysCount) + sizeof(PhysResult));
-	const u32 atJobs = place(2 * kJobs + 1, sizeof(SpuJob));
+	const u32 atQueued = bytes;		// with jobs: twice the same
+	if (config.jobs)
+		for (u32 i = 0; i < 2; ++i) {
+			place(1, kFrameBytes);
+			place(kMaxHits, sizeof(PhysHit));
+			place(bodies, sizeof(PhysPose));
+			place(changes, sizeof(PhysChange));
+			place(bodies, sizeof(PhysBody));
+			place(2 * kJobs + 2, sizeof(SpuJob));
+		}
 
 	memory_ = memalign(128, bytes);
 	if (!memory_)
@@ -116,28 +128,39 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 	work_->constraints = reinterpret_cast<PhysConstraint *>(p + atConstraints);
 	work_->max_pairs = pairs;
 	slots_ = reinterpret_cast<Slot *>(p + atSlots);
-	commands_ = reinterpret_cast<Command *>(p + atCommands);
+	changes_ = reinterpret_cast<PhysChange *>(p + atChanges);
 	hits_ = reinterpret_cast<PhysicsHit *>(p + atHits);
-	for (u32 i = 0; i < kMaxHits; ++i)
+	for (u32 i = 0; i < kHitsRoom; ++i)
 		new (&hits_[i]) PhysicsHit();
-	found_ = reinterpret_cast<PhysHit *>(p + atFound);
-	frame_ = reinterpret_cast<PhysFrame *>(p + atFrame);
-	jobDescs_ = reinterpret_cast<SpuJob *>(p + atJobs);
-	for (u32 i = 0; i < 2 * kJobs + 1; ++i)
-		new (&jobDescs_[i]) SpuJob();
+	queued_[0].hits = reinterpret_cast<PhysHit *>(p + atFound);
+	if (config.jobs) {
+		bytes = atQueued;
+		for (Queued &q : queued_) {
+			q.frame = reinterpret_cast<PhysFrame *>(p + place(1, kFrameBytes));
+			q.hits = reinterpret_cast<PhysHit *>(p + place(kMaxHits, sizeof(PhysHit)));
+			q.poses = reinterpret_cast<PhysPose *>(p + place(bodies, sizeof(PhysPose)));
+			q.changes = reinterpret_cast<PhysChange *>(p + place(changes, sizeof(PhysChange)));
+			q.added = reinterpret_cast<PhysBody *>(p + place(bodies, sizeof(PhysBody)));
+			q.jobs = reinterpret_cast<SpuJob *>(p + place(2 * kJobs + 2, sizeof(SpuJob)));
+			for (u32 i = 0; i < 2 * kJobs + 2; ++i)
+				new (&q.jobs[i]) SpuJob();
+		}
+	}
 	maxBodies_ = bodies;
-	maxCommands_ = commands;
-	commandCount_ = hitCount_ = end_ = 0;
+	maxChanges_ = changes;
+	changeCount_ = hitCount_ = end_ = step_ = 0;
 	hitSpeed_ = config.hitSpeed;
 	gravity_ = config.gravity;
 	stats_ = PhysicsStats();
 	jobs_ = config.jobs;
 	group_ = config.group;
 	if (jobs_) {
-		static const BuiltinJobs::Id kIds[3] = {BuiltinJobs::Id::PhysicsPairs, BuiltinJobs::Id::PhysicsContacts,
-												BuiltinJobs::Id::PhysicsSolve};
-		Result r = fence_.init();
-		for (u32 i = 0; ok(r) && i < 3; ++i)
+		static const BuiltinJobs::Id kIds[4] = {BuiltinJobs::Id::PhysicsChanges, BuiltinJobs::Id::PhysicsPairs,
+												BuiltinJobs::Id::PhysicsContacts, BuiltinJobs::Id::PhysicsSolve};
+		Result r = fences_[0].init();
+		if (ok(r))
+			r = fences_[1].init();
+		for (u32 i = 0; ok(r) && i < 4; ++i)
 			r = BuiltinJobs::load(programs_[i], kIds[i]);
 		if (!ok(r)) {
 			release();
@@ -149,25 +172,27 @@ Result PhysicsWorld::init(const PhysicsConfig &config)
 
 void PhysicsWorld::release()
 {
-	if (running_ && !ok(fence_.wait(1000000)))
+	bool lost = false;
+	for (; running_; --running_)
+		lost |= !ok(fences_[(step_ - running_ + 1) % 2].wait(1000000));
+	if (lost)
 		printf("nucleus: PhysicsWorld: its jobs did not finish: its memory stays allocated\n");
 	else
 		free(memory_);	// else the SPUs may still write to it
-	running_ = stuck_ = false;
-	fence_.release();
+	stuck_ = false;
+	for (SpuFence &fence : fences_)
+		fence.release();
 	for (SpuProgram &program : programs_)
 		program.release();
 	jobs_ = nullptr;
-	found_ = nullptr;
-	frame_ = nullptr;
-	jobDescs_ = nullptr;
+	queued_[0] = queued_[1] = Queued();
 	memory_ = nullptr;
 	bodies_ = added_ = nullptr;
 	work_ = nullptr;
 	slots_ = nullptr;
-	commands_ = nullptr;
+	changes_ = nullptr;
 	hits_ = nullptr;
-	maxBodies_ = maxCommands_ = commandCount_ = hitCount_ = end_ = 0;
+	maxBodies_ = maxChanges_ = changeCount_ = step_ = hitCount_ = end_ = 0;
 	stats_ = PhysicsStats();
 }
 
@@ -180,20 +205,20 @@ s32 PhysicsWorld::find(BodyId id) const
 			   ? static_cast<s32>(index) : -1;
 }
 
-// The next command, for the body; nullptr: no such body, or no room.
-PhysicsWorld::Command *PhysicsWorld::command(BodyId id, Change change)
+// The next change, to the body; nullptr: no such body, or no room.
+PhysChange *PhysicsWorld::change(BodyId id, u32 what)
 {
 	const s32 index = find(id);
 	if (index < 0)
 		return nullptr;
 	// A place stays free for the removal of every body there is: remove() always works.
-	if (change != Change::Add && change != Change::Remove && commandCount_ + stats_.bodies >= maxCommands_) {
+	if (what != PHYS_ADD && what != PHYS_REMOVE && changeCount_ + stats_.bodies >= maxChanges_) {
 		printf("nucleus: PhysicsWorld: more than %u changes between two steps: the rest is lost\n",
-			   maxCommands_ - stats_.bodies);
+			   maxChanges_ - stats_.bodies);
 		return nullptr;
 	}
-	Command *c = &commands_[commandCount_++];
-	c->change = change;
+	PhysChange *c = &changes_[changeCount_++];
+	c->change = what;
 	c->index = static_cast<u32>(index);
 	return c;
 }
@@ -212,10 +237,12 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	u32 index = 0;
 	while (index < end_ && slots_[index].used)
 		++index;
-	if (index == maxBodies_ || commandCount_ + stats_.bodies + 2 > maxCommands_)	// its Add and Remove
+	if (index == maxBodies_ || changeCount_ + stats_.bodies + 2 > maxChanges_)	// its Add and Remove
 		return kNoBody;
 	Slot &s = slots_[index];
-	s.used = s.moved = s.fresh = true;
+	s.used = true;
+	s.plane = plane;
+	s.placedStep = s.addedStep = step_ + 1;
 	if (index == end_)
 		++end_;
 
@@ -260,13 +287,13 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	++stats_.bodies;
 
 	const BodyId id = idOf(index);
-	command(id, Change::Add);
+	change(id, PHYS_ADD);
 	return id;
 }
 
 void PhysicsWorld::remove(BodyId id)
 {
-	Command *c = command(id, Change::Remove);
+	PhysChange *c = change(id, PHYS_REMOVE);
 	if (!c)
 		return;
 	Slot &s = slots_[c->index];
@@ -281,7 +308,7 @@ void PhysicsWorld::remove(BodyId id)
 
 void PhysicsWorld::setTransform(BodyId id, const Point3 &position, const Quat &rotation)
 {
-	Command *c = command(id, Change::Place);
+	PhysChange *c = change(id, PHYS_PLACE);
 	if (!c)
 		return;
 	Slot &s = slots_[c->index];
@@ -290,30 +317,30 @@ void PhysicsWorld::setTransform(BodyId id, const Point3 &position, const Quat &r
 	memcpy(s.now.position, c->v, sizeof(s.now.position));
 	memcpy(s.now.rotation, c->v + 4, sizeof(s.now.rotation));
 	s.last = s.now;
-	s.moved = true;
+	s.placedStep = step_ + 1;
 }
 
 void PhysicsWorld::setVelocity(BodyId id, const Vector3 &velocity)
 {
-	if (Command *c = command(id, Change::Velocity))
+	if (PhysChange *c = change(id, PHYS_VELOCITY))
 		store(c->v, velocity);
 }
 
 void PhysicsWorld::setAngularVelocity(BodyId id, const Vector3 &velocity)
 {
-	if (Command *c = command(id, Change::Angular))
+	if (PhysChange *c = change(id, PHYS_ANGULAR))
 		store(c->v, velocity);
 }
 
 void PhysicsWorld::applyImpulse(BodyId id, const Vector3 &impulse)
 {
-	if (Command *c = command(id, Change::Impulse))
+	if (PhysChange *c = change(id, PHYS_IMPULSE))
 		store(c->v, impulse);
 }
 
 void PhysicsWorld::applyImpulse(BodyId id, const Vector3 &impulse, const Point3 &point)
 {
-	if (Command *c = command(id, Change::ImpulseAt)) {
+	if (PhysChange *c = change(id, PHYS_IMPULSE_AT)) {
 		store(c->v, impulse);
 		store(c->v + 4, Vector3(point));
 	}
@@ -360,72 +387,38 @@ void *PhysicsWorld::user(BodyId id) const
 
 //---------------------------------------------------------------------------------------------
 
-// Between two steps: the changes made since the last, in their order.
-void PhysicsWorld::applyCommands()
+// The changes made since the last step, in their order (without jobs).
+void PhysicsWorld::makeChanges()
 {
-	for (u32 i = 0; i < commandCount_; ++i) {
-		const Command &c = commands_[i];
-		PhysBody &b = bodies_[c.index];
-		switch (c.change) {
-		case Change::Add:
-			b = added_[c.index];
-			break;
-		case Change::Remove:
-			memset(&b, 0, sizeof(b));
-			break;
-		case Change::Place:
-			if (b.shape == PHYS_PLANE) {
-				b.size_w = b.size[0] * c.v[0] + b.size[1] * c.v[1] + b.size[2] * c.v[2];
-			} else {
-				memcpy(b.position, c.v, sizeof(b.position));
-				memcpy(b.rotation, c.v + 4, sizeof(b.rotation));
-			}
-			break;
-		case Change::Velocity:
-			if (b.shape != PHYS_PLANE)
-				memcpy(b.velocity, c.v, sizeof(b.velocity));
-			break;
-		case Change::Angular:
-			if (b.shape != PHYS_PLANE)
-				memcpy(b.angular, c.v, sizeof(b.angular));
-			break;
-		case Change::Impulse:
-			pv_store(b.velocity, pv_madd(pv_load(b.velocity), pv_load(c.v), b.inv_mass));
-			break;
-		case Change::ImpulseAt: {
-			const PhysV3 j = pv_load(c.v), arm = pv_sub(pv_load(c.v + 4), pv_load(b.position));
-			const PhysM3 r = pm_from_quat(b.rotation), inertia = pm_rotate_diag(&r, b.inv_inertia);
-			pv_store(b.velocity, pv_madd(pv_load(b.velocity), j, b.inv_mass));
-			pv_store(b.angular, pv_add(pv_load(b.angular), pm_mul(&inertia, pv_cross(arm, j))));
-			break;
-		}
-		}
+	for (u32 i = 0; i < changeCount_; ++i) {
+		const PhysChange &c = changes_[i];
+		if (c.change == PHYS_ADD)
+			bodies_[c.index] = added_[c.index];
+		else
+			phys_change(&bodies_[c.index], &c);
 	}
-	commandCount_ = 0;
-	for (u32 i = 0; i < end_; ++i)
-		slots_[i].moved = slots_[i].fresh = false;
+	changeCount_ = 0;
 }
 
-// A step's results, for the PPU to read.
-void PhysicsWorld::publish(const PhysHit *hits, u32 hitCount)
+// Takes over the results of step: count PhysPose, stride bytes apart. The game may have changed
+// things after it was queued.
+void PhysicsWorld::publish(u32 step, const void *poses, u32 stride, u32 count, const PhysHit *hits, u32 hitCount)
 {
-	for (u32 i = 0; i < end_; ++i) {
+	for (u32 i = 0; i < end_ && i < count; ++i) {
 		Slot &s = slots_[i];
-		const PhysBody &b = bodies_[i];
-		if (!s.used || s.moved || b.shape == PHYS_PLANE)
+		if (!s.used || s.plane || static_cast<s32>(s.placedStep - step) > 0)
 			continue;
-		s.last = s.now;
-		memcpy(s.now.position, b.position, sizeof(b.position));
-		memcpy(s.now.rotation, b.rotation, sizeof(b.rotation));
-		memcpy(s.velocity, b.velocity, sizeof(b.velocity));
-		memcpy(s.angular, b.angular, sizeof(b.angular));
+		const PhysPose &p = *reinterpret_cast<const PhysPose *>(static_cast<const u8 *>(poses) + i * stride);
+		memcpy(s.now.position, p.position, sizeof(p.position));
+		memcpy(s.now.rotation, p.rotation, sizeof(p.rotation));
+		memcpy(s.velocity, p.velocity, sizeof(p.velocity));
+		memcpy(s.angular, p.angular, sizeof(p.angular));
 	}
-	hitCount_ = 0;
-	for (u32 i = 0; i < hitCount; ++i) {
+	for (u32 i = 0; i < hitCount && hitCount_ < kHitsRoom; ++i) {
 		const PhysHit &f = hits[i];
 		const Slot &a = slots_[f.a], &b = slots_[f.b];
-		if (!a.used || !b.used || a.fresh || b.fresh)
-			continue;	// gone while the step ran
+		if (!a.used || !b.used || static_cast<s32>(a.addedStep - step) > 0 || static_cast<s32>(b.addedStep - step) > 0)
+			continue;	// removed since
 		PhysicsHit &h = hits_[hitCount_++];
 		h.a = idOf(f.a);
 		h.b = idOf(f.b);
@@ -438,41 +431,58 @@ void PhysicsWorld::publish(const PhysHit *hits, u32 hitCount)
 	stats_.dropped = work_->dropped;
 }
 
-// Queues the step's jobs, all at once: barriers keep the phases apart.
-bool PhysicsWorld::submitStep(f32 dt)
+// Queues the step's jobs, all at once, behind those of the step before: barriers keep the phases
+// apart. The step's Queued is free: its last user's results were taken.
+bool PhysicsWorld::queueStep(f32 dt)
 {
-	PhysCount *counts = reinterpret_cast<PhysCount *>(frame_ + 1);
-	PhysFrame &f = *frame_;
-	PhysManifold *old = work_->manifolds;
-	work_->manifolds = work_->old;
-	work_->old = old;
+	const u32 which = ++step_ % 2;
+	const Queued &q = queued_[which];
+	PhysFrame &f = *q.frame;
+	const u32 bodies = end_ ? end_ : 1;	// at least an empty slot
 	memset(&f, 0, sizeof(f));
+	for (u32 i = 0; i < changeCount_; ++i) {
+		const PhysChange &c = changes_[i];
+		q.changes[i] = c;
+		if (c.change == PHYS_ADD)
+			q.added[c.index] = added_[c.index];
+		if (c.index >= f.change_bodies)
+			f.change_bodies = c.index + 1;
+	}
+	f.change_count = changeCount_;
+	changeCount_ = 0;
 	f.bodies_ea = ea(bodies_);
 	f.pairs_ea = ea(work_->pairs);
-	f.manifolds_ea = ea(work_->manifolds);
-	f.old_ea = ea(work_->old);
+	f.manifolds_ea = ea(which ? work_->manifolds : work_->old);
+	f.old_ea = ea(which ? work_->old : work_->manifolds);
+	f.old_result_ea = ea(result(queued_[1 - which].frame));
 	f.constraints_ea = ea(work_->constraints);
-	f.pair_counts_ea = ea(counts);
-	f.contact_counts_ea = ea(counts + kJobs);
-	f.hits_ea = ea(found_);
-	f.result_ea = ea(counts + 2 * kJobs);
-	f.body_count = end_;
+	f.pair_counts_ea = ea(counts(&f));
+	f.contact_counts_ea = ea(counts(&f) + kJobs);
+	f.hits_ea = ea(q.hits);
+	f.result_ea = ea(result(&f));
+	f.poses_ea = ea(q.poses);
+	f.changes_ea = ea(q.changes);
+	f.added_ea = ea(q.added);
+	f.body_count = bodies;
 	f.max_pairs = work_->max_pairs;
-	f.old_count = work_->manifold_count;
-	f.pair_jobs = f.contact_jobs = 1 + (end_ - 1) / 96 < kJobs ? 1 + (end_ - 1) / 96 : kJobs;
+	f.pair_jobs = f.contact_jobs = 1 + (bodies - 1) / 96 < kJobs ? 1 + (bodies - 1) / 96 : kJobs;
 	f.hit_speed = hitSpeed_;
 	store(f.step.gravity, gravity_);
 	f.step.dt = dt;
 
-	const u32 phases[3] = {f.pair_jobs, f.contact_jobs, 1};
-	const u32 scratch[3] = {static_cast<u32>(PHYS_PAIRS_SCRATCH(end_)), static_cast<u32>(PHYS_CONTACTS_SCRATCH(end_)),
-							static_cast<u32>(PHYS_SOLVE_SCRATCH(end_))};
-	SpuJob *job = jobDescs_;
-	for (u32 phase = 0; phase < 3; ++phase) {
+	const u32 phases[4] = {f.change_count ? 1u : 0u, f.pair_jobs, f.contact_jobs, 1};
+	const u32 scratch[4] = {static_cast<u32>(PHYS_CHANGES_SCRATCH(f.change_bodies)), static_cast<u32>(PHYS_PAIRS_SCRATCH(bodies)),
+							static_cast<u32>(PHYS_CONTACTS_SCRATCH(bodies)), static_cast<u32>(PHYS_SOLVE_SCRATCH(bodies))};
+	SpuJob *job = q.jobs;
+	bool first = running_ == 0;		// nothing to wait for
+	++running_;
+	for (u32 phase = 0; phase < 4; ++phase) {
 		const SpuJob *list[kJobs];
+		if (!phases[phase])
+			continue;
 		for (u32 i = 0; i < phases[phase]; ++i, ++job) {
 			job->reset(programs_[phase]);
-			job->addInput(frame_, sizeof(PhysFrame));
+			job->addInput(&f, sizeof(PhysFrame));
 			job->setScratchSize(scratch[phase]);
 			PhysJob *p = job->params<PhysJob>();
 			if (!p)
@@ -481,44 +491,57 @@ bool PhysicsWorld::submitStep(f32 dt)
 			p->index = i;
 			list[i] = job;
 		}
-		Result r = phase ? jobs_->barrier(static_cast<u16>(1u << group_)) : Result::Ok;
+		Result r = first ? Result::Ok : jobs_->barrier(static_cast<u16>(1u << group_));
 		if (ok(r))
-			r = jobs_->submitList(list, phases[phase], fence_, group_);
+			r = jobs_->submitList(list, phases[phase], fences_[which], group_);
 		if (!ok(r)) {
 			printf("nucleus: PhysicsWorld: jobs not queued: %s\n", resultString(r));
-			running_ = phase > 0;
 			return false;
 		}
-		running_ = true;
+		first = false;
 	}
+	return true;
+}
+
+// The results of the oldest step queued: false when there is none, or it is unfinished and wait
+// is not set.
+bool PhysicsWorld::takeStep(bool wait)
+{
+	if (!running_ || stuck_)
+		return false;
+	const u32 step = step_ - running_ + 1;
+	if (!wait && !fences_[step % 2].done())
+		return false;
+	if (!ok(fences_[step % 2].wait(1000000))) {
+		printf("nucleus: PhysicsWorld: a step did not finish: the world stands still\n");
+		stuck_ = true;
+		return false;
+	}
+	--running_;
+	const Queued &q = queued_[step % 2];
+	const PhysResult &r = *result(q.frame);
+	work_->pair_count = r.pairs;
+	work_->dropped = r.dropped;
+	work_->manifold_count = r.contacts;
+	publish(step, q.poses, sizeof(PhysPose), q.frame->body_count, q.hits, r.hits);
+	stats_.behind = running_;
+#ifdef NUCLEUS_DEBUG
+	const PhysCount *c = counts(q.frame);
+	u32 ticks = r.ticks;
+	for (u32 i = 0; i < q.frame->pair_jobs; ++i)
+		ticks += c[i].ticks;
+	for (u32 i = 0; i < q.frame->contact_jobs; ++i)
+		ticks += c[kJobs + i].ticks;
+	stats_.spuMs = static_cast<f32>(ticks) / kTicksPerMs;
+	stats_.solveMs = static_cast<f32>(r.ticks) / kTicksPerMs;
+#endif
 	return true;
 }
 
 void PhysicsWorld::finish()
 {
-	if (!running_ || stuck_)
-		return;
-	if (!ok(fence_.wait(1000000))) {
-		printf("nucleus: PhysicsWorld: a step did not finish: the world stands still\n");
-		stuck_ = true;
-		return;
+	while (takeStep(true)) {
 	}
-	running_ = false;
-	const PhysCount *counts = reinterpret_cast<const PhysCount *>(frame_ + 1);
-	const PhysResult &r = *reinterpret_cast<const PhysResult *>(counts + 2 * kJobs);
-	work_->pair_count = r.pairs;
-	work_->dropped = r.dropped;
-	work_->manifold_count = r.contacts;
-	publish(found_, r.hits);
-#ifdef NUCLEUS_DEBUG
-	u32 ticks = r.ticks;
-	for (u32 i = 0; i < frame_->pair_jobs; ++i)
-		ticks += counts[i].ticks;
-	for (u32 i = 0; i < frame_->contact_jobs; ++i)
-		ticks += counts[kJobs + i].ticks;
-	stats_.spuMs = static_cast<f32>(ticks) / kTicksPerMs;
-	stats_.solveMs = static_cast<f32>(r.ticks) / kTicksPerMs;
-#endif
 }
 
 void PhysicsWorld::step(f32 dt)
@@ -528,29 +551,38 @@ void PhysicsWorld::step(f32 dt)
 #ifdef NUCLEUS_DEBUG
 	const u64 start = Clock::now();
 #endif
+	hitCount_ = 0;
+	// From what is shown now to the results that come: none, and all stands still; two, and it
+	// catches up.
+	for (u32 i = 0; i < end_; ++i)
+		slots_[i].last = slots_[i].now;
 	if (jobs_) {
-		hitCount_ = 0;
-		finish();
+		while (takeStep(false)) {
+		}
 #ifdef NUCLEUS_DEBUG
-		stats_.waitMs = static_cast<f32>(Clock::toSeconds(Clock::now() - start) * 1000.0);
+		const u64 waitStart = Clock::now();
+#endif
+		if (running_ == 2)
+			takeStep(true);
+#ifdef NUCLEUS_DEBUG
+		stats_.waitMs = static_cast<f32>(Clock::toSeconds(Clock::now() - waitStart) * 1000.0);
 #endif
 		if (stuck_)
 			return;
-		applyCommands();
-		if (!end_)
-			work_->manifold_count = 0;
-		else if (!submitStep(dt))
+		if (!queueStep(dt))
 			stuck_ = true;
+		stats_.behind = running_;
 	} else {
-		applyCommands();
+		makeChanges();
 		PhysStep s;
 		store(s.gravity, gravity_);
 		s.dt = dt;
 		phys_step(bodies_, end_, &s, work_);
+		PhysHit *found = queued_[0].hits;
 		u32 hits = 0;
 		for (u32 i = 0; i < work_->manifold_count && hits < kMaxHits; ++i)
-			hits += phys_hit(&work_->manifolds[i], hitSpeed_, &found_[hits]) ? 1 : 0;
-		publish(found_, hits);
+			hits += phys_hit(&work_->manifolds[i], hitSpeed_, &found[hits]) ? 1 : 0;
+		publish(++step_, bodies_, sizeof(PhysBody), end_, found, hits);
 	}
 #ifdef NUCLEUS_DEBUG
 	stats_.ppuMs = static_cast<f32>(Clock::toSeconds(Clock::now() - start) * 1000.0);

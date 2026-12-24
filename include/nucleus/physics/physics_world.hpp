@@ -8,8 +8,10 @@
 #include <ppu-types.h>
 
 struct PhysBody;
+struct PhysChange;
 struct PhysFrame;
 struct PhysHit;
+struct PhysPose;
 struct PhysWork;
 
 namespace nucleus {
@@ -28,8 +30,10 @@ class SceneNode;
 //   ... Application::onFixedUpdate(dt): world.step(dt);
 //   ... Application::onRender(alpha):   world.updateNodes(alpha);	// before scene.render
 //
-// On the SPUs (PhysicsConfig::jobs) a step runs beside the frame: step() starts it and the next
-// step() takes its result, so all is seen one step later. Give it a queue of its own, since on the
+// On the SPUs (PhysicsConfig::jobs) a step runs beside the frame: step() queues it, and the next
+// step() takes its result, so all is seen one step later. When it isn't finished by then (the SPUs
+// were busy), the next one is queued behind it and its result is taken a step later still; only
+// with two unfinished steps does step() wait. Give it a queue of its own, since on the
 // Scene's its jobs would wait for the lights':
 //
 //   SpuJobs jobs, physicsJobs;  jobs.init(); physicsJobs.init(jobs, SpuJobsConfig());
@@ -72,7 +76,7 @@ struct PhysicsBody {
 	static PhysicsBody plane(const Vector3 &normal, const Point3 &point);
 };
 
-// Two bodies that met in the last step (they did not touch the step before): for sounds, damage.
+// Two bodies that met in a step (they did not touch the step before): for sounds, damage.
 struct PhysicsHit {
 	BodyId a, b;
 	Point3 position;
@@ -94,9 +98,10 @@ struct PhysicsStats {
 	u32 pairs = 0;			// near each other
 	u32 contacts = 0;		// touching
 	u32 dropped = 0;		// pairs left out for want of maxPairs: these pass through each other
+	u32 behind = 0;			// on the SPUs: steps whose results are still to come. 1 after step(), 2 when late
 	// NUCLEUS_DEBUG builds:
 	f32 ppuMs = -1.0f;		// step()'s time, waiting for the SPUs included
-	f32 waitMs = -1.0f;		// waiting for the SPUs to finish the step before
+	f32 waitMs = -1.0f;		// waiting for the SPUs: two steps were unfinished
 	f32 spuMs = -1.0f;		// the jobs' SPU time, summed
 	f32 solveMs = -1.0f;	// of it, the solver's: one job
 };
@@ -104,7 +109,7 @@ struct PhysicsStats {
 class PhysicsWorld {
 public:
 	static constexpr u32 kMaxBodies = 1024;
-	static constexpr u32 kMaxHits = 128;
+	static constexpr u32 kMaxHits = 128;	// of a step
 
 	PhysicsWorld() = default;
 	~PhysicsWorld() { release(); }
@@ -139,13 +144,13 @@ public:
 
 	// Moves everything by dt seconds: call it with the same dt each time (Application's fixed step).
 	void step(f32 dt);
-	// On the SPUs: waits for the step started last and takes its result now.
+	// On the SPUs: waits for the steps queued and takes their results now.
 	void finish();
-	// Places the bodies' nodes between the last two steps: alpha 0 is the one before the last, 1
-	// the last (what Application::onRender gets).
+	// Places the bodies' nodes between where they were before the last step() and where they are:
+	// alpha 0 to 1 (what Application::onRender gets).
 	void updateNodes(f32 alpha);
 
-	// The last step's, hardest or not, in no order; kMaxHits at most.
+	// Of the steps whose results came since step() was called last (mostly one), in no order.
 	const PhysicsHit *hits() const { return hits_; }
 	u32 hitCount() const { return hitCount_; }
 	const PhysicsStats &stats() const { return stats_; }
@@ -157,53 +162,58 @@ private:
 	};
 	// The PPU's side of a body.
 	struct Slot {
-		Pose last, now;		// the two newest steps' places
+		Pose last, now;		// before and after step()
 		f32 velocity[3];
 		f32 angular[3];
 		SceneNode *node;
 		void *user;
 		u16 generation;		// of its BodyId
 		bool used;
-		bool moved;			// placed since the last step: a step's result does not replace it
-		bool fresh;			// added since the last step
+		bool plane;
+		u32 placedStep;		// the step that knows its place: earlier ones' results do not replace it
+		u32 addedStep;		// ... that knows the body
 	};
-	enum class Change : u32 { Add, Remove, Place, Velocity, Angular, Impulse, ImpulseAt };
-	struct Command {
-		Change change;
-		u32 index;
-		f32 v[8];
+	// What a step on the SPUs has for itself: two may be queued.
+	struct Queued {
+		::PhysFrame *frame;			// the jobs' input, and what they count
+		::PhysHit *hits;			// [kMaxHits]
+		::PhysPose *poses;			// [maxBodies_]
+		::PhysChange *changes;		// [maxChanges_]
+		::PhysBody *added;			// [maxBodies_]
+		SpuJob *jobs;				// [2 * kJobs + 2]
 	};
 
 	static constexpr u32 kJobs = 8;	// of a phase at most (PHYS_JOBS_MAX)
+	static constexpr u32 kHitsRoom = 3 * kMaxHits;	// step() takes two steps at most, finish() one more
 
 	s32 find(BodyId id) const;
 	BodyId idOf(u32 index) const { return static_cast<u32>(slots_[index].generation) << 16 | (index + 1); }
-	Command *command(BodyId id, Change change);
-	void applyCommands();
-	bool submitStep(f32 dt);
-	void publish(const ::PhysHit *hits, u32 hitCount);
+	::PhysChange *change(BodyId id, u32 what);
+	void makeChanges();
+	bool queueStep(f32 dt);
+	bool takeStep(bool wait);
+	void publish(u32 step, const void *poses, u32 stride, u32 count, const ::PhysHit *hits, u32 hitCount);
 
 	void *memory_ = nullptr;		// everything below
-	::PhysBody *bodies_ = nullptr;	// [maxBodies_]: as of the last step
+	::PhysBody *bodies_ = nullptr;	// [maxBodies_]: with jobs, theirs
 	::PhysBody *added_ = nullptr;	// [maxBodies_]: bodies whose Add waits
 	::PhysWork *work_ = nullptr;
-	::PhysHit *found_ = nullptr;	// [kMaxHits]
-	::PhysFrame *frame_ = nullptr;	// with jobs: the step's input, and what the jobs count
-	SpuJob *jobDescs_ = nullptr;	// with jobs: [2 * kJobs + 1]
+	Queued queued_[2] = {};			// step n: n % 2; without jobs only hits of the first
 	Slot *slots_ = nullptr;			// [maxBodies_]
-	Command *commands_ = nullptr;	// [maxCommands_]
-	PhysicsHit *hits_ = nullptr;	// [kMaxHits]
+	::PhysChange *changes_ = nullptr;	// [maxChanges_]: since the last step
+	PhysicsHit *hits_ = nullptr;	// [kHitsRoom]
 	u32 maxBodies_ = 0;
-	u32 maxCommands_ = 0;
-	u32 commandCount_ = 0;
+	u32 maxChanges_ = 0;
+	u32 changeCount_ = 0;
 	u32 hitCount_ = 0;
 	u32 end_ = 0;					// slots in use lie below
 	f32 hitSpeed_ = 0.5f;
 	SpuJobs *jobs_ = nullptr;
-	SpuProgram programs_[3];
-	SpuFence fence_;
+	SpuProgram programs_[4];
+	SpuFence fences_[2];
 	u32 group_ = 0;
-	bool running_ = false;			// a step is on the SPUs
+	u32 step_ = 0;					// the last one
+	u32 running_ = 0;				// steps queued, up to step_, whose results were not taken
 	bool stuck_ = false;			// it did not finish: the world stands still
 	Vector3 gravity_ = Vector3(0.0f, -9.81f, 0.0f);
 	PhysicsStats stats_;

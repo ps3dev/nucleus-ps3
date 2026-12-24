@@ -6,6 +6,7 @@
 #include "label_job.h"
 #include "light_job.h"
 #include "particle_job.h"
+#include "physics_changes_job.h"
 #include "physics_contacts_job.h"
 #include "physics_pairs_job.h"
 #include "physics_solve_job.h"
@@ -27,6 +28,8 @@ Result load(SpuProgram &program, Id id)
 		return program.init(ao_job, ao_job_size);
 	case Id::Particles:
 		return program.init(particle_job, particle_job_size);
+	case Id::PhysicsChanges:
+		return program.init(physics_changes_job, physics_changes_job_size);
 	case Id::PhysicsPairs:
 		return program.init(physics_pairs_job, physics_pairs_job_size);
 	case Id::PhysicsContacts:

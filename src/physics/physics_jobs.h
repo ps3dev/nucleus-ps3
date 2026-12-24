@@ -5,17 +5,22 @@
  * A step on the SPUs (spu/physics_*.c), shared by the PPU and the jobs. Same result as phys_step(),
  * whatever the number of jobs:
  *
+ *   changes   one job, if there are any: the game's changes to the bodies
  *   pairs     pair_jobs jobs: each works out every body's bounds and finds the pairs of its share
  *             of rows, into a list of its own
  *   contacts  contact_jobs jobs: each takes its share of all those pairs, finds their contacts and
  *             makes them ready for the solver. A share starts in manifolds and constraints where
  *             it does among the pairs, so there are gaps between the jobs' contacts
- *   solve     one job: solves, moves the bodies, and closes the gaps in manifolds
+ *   solve     one job: solves, moves the bodies, and closes the gaps in manifolds; copies what
+ *             the PPU reads of the bodies, since the next step may follow at once
  *
  * With barriers between them. All are queued at once: each reads what the ones before it counted.
+ * The next step may be queued behind them before they finished: the two share the bodies, pairs and
+ * constraints, use the two lists of manifolds in turn, and have the rest for themselves.
  * A job's input is the PhysFrame, its own data a PhysJob.
  */
 
+#include "physics_changes.h"
 #include "physics_step.h"
 
 #define PHYS_JOBS_MAX		8		/* of the pairs and of the contacts each */
@@ -26,20 +31,25 @@ typedef struct PhysFrame {
 	uint64_t bodies_ea;			/* PhysBody[body_count] */
 	uint64_t pairs_ea;			/* PhysPair[PHYS_JOBS_MAX][max_pairs]: a list per pairs job */
 	uint64_t manifolds_ea;		/* PhysManifold[max_pairs]: written */
-	uint64_t old_ea;			/* PhysManifold[old_count]: the last step's, without gaps */
+	uint64_t old_ea;			/* PhysManifold[]: the last step's, without gaps */
+	uint64_t old_result_ea;		/* the last step's PhysResult: how many those are */
 	uint64_t constraints_ea;	/* PhysConstraint[max_pairs] */
 	uint64_t pair_counts_ea;	/* PhysCount[pair_jobs] */
 	uint64_t contact_counts_ea;	/* PhysCount[contact_jobs] */
 	uint64_t hits_ea;			/* PhysHit[PHYS_HITS_MAX] */
 	uint64_t result_ea;			/* PhysResult */
+	uint64_t poses_ea;			/* PhysPose[body_count]: written */
+	uint64_t changes_ea;		/* PhysChange[change_count] */
+	uint64_t added_ea;			/* PhysBody[]: the added ones, by index */
 	uint32_t body_count;
 	uint32_t max_pairs;			/* a multiple of 4 */
-	uint32_t old_count;
+	uint32_t change_count;
+	uint32_t change_bodies;		/* the changed ones lie below */
 	uint32_t pair_jobs;
 	uint32_t contact_jobs;
 	float hit_speed;
 	PhysStep step;
-	uint32_t pad[4];
+	uint32_t pad[3];
 } __attribute__((aligned(16))) PhysFrame;
 
 typedef struct PhysJob {
@@ -66,6 +76,7 @@ typedef struct PhysResult {
 
 /* the jobs' buffers */
 #define PHYS_BODY_CHUNK		64		/* 8 KB */
+#define PHYS_CHANGE_CHUNK	64		/* 3 KB */
 #define PHYS_PAIRS_FLUSH	4096	/* 16 KB */
 #define PHYS_PAIRS_CHUNK	512		/* 2 KB */
 #define PHYS_OLD_CHUNK		64		/* 10 KB */
@@ -73,6 +84,8 @@ typedef struct PhysResult {
 #define PHYS_SOLVE_CHUNK	16		/* 5 KB */
 #define PHYS_SOLVE_BUFFERS	3
 
+#define PHYS_CHANGES_SCRATCH(bodies)													\
+	((bodies) * sizeof(PhysBody) + PHYS_CHANGE_CHUNK * sizeof(PhysChange))
 #define PHYS_PAIRS_SCRATCH(bodies)														\
 	((bodies) * sizeof(PhysBounds) + 2 * PHYS_BODY_CHUNK * sizeof(PhysBody) +			\
 	 (PHYS_PAIRS_FLUSH + PHYS_BODIES_MAX) * sizeof(PhysPair))
@@ -83,9 +96,9 @@ typedef struct PhysResult {
 #define PHYS_SOLVE_SCRATCH(bodies)														\
 	((bodies) * sizeof(PhysSolverBody) +												\
 	 PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK * (sizeof(PhysConstraint) + sizeof(PhysManifold)) +	\
-	 PHYS_BODY_CHUNK * sizeof(PhysBody) + PHYS_HITS_MAX * sizeof(PhysHit))
+	 PHYS_BODY_CHUNK * (sizeof(PhysBody) + sizeof(PhysPose)) + PHYS_HITS_MAX * sizeof(PhysHit))
 
-PHYS_STATIC_ASSERT(sizeof(PhysFrame) % 16 == 0 && sizeof(PhysFrame) == 128, "PhysFrame is DMAed: keep its size");
+PHYS_STATIC_ASSERT(sizeof(PhysFrame) % 16 == 0 && sizeof(PhysFrame) == 160, "PhysFrame is DMAed: keep its size");
 PHYS_STATIC_ASSERT(sizeof(PhysCount) == 16 && sizeof(PhysResult) == 32, "DMAed: keep the sizes");
 
 /* the first row of the pairs job k of jobs: row i is compared with the count - 1 - i after it, and

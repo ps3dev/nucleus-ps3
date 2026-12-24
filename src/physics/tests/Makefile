@@ -10,7 +10,7 @@ OUT		?=	../../../build/physics_tests
 FLAGS	=	-O2 -Wall -Wextra -Wshadow -ffp-contract=off -I..
 TESTS	=	$(OUT)/test_physics $(OUT)/test_world
 HEADERS	=	$(wildcard ../*.h) $(wildcard ../spu/*.h host/*.h host/mars/*.h host/nucleus/*.hpp ../../../include/nucleus/physics/*.hpp)
-JOBS	=	$(OUT)/job_pairs.o $(OUT)/job_contacts.o $(OUT)/job_solve.o
+JOBS	=	$(OUT)/job_changes.o $(OUT)/job_pairs.o $(OUT)/job_contacts.o $(OUT)/job_solve.o
 
 .PHONY: run clean $(TESTS:%=run-%)
 run: $(TESTS:%=run-%)

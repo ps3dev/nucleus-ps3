@@ -1,5 +1,6 @@
 // Stand-in for SpuJobs and SPU DMA, for the tests on the PC: queued jobs run when a fence is
-// waited for, those between two barriers in random order.
+// waited for, those between two barriers in random order. testLate: asked whether it is done, a
+// fence finds that some of the queue ran meanwhile, or nothing.
 
 #include <nucleus/builtin_jobs.hpp>
 #include <nucleus/spu_jobs.hpp>
@@ -12,6 +13,7 @@
 #include <spu_mfcio.h>
 
 extern "C" {
+void job_changes(const marsJobEnv *env, const marsJob *job);
 void job_pairs(const marsJobEnv *env, const marsJob *job);
 void job_contacts(const marsJobEnv *env, const marsJob *job);
 void job_solve(const marsJobEnv *env, const marsJob *job);
@@ -21,7 +23,7 @@ uint32_t test_dma_mask;
 namespace {
 
 typedef void (*JobMain)(const marsJobEnv *, const marsJob *);
-JobMain kMains[3] = {job_pairs, job_contacts, job_solve};
+JobMain kMains[4] = {job_changes, job_pairs, job_contacts, job_solve};
 
 void check(bool good, const char *what)
 {
@@ -40,9 +42,14 @@ struct Dma {
 Dma dmas[16];		// the SPU's own queue holds as many
 uint32_t dmaCount;
 
-const marsJob *queue[64];	// nullptr: a barrier
+struct Entry {
+	const marsJob *job;		// nullptr: a barrier
+	uint64_t fence;
+};
+Entry queue[128];
 uint32_t queued;
 uint32_t seed = 1;
+uint64_t fences;
 
 void run(const marsJob *job)
 {
@@ -58,22 +65,36 @@ void run(const marsJob *job)
 	free(env.scratch);
 }
 
-void runQueue()
+uint32_t next(uint32_t below)
 {
-	for (uint32_t first = 0; first < queued;) {
-		uint32_t end = first;
-		while (end < queued && queue[end])
-			++end;
-		for (uint32_t i = first; i < end; ++i) {
-			seed = seed * 1664525u + 1013904223u;
-			const uint32_t k = i + (seed >> 8) % (end - i);
-			const marsJob *j = queue[k];
-			queue[k] = queue[i];
-			run(j);
-		}
-		first = end + 1;
+	seed = seed * 1664525u + 1013904223u;
+	return (seed >> 8) % below;
+}
+
+// The jobs up to the next barrier.
+void runPhase()
+{
+	uint32_t end = 0;
+	while (end < queued && queue[end].job)
+		++end;
+	for (uint32_t i = 0; i < end; ++i) {
+		const uint32_t k = i + next(end - i);
+		const Entry e = queue[k];
+		queue[k] = queue[i];
+		run(e.job);
 	}
-	queued = 0;
+	if (end < queued)
+		++end;
+	queued -= end;
+	memmove(queue, queue + end, queued * sizeof(Entry));
+}
+
+bool finished(uint64_t fence)
+{
+	for (uint32_t i = 0; i < queued; ++i)
+		if (queue[i].job && queue[i].fence == fence)
+			return false;
+	return true;
 }
 
 } // namespace
@@ -110,13 +131,15 @@ void test_dma_wait(uint32_t mask)
 	dmaCount = left;
 }
 
+bool testLate;
+
 namespace nucleus {
 
 const char *resultString(Result) { return "?"; }
 
 Result BuiltinJobs::load(SpuProgram &program, Id id)
 {
-	return program.init(&kMains[static_cast<u32>(id) - static_cast<u32>(Id::PhysicsPairs)], 1);
+	return program.init(&kMains[static_cast<u32>(id) - static_cast<u32>(Id::PhysicsChanges)], 1);
 }
 
 Result SpuProgram::init(const void *elf, u32)
@@ -128,16 +151,22 @@ void SpuProgram::release() { ea_ = 0; }
 
 Result SpuFence::init()
 {
-	ea_ = 1;
+	ea_ = ++fences;
 	return Result::Ok;
 }
 void SpuFence::release() { ea_ = 0; }
 Result SpuFence::wait(u32)
 {
-	runQueue();
+	while (!finished(ea_))
+		runPhase();
 	return Result::Ok;
 }
-bool SpuFence::done() const { return queued == 0; }
+bool SpuFence::done() const
+{
+	for (uint32_t phases = testLate ? next(5) : 128; phases && queued; --phases)
+		runPhase();
+	return finished(ea_);
+}
 
 void SpuJob::reset(const SpuProgram &program)
 {
@@ -161,15 +190,16 @@ Result SpuJobs::init(const SpuJobsConfig &config)
 	return Result::Ok;
 }
 void SpuJobs::release() { mars_ = nullptr; }
-Result SpuJobs::submitList(const SpuJob *const *jobs, u32 count, const SpuFence &, u32)
+Result SpuJobs::submitList(const SpuJob *const *jobs, u32 count, const SpuFence &fence, u32)
 {
 	for (u32 i = 0; i < count; ++i)
-		queue[queued++] = static_cast<const marsJob *>(jobs[i]->descriptor());
+		queue[queued++] = {static_cast<const marsJob *>(jobs[i]->descriptor()), fence.ea()};
 	return Result::Ok;
 }
 Result SpuJobs::barrier(u16)
 {
-	queue[queued++] = nullptr;
+	check(queued < 100, "the queue is full");
+	queue[queued++] = {nullptr, 0};
 	return Result::Ok;
 }
 

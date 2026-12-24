@@ -924,6 +924,7 @@ protected:
 		perf_.physicsMax = std::max(perf_.physicsMax, p.spuMs);
 		perf_.physicsPpu += p.ppuMs;
 		perf_.physicsWait += p.waitMs;
+		perf_.physicsLate += p.behind > 1 ? 1 : 0;
 		perf_.physicsWaitMax = std::max(perf_.physicsWaitMax, p.waitMs);
 	}
 
@@ -1154,6 +1155,7 @@ protected:
 			perf_.loadLate = 0;
 			perf_.steps = 0;	// and onFixedUpdate()
 			perf_.physics = perf_.physicsMax = perf_.physicsPpu = perf_.physicsWait = perf_.physicsWaitMax = 0.0f;
+			perf_.physicsLate = 0;
 			return;
 		}
 		const SceneStats &st = scene_.stats();
@@ -1206,10 +1208,10 @@ protected:
 			const f32 steps = perf_.steps ? static_cast<f32>(perf_.steps) : 1.0f;
 			const PhysicsStats &p = world_.stats();
 			printf("perf: physics %s: %u steps, %u contacts: spu %.2f ms a step (max %.2f), ppu %.2f, of it waiting %.2f (max "
-				   "%.2f); frame %.2f max %.2f, GPU waited for the lights %.2f\n",
+				   "%.2f), %u late; frame %.2f max %.2f, GPU waited for the lights %.2f\n",
 				   boxStep_ == 0 ? "off" : boxStep_ == 1 ? "unseen" : "with crates", perf_.steps, p.contacts, perf_.physics / steps,
-				   perf_.physicsMax, perf_.physicsPpu / steps, perf_.physicsWait / steps, perf_.physicsWaitMax, perf_.frame / n,
-				   perf_.frameMax, perf_.lights / n);
+				   perf_.physicsMax, perf_.physicsPpu / steps, perf_.physicsWait / steps, perf_.physicsWaitMax, perf_.physicsLate,
+				   perf_.frame / n, perf_.frameMax, perf_.lights / n);
 		}
 		const f32 gpuMs = perf_.total / n;
 		const f32 postMs = perf_.post / n;
@@ -1719,6 +1721,7 @@ private:
 		f32 load = 0, frameMax = 0;
 		u32 loadLate = 0;
 		f32 physics = 0, physicsMax = 0, physicsPpu = 0, physicsWait = 0, physicsWaitMax = 0;
+		u32 physicsLate = 0;			// steps queued behind an unfinished one
 		u32 steps = 0;
 		u32 frames = 0;
 	};

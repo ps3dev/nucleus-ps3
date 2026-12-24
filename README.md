@@ -720,12 +720,14 @@ const BodyId id = world.add(crate);
 
 world.step(dt);                                  // in Application::onFixedUpdate
 world.updateNodes(alpha);                        // in Application::onRender, before scene.render()
-for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met in the last step: sounds, damage
+for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, damage
     play(world.hits()[i].position, world.hits()[i].speed);
 ```
 
 - On the SPUs a step runs beside the frame, and the next `step()` takes its result: everything is
-  seen one step later. Up to 8 jobs find the pairs of bodies near each other, up to 8 their
+  seen one step later. When the SPUs were too busy to finish it by then, the next one is queued
+  behind it, and its result is seen a step later still (`stats().behind` is 2); `step()` waits
+  only when two are unfinished. Up to 8 jobs find the pairs of bodies near each other, up to 8 their
   contact points, and one solves the contacts and moves the bodies. Give the world a queue of
   its own, as above: on the Scene's it would wait behind the light jobs.
 - Changes (`add()`, `applyImpulse()`, `setTransform()`, ...) take effect at the next `step()`.
@@ -744,9 +746,9 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met in the last 
 
   With the jobs a step takes the PPU 0.1 to 0.2 ms on average.
 - Beside `DeferredSpu`: camera_demo's close view, its heaviest, keeps 60 Hz with 512 bodies
-  simulated out of sight (10.9 ms of SPU time a step). But there the step isn't finished when the
-  next one wants its result: the PPU waits 5.8 ms per frame for it. `--bench --boxes` (debug
-  builds) measures it, and then also draws 24 crates in view, which takes the frame past 16.7 ms.
+  simulated (10.9 ms of SPU time a step) and 24 crates drawn. The PPU spends 0.2 ms a step and
+  never waits, but the lights keep the SPUs busy: most steps are seen two steps later instead of
+  one. `--bench --boxes` (debug builds) measures it.
 - Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
   in a step can pass through another.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

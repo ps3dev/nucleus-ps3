@@ -27,6 +27,7 @@ enum class Id {
 	// (src/particle_params.h).
 	Particles,
 	// The phases of a PhysicsWorld's step: PhysJob (src/physics/physics_jobs.h).
+	PhysicsChanges,
 	PhysicsPairs,
 	PhysicsContacts,
 	PhysicsSolve,

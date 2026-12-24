@@ -12,6 +12,8 @@
 
 using namespace nucleus;
 
+extern bool testLate;	// host/fake_jobs.cpp: jobs finish at some time, not when asked
+
 namespace {
 
 int failed;
@@ -271,9 +273,22 @@ f32 random(u32 &seed)
 	return static_cast<f32>(seed >> 8) / 16777216.0f;
 }
 
-// The jobs' steps are the PPU's to the last bit, seen one step later: a pit filled with bodies
-// that come, go and are pushed
-// while a step runs. maxPairs too small for a while: the same pairs go.
+// What the PPU's world had after a step.
+struct Seen {
+	BodyId ids[PhysicsWorld::kMaxBodies];
+	Point3 position[PhysicsWorld::kMaxBodies];
+	Quat rotation[PhysicsWorld::kMaxBodies];
+	Vector3 velocity[PhysicsWorld::kMaxBodies], angular[PhysicsWorld::kMaxBodies];
+	PhysicsHit hits[PhysicsWorld::kMaxHits];
+	u32 hitCount;
+	PhysicsStats stats;
+};
+
+template <class T> bool same(const T &a, const T &b) { return !memcmp(&a, &b, sizeof(T)); }
+
+// The jobs' steps are the PPU's to the last bit, whichever one the world shows: a pit filled with
+// bodies that come, go, are pushed and put elsewhere while steps are queued. maxPairs too small for
+// a while: the same pairs go.
 void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 {
 	PhysicsWorld ppu, spu;
@@ -285,6 +300,9 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 	config.jobs = &jobs;
 	CHECK(ok(spu.init(config)));
 	static BodyId ids[PhysicsWorld::kMaxBodies];
+	static int placed[PhysicsWorld::kMaxBodies];	// the step it was put somewhere before
+	static Point3 place[PhysicsWorld::kMaxBodies];
+	static Seen seen[4];							// step i: i % 4
 	memset(ids, 0, sizeof(ids));
 	auto add = [&](const PhysicsBody &b) {
 		const BodyId id = ppu.add(b);
@@ -297,17 +315,24 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 	add(PhysicsBody::plane(Vector3(0, 0, 1), Point3(0, 0, -7)));
 	add(PhysicsBody::plane(Vector3(0, 0, -1), Point3(0, 0, 7)));
 	u32 seed = 7, hits = 0, contacts = 0, dropped = 0, pairs = 0;
+	u32 came[4] = {};		// steps that brought so many results
+	int shown = -1;			// the step the world shows
 	for (int i = 0; i < steps; ++i) {
 		for (u32 k = 0; k < fill; ++k) {
 			const u32 change = i == 0 ? 0 : static_cast<u32>(random(seed) * 400.0f);
 			const BodyId id = ids[k];
+			const Point3 to(12.0f * random(seed) - 6.0f, 1.0f + 10.0f * random(seed), 12.0f * random(seed) - 6.0f);
 			if (!id && change < 40) {
 				const Vector3 size(0.2f + 0.3f * random(seed), 0.2f + 0.3f * random(seed), 0.2f + 0.3f * random(seed));
 				PhysicsBody b = random(seed) < 0.3f ? PhysicsBody::sphere(size.getX(), 1.0f) : PhysicsBody::box(size, 1.0f);
-				b.position = Point3(12.0f * random(seed) - 6.0f, 1.0f + 10.0f * random(seed), 12.0f * random(seed) - 6.0f);
+				b.position = place[k] = to;
 				b.rotation = Quat(random(seed), random(seed), random(seed), 1.0f);
 				b.restitution = 0.3f * random(seed);
 				ids[k] = add(b);
+				placed[k] = i;
+				if (random(seed) < 0.5f)	// a change to a body no step has seen
+					for (PhysicsWorld *w : worlds)
+						w->applyImpulse(ids[k], Vector3(1.0f, 2.0f, -1.0f), Point3(to.getX() + 0.1f, to.getY() + 0.2f, to.getZ()));
 			} else if (id && change == 0) {
 				ppu.remove(id);
 				spu.remove(id);
@@ -316,40 +341,77 @@ void compare(u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 				const Vector3 push(6.0f * random(seed) - 3.0f, 5.0f * random(seed), 6.0f * random(seed) - 3.0f);
 				for (PhysicsWorld *w : worlds)
 					w->applyImpulse(id, push);
+			} else if (id && change == 2 && random(seed) < 0.3f) {
+				for (PhysicsWorld *w : worlds)
+					w->setTransform(id, to, Quat::identity());
+				place[k] = to;
+				placed[k] = i;
 			}
 		}
 		ppu.step(kDt);
+		Seen &now = seen[i % 4];
+		for (u32 k = 0; k < fill; ++k) {
+			now.ids[k] = ids[k];
+			now.position[k] = ppu.position(ids[k]);
+			now.rotation[k] = ppu.rotation(ids[k]);
+			now.velocity[k] = ppu.velocity(ids[k]);
+			now.angular[k] = ppu.angularVelocity(ids[k]);
+		}
+		now.hitCount = ppu.hitCount();
+		for (u32 h = 0; h < now.hitCount; ++h)
+			now.hits[h] = ppu.hits()[h];
+		now.stats = ppu.stats();
+
 		spu.step(kDt);
-		if (i % 5 == 4) {
+		if (i % 37 == 36)
 			spu.finish();
+		const int first = shown + 1;
+		shown = i - static_cast<int>(spu.stats().behind);
+		CHECK(shown >= first - 1 && shown >= i - 2 && shown - first < 3);
+		CHECK(testLate || i % 37 == 36 || shown == i - 1);
+		if (failed)
+			return;
+		++came[shown - first + 1];
+		u32 at = 0;
+		for (int j = first; j <= shown; ++j)
+			for (u32 h = 0; h < seen[j % 4].hitCount; ++h) {
+				const PhysicsHit &c = seen[j % 4].hits[h];
+				if (!ppu.contains(c.a) || !ppu.contains(c.b))
+					continue;	// removed since
+				CHECK(at < spu.hitCount());
+				if (at < spu.hitCount()) {
+					const PhysicsHit &d = spu.hits()[at++];
+					CHECK(c.a == d.a && c.b == d.b && c.speed == d.speed && same(c.position, d.position) && same(c.normal, d.normal));
+				}
+			}
+		CHECK(at == spu.hitCount());
+		hits += at;
+		if (shown >= 0) {
+			const Seen &s = seen[shown % 4];
 			for (u32 k = 0; k < fill; ++k) {
-				const Point3 p = ppu.position(ids[k]), q = spu.position(ids[k]);
-				const Vector3 v = ppu.velocity(ids[k]), u = spu.velocity(ids[k]);
-				const Vector3 a = ppu.angularVelocity(ids[k]), b = spu.angularVelocity(ids[k]);
-				const Quat r = ppu.rotation(ids[k]), s = spu.rotation(ids[k]);
-				CHECK(!memcmp(&p, &q, sizeof(p)) && !memcmp(&v, &u, sizeof(v)) && !memcmp(&a, &b, sizeof(a)) &&
-					  !memcmp(&r, &s, sizeof(r)));
+				if (!ids[k])
+					continue;
+				if (placed[k] > shown)
+					CHECK(same(spu.position(ids[k]), place[k]));
+				else
+					CHECK(s.ids[k] == ids[k] && same(spu.position(ids[k]), s.position[k]) && same(spu.rotation(ids[k]), s.rotation[k]) &&
+						  same(spu.velocity(ids[k]), s.velocity[k]) && same(spu.angularVelocity(ids[k]), s.angular[k]));
 			}
-			const PhysicsStats &x = ppu.stats(), &y = spu.stats();
-			CHECK(x.bodies == y.bodies && x.pairs == y.pairs && x.contacts == y.contacts && x.dropped == y.dropped);
-			CHECK(ppu.hitCount() == spu.hitCount());
-			for (u32 h = 0; h < ppu.hitCount() && h < spu.hitCount(); ++h) {
-				const PhysicsHit &c = ppu.hits()[h], &d = spu.hits()[h];
-				CHECK(c.a == d.a && c.b == d.b && c.speed == d.speed && !memcmp(&c.position, &d.position, sizeof(c.position)) &&
-					  !memcmp(&c.normal, &d.normal, sizeof(c.normal)));
-			}
-			hits += spu.hitCount();
+			const PhysicsStats &x = s.stats, &y = spu.stats();
+			CHECK(x.pairs == y.pairs && x.contacts == y.contacts && x.dropped == y.dropped && ppu.stats().bodies == y.bodies);
 			contacts = y.contacts > contacts ? y.contacts : contacts;
 			pairs = y.pairs > pairs ? y.pairs : pairs;
 			dropped += y.dropped;
-			if (failed) {
-				printf("  first difference by step %d\n", i);
-				return;
-			}
+		}
+		if (failed) {
+			printf("  first difference in step %d, seen after step %d\n", shown, i);
+			return;
 		}
 	}
-	printf("  %u bodies: at most %u pairs and %u contacts, %u hits seen, %u pairs dropped\n", fill, pairs, contacts, hits, dropped);
+	printf("  %u bodies: at most %u pairs and %u contacts, %u hits, %u pairs dropped; steps with 0 results %u, 1: %u, 2: %u, 3: %u\n",
+		   fill, pairs, contacts, hits, dropped, came[0], came[1], came[2], came[3]);
 	CHECK(contacts > fill / 2 && hits > 0 && (dropped > 0) == (maxPairs < 4096));
+	CHECK(!testLate || (came[0] > 1 && came[1] && came[2]));
 }
 
 void testSame()
@@ -358,6 +420,43 @@ void testSame()
 	compare(640, 6144, 600, 300);
 	compare(1024, 16384, 1000, 100);
 	compare(640, 1002, 600, 100);
+}
+
+void testSameLate()
+{
+	testLate = true;
+	testSame();
+	testLate = false;
+}
+
+// Results that come late: what is shown stands still or catches up, but never goes back.
+void testLateNodes()
+{
+	PhysicsWorld w;
+	PhysicsConfig config;
+	config.gravity = Vector3(0.0f);
+	CHECK(ok(init(w, config)));
+	SceneNode node;
+	PhysicsBody b = PhysicsBody::sphere(0.5f, 1.0f);
+	b.velocity = Vector3(6, 0, 0);
+	b.node = &node;
+	w.add(b);
+	testLate = true;
+	f32 x = 0.0f;
+	u32 late = 0;
+	for (int i = 1; i <= 300; ++i) {
+		w.step(kDt);
+		late += w.stats().behind > 1 ? 1 : 0;
+		for (int k = 0; k <= 4; ++k) {
+			w.updateNodes(0.25f * static_cast<f32>(k));
+			const f32 at = node.position().getX();
+			CHECK(at >= x - 1e-4f && at <= x + 0.2f + 1e-3f);
+			x = at;
+		}
+		CHECK(near(x, 0.1f * static_cast<f32>(i - static_cast<int>(w.stats().behind)), 1e-2f));
+	}
+	testLate = false;
+	CHECK(late > 10 || !useJobs);
 }
 
 } // namespace
@@ -371,14 +470,14 @@ int main()
 		{"init", testInit}, {"ids", testIds}, {"commands", testCommands}, {"crate on the floor", testScene},
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
 		{"churn", testChurn},
-		{"same as the PPU", testSame},
+		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
 	};
 	int failures = 0, count = 0;
 	jobs.init();
 	for (int k = 0; k < 2; ++k) {
 		useJobs = k != 0;
 		for (const auto &t : tests) {
-			if (t.run == testSame && !useJobs)
+			if ((t.run == testSame || t.run == testSameLate) && !useJobs)
 				continue;
 			failed = 0;
 			t.run();

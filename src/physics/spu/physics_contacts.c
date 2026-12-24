@@ -87,7 +87,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	const uint32_t index = p->index, n = f->body_count;
 	PhysBody *bodies = env->scratch;
 	PhysManifold *manifolds = (PhysManifold *)(bodies + n);
-	Old old = { f->old_ea, f->old_count, 0, 0, 0, manifolds };
+	PhysResult last __attribute__((aligned(16)));
+	Old old = { f->old_ea, 0, 0, 0, 0, manifolds };
 	Out out = { manifolds + PHYS_OLD_CHUNK, (PhysConstraint *)(manifolds + PHYS_OLD_CHUNK + 2 * PHYS_OUT_CHUNK), 0, 0, 0 };
 	PhysPair *pairs = (PhysPair *)(out.constraints + 2 * PHYS_OUT_CHUNK);
 	PhysCount counts[PHYS_JOBS_MAX] __attribute__((aligned(16)));
@@ -98,11 +99,13 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	PHYS_START();
 
 	memset(&sa, 0, sizeof(sa));	/* the first pair fills it */
+	phys_get(&last, f->old_result_ea, sizeof(last), TAG);
 	phys_get(counts, f->pair_counts_ea, f->pair_jobs * sizeof(PhysCount), TAG);
 	for (i = 0; i < n; i += PHYS_BODY_CHUNK)
 		phys_get(bodies + i, f->bodies_ea + i * sizeof(PhysBody),
 				 (n - i < PHYS_BODY_CHUNK ? n - i : PHYS_BODY_CHUNK) * sizeof(PhysBody), TAG);
 	phys_wait(1u << TAG);
+	old.count = last.contacts;
 	for (i = 0; i < f->pair_jobs; i++)
 		total += counts[i].count;
 	if (total > f->max_pairs)
