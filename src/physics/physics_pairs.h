@@ -6,12 +6,9 @@
  * after it, four at once: for some hundreds that costs less than keeping a structure up to date.
  */
 
-#ifdef __SPU__
-#include <spu_intrinsics.h>
-#endif
-
 #include "physics_math.h"
 #include "physics_types.h"
+#include "physics_vec.h"
 
 static inline void phys_bounds(const PhysBody *body, PhysBounds *out)
 {
@@ -87,31 +84,13 @@ static inline uint32_t phys_bits(PhysI4 m)
 #endif
 }
 
-/* all bits of a lane set where a > b. The SPU's compiler makes a detour of the plain comparison */
-static inline PhysI4 phys_above(PhysF4 a, PhysF4 b)
-{
-#ifdef __SPU__
-	return (PhysI4)spu_cmpgt((vec_float4)a, (vec_float4)b);
-#else
-	return a > b;
-#endif
-}
-
+/* the SPU's compiler makes a detour of the plain comparison */
 static inline PhysI4 phys_above_int(PhysI4 a, PhysI4 b)
 {
 #ifdef __SPU__
 	return (PhysI4)spu_cmpgt((vec_int4)a, (vec_int4)b);
 #else
 	return a > b;
-#endif
-}
-
-static inline PhysF4 phys_splat(float f)
-{
-#ifdef __SPU__
-	return (PhysF4)spu_splats(f);
-#else
-	return (PhysF4){ f, f, f, f };
 #endif
 }
 
@@ -130,8 +109,8 @@ static inline uint32_t phys_find_pairs(const PhysBounds4 *bounds, uint32_t count
 		const PhysBounds4 *a = &bounds[i / 4], *b = &bounds[(i + 1) / 4];
 		const uint32_t lane = i % 4;
 		const int32_t kind = a->movable[lane];
-		const PhysF4 min0 = phys_splat(a->min[0][lane]), min1 = phys_splat(a->min[1][lane]), min2 = phys_splat(a->min[2][lane]);
-		const PhysF4 max0 = phys_splat(a->max[0][lane]), max1 = phys_splat(a->max[1][lane]), max2 = phys_splat(a->max[2][lane]);
+		const PhysF4 min0 = pf4(a->min[0][lane]), min1 = pf4(a->min[1][lane]), min2 = pf4(a->min[2][lane]);
+		const PhysF4 max0 = pf4(a->max[0][lane]), max1 = pf4(a->max[1][lane]), max2 = pf4(a->max[2][lane]);
 		/* a movable one with a movable or fixed one, a fixed one with a movable one */
 		const int32_t over = PHYS_BOUNDS_MOVABLE - kind;
 		const PhysI4 above = { over, over, over, over };
@@ -140,9 +119,9 @@ static inline uint32_t phys_find_pairs(const PhysBounds4 *bounds, uint32_t count
 		if (kind == PHYS_BOUNDS_NONE)
 			continue;
 		for (; b != end; b++, mine = 15) {
-			const PhysI4 apart = phys_above(min0, b->max[0]) | phys_above(b->min[0], max0) |
-								 phys_above(min1, b->max[1]) | phys_above(b->min[1], max1) |
-								 phys_above(min2, b->max[2]) | phys_above(b->min[2], max2);
+			const PhysI4 apart = pf4_above(min0, b->max[0]) | pf4_above(b->min[0], max0) |
+								 pf4_above(min1, b->max[1]) | pf4_above(b->min[1], max1) |
+								 pf4_above(min2, b->max[2]) | pf4_above(b->min[2], max2);
 			uint32_t bits = phys_bits(phys_above_int(b->movable, above) & ~apart) & mine;
 
 			while (__builtin_expect(bits != 0, 0)) {

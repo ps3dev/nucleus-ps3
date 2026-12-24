@@ -320,9 +320,9 @@ void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 	int shown = -1;			// the step the world shows
 	for (int i = 0; i < steps; ++i) {
 		for (u32 k = 0; k < fill; ++k) {
-			// Seldom something changes in the second half: they fall asleep, and wake.
-			const bool calm = i > steps / 2 && i % 40 != 0;
-			const u32 change = i == 0 ? 0 : static_cast<u32>(random(seed) * (i > steps / 2 ? 4000.0f : 400.0f));
+			// Nothing changes for a long while in the last two thirds: they fall asleep. Then some wake.
+			const bool calm = i > steps / 3 && i != steps - steps / 12;
+			const u32 change = i == 0 ? 0 : static_cast<u32>(random(seed) * 400.0f);
 			const BodyId id = ids[k];
 			const Point3 to(12.0f * random(seed) - 6.0f, 1.0f + 10.0f * random(seed), 12.0f * random(seed) - 6.0f);
 			if (calm)

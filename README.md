@@ -743,18 +743,19 @@ for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, dam
 
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
   |---|---|---|---|---|
-  | wall, 120 bricks | 319 | 0.8 ms (3.8) | 0.5 ms (2.9) | 2.8 ms (8.6) |
-  | pyramid, 120 boxes | 225 | 0.4 ms (2.8) | 0.2 ms (2.1) | 0.8 ms (6.8) |
-  | rain, 512 boxes and balls | 1293 | 6.9 ms (9.1) | 4.4 ms (6.0) | 16.9 ms (21.6) |
-  | storm, 1000 boxes and balls | 2610 | 15.4 ms (18.3) | 9.6 ms (11.6) | not measured |
+  | wall, 120 bricks | 319 | 0.6 ms (2.3) | 0.3 ms (1.6) | 1.2 ms (5.5) |
+  | pyramid, 120 boxes | 225 | 0.3 ms (1.7) | 0.1 ms (1.1) | 0.6 ms (4.2) |
+  | rain, 512 boxes and balls | 1277 | 5.0 ms (6.2) | 2.7 ms (3.5) | 10.8 ms (15.7) |
+  | storm, 1000 boxes and balls | 2523 | 8.7 ms (12.7) | 4.1 ms (6.7) | not measured |
 
-  The rain comes to rest only at the end of it, the storm later. With the jobs a step takes the
-  PPU 0.1 to 0.3 ms on average.
+  Rain and storm fall asleep only towards the end or after it, and differ a little from build to
+  build in when: compare the longest. With the jobs a step takes the PPU 0.1 to 0.3 ms on average.
 - Beside `DeferredSpu` give the world's queue one SPU (`SpuJobsConfig::spuCount`): with more, a
-  step queued behind an unfinished one can get stuck until the lights are done. So camera_demo's
-  close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (8.6 ms of SPU time a step,
-  1.8 at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
-  `--bench --boxes` (debug builds) measures it.
+  step queued behind an unfinished one can get stuck until the lights are done, unless libspumars
+  lets other SPUs take the jobs held at a barrier; and five SPUs bring nothing there. So camera_demo's
+  close view, its heaviest, keeps 60 Hz with 512 bodies tumbling (5.4 ms of SPU time a step,
+  1.5 at rest) and with 24 crates drawn; few steps are late, and the PPU spends 0.2 ms a step.
+  `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
 - Not there: capsules, triangle meshes, joints, ray casts. A body moving more than its own size
   in a step can pass through another.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

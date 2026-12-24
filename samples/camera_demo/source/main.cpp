@@ -38,6 +38,7 @@
 //   row, and 512 boxes and balls in a pit far out of view. With --bench the tour runs
 //   deferred-spu only, each view first without physics, then with it (kBoxLines perf lines, while
 //   the pit fills), then with the crates drawn too.
+//   --box-spus <n>: the SPUs of the physics' queue (1-5, default 1).
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
 //   --no-spot-shadows: the spot lights without their shadows.
@@ -172,6 +173,7 @@ public:
 	void setBenchOnly(const char *name) { benchOnly_ = name; }
 	void setSpuLoad(u32 spus) { loadSpus_ = std::min(spus, 5u); }
 	void setBoxes() { boxes_ = true; }
+	void setBoxSpus(u32 spus) { boxSpus_ = spus; }
 	void setBenchDump() { benchDump_ = true; }
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
@@ -758,7 +760,7 @@ protected:
 		// One SPU: with more, a step queued behind an unfinished one is spread over SPUs that leave
 		// for the lights with its jobs in hand, and it waits until the lights are done.
 		SpuJobsConfig queue;
-		queue.spuCount = 1;
+		queue.spuCount = boxSpus_;
 		Result r = boxQueue_.init(jobs_, queue);
 		if (!ok(r))
 			return r;
@@ -1694,6 +1696,7 @@ private:
 	bool boxes_ = false;
 	u32 boxStep_ = 2;
 	SpuJobs boxQueue_;
+	u32 boxSpus_ = 1;
 	PhysicsWorld world_;
 	SceneNode *crates_[kCrates] = {};
 	ParticleSystem sparks_;
@@ -1776,6 +1779,10 @@ int main(int argc, const char **argv)
 			demo.setSpuLoad(static_cast<u32>(atoi(argv[++i])));
 		else if (strcmp(argv[i], "--boxes") == 0)
 			demo.setBoxes();
+		else if (strcmp(argv[i], "--box-spus") == 0 && i + 1 < argc) {
+			const int spus = atoi(argv[++i]);
+			demo.setBoxSpus(spus < 1 ? 1 : spus > 5 ? 5 : static_cast<u32>(spus));
+		}
 		else if (strcmp(argv[i], "--dxt") == 0)
 			demo.setCompressed();
 		else if (strcmp(argv[i], "--no-spots") == 0)

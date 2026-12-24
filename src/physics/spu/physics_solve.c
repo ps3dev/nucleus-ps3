@@ -125,6 +125,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	PhysBody *chunk;
 	PhysPose *poses;
 	PhysResult result __attribute__((aligned(16)));
+	const PhysF4 gravity = phys_gravity(&f->step);
 	uint32_t i, k, found = 0, asleep = 0;
 	PHYS_START();
 
@@ -158,7 +159,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 
 	for (k = 0; k < PHYS_SUBSTEPS; k++) {
 		for (i = 0; i < n; i++)
-			phys_begin_substep(&s.bodies[i]);
+			phys_begin_substep(&s.bodies[i], gravity);
 		run_pass(&s, PASS_WARM);
 		run_pass(&s, PASS_PUSH);
 		for (i = 0; i < n; i++)

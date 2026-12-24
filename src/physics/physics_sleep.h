@@ -10,7 +10,8 @@
  *   in a large pile one always fidgets
  *   a fast one wakes its whole group: those it overlaps, those they overlap, and so on. So does a
  *   body the game changed, one that touched a changed or removed body in the last step, and one
- *   near a fixed body that moves or was changed
+ *   near a fixed body that moves or was changed. One that only spins is not fast: a ball may do
+ *   so for long
  *
  * So whatever hits sleeping bodies wakes them before the contacts are solved: they give way as if
  * they never slept. Whoever is woken stays so for half the time at least: when what held it is
@@ -57,7 +58,7 @@ static inline void phys_group_body(const PhysBody *b, uint32_t index, const Phys
 				s |= PHYS_STATE_RESET;
 			if (b->still < PHYS_RESTLESS_TIME)
 				s |= PHYS_STATE_RESTLESS;
-			if (changed || pv_dot(v, v) + pv_dot(w, w) > fast * fast)
+			if (changed || pv_dot(v, v) > fast * fast)
 				s |= PHYS_STATE_GROUP;
 		} else if (changed || pv_dot(v, v) + pv_dot(w, w) > 0.0f) {
 			s |= PHYS_STATE_MOVING;

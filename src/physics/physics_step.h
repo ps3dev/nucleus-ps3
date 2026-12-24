@@ -65,6 +65,7 @@ static inline int phys_hit(const PhysManifold *m, float speed, PhysHit *hit)
 static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *step, PhysWork *work)
 {
 	const float h = step->dt / PHYS_SUBSTEPS;
+	const PhysF4 gravity = phys_gravity(step);
 	const uint32_t old_count = work->manifold_count;
 	PhysManifold *swap = work->old;
 	uint32_t i, s, n, awake;	/* contacts to solve */
@@ -105,8 +106,8 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 		} else {
 			phys_collide(&bodies[a], &bodies[b], a, b, old, m);
 			if (m->count)
-				phys_constraint(m, &work->solver_bodies[a], &work->solver_bodies[b], pv_load(bodies[a].position),
-								pv_load(bodies[b].position), step, &work->constraints[awake++]);
+				phys_constraint(m, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(bodies[a].position),
+								pf4_load(bodies[b].position), step, &work->constraints[awake++]);
 		}
 		if (m->count)
 			n++;
@@ -115,7 +116,7 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 
 	for (s = 0; s < PHYS_SUBSTEPS; s++) {
 		for (i = 0; i < count; i++)
-			phys_begin_substep(&work->solver_bodies[i]);
+			phys_begin_substep(&work->solver_bodies[i], gravity);
 		phys_warm_start(work->constraints, awake, work->solver_bodies);
 		phys_solve(work->constraints, awake, work->solver_bodies, h, 1);
 		for (i = 0; i < count; i++)

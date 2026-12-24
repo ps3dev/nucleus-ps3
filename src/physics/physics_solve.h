@@ -20,41 +20,43 @@
 
 #include "physics_math.h"
 #include "physics_types.h"
+#include "physics_vec.h"
 
 /* the approach speed from which things bounce, and the fastest push out of an overlap */
 #define PHYS_BOUNCE_SPEED	1.0f
 #define PHYS_PUSH_SPEED		3.0f
 
-/* a body while it is solved: 144 bytes */
+/* a body while it is solved: 144 bytes. One asleep has no velocity, mass or gravity here: to those
+ * awake it is as good as fixed */
 typedef struct PhysSolverBody {
-	PhysV3 v;				/* velocity */
-	float inv_mass;
-	PhysV3 w;				/* angular velocity */
-	float linear_keep;		/* the velocity's part left after a substep's damping */
-	PhysV3 dp;				/* moved since the step began */
-	float angular_keep;
-	PhysV3 dr;				/* turned since: a rotation vector, small */
-	uint32_t asleep;		/* stays where it is */
-	PhysV3 gravity;			/* the velocity a substep adds */
-	float pad1;
-	PhysM3 inertia;			/* inverse, in the world's axes */
-	float pad2[3];
-	float rotation[4];
+	PhysF4 v;				/* velocity */
+	PhysF4 w;				/* angular velocity */
+	PhysF4 dp;				/* moved since the step began */
+	PhysF4 dr;				/* turned since: a rotation vector, small */
+	PhysF4 inertia[3];		/* inverse, in the world's axes: columns */
+	PhysF4 rotation;
+	PhysF4 has;				/* PHYS_HAS_* */
 } PhysSolverBody;
+
+/* lanes of PhysSolverBody::has */
+#define PHYS_HAS_INV_MASS	0
+#define PHYS_HAS_LINEAR		1	/* the velocity's part left after a substep's damping */
+#define PHYS_HAS_ANGULAR	2
+#define PHYS_HAS_GRAVITY	3	/* times the step's */
 
 /* a contact point while it is solved: 64 bytes */
 typedef struct PhysRow {
-	PhysV3 ra;				/* from a's centre */
-	float separation;		/* at the step's start, less what the lever arms account for */
-	PhysV3 rb;
-	float normal_mass;
-	float tangent_mass;		/* one for both directions: friction then turns against the sliding */
-	float approach;			/* the normal velocity at the step's start */
-	float most;				/* the largest normal impulse */
-	float normal_impulse;
-	float tangent_impulse[2];
-	float pad[2];
+	PhysF4 ra;				/* from a's centre; and the separation at the step's start */
+	PhysF4 rb;				/* from b's; and the mass along the normal */
+	PhysF4 has;				/* PHYS_ROW_* */
+	PhysF4 tangent;			/* the impulses along t1 and t2, 0, 0 */
 } PhysRow;
+
+/* lanes of PhysRow::has */
+#define PHYS_ROW_MASS		0	/* along both tangents: friction then turns against the sliding */
+#define PHYS_ROW_APPROACH	1	/* the normal velocity at the step's start */
+#define PHYS_ROW_MOST		2	/* the largest normal impulse */
+#define PHYS_ROW_IMPULSE	3	/* the normal one */
 
 /* a pair's contact while it is solved: 320 bytes */
 typedef struct PhysConstraint {
@@ -62,12 +64,9 @@ typedef struct PhysConstraint {
 	uint32_t count;
 	float friction;
 	float restitution;
-	PhysV3 normal;
-	float bias_rate;		/* the soft push */
-	PhysV3 t1;
-	float mass_scale;
-	PhysV3 t2;
-	float impulse_scale;
+	PhysF4 normal;			/* and the soft push's rate */
+	PhysF4 t1;				/* ... its part of the mass */
+	PhysF4 t2;				/* ... and of the impulse */
 	PhysRow rows[PHYS_POINTS_MAX];
 } PhysConstraint;
 
@@ -78,49 +77,62 @@ PHYS_STATIC_ASSERT(sizeof(PhysConstraint) == 320, "PhysConstraint is DMAed: keep
 static inline void phys_solver_body(const PhysBody *b, const PhysStep *step, PhysSolverBody *s)
 {
 	const float h = step->dt / PHYS_SUBSTEPS;
-	const PhysM3 r = pm_from_quat(b->rotation);
-	uint32_t i;
+	const PhysF4 none = { 0.0f, 0.0f, 0.0f, 0.0f };
 
-	s->v = pv_load(b->velocity);
-	s->w = pv_load(b->angular);
-	s->inv_mass = b->inv_mass;
-	s->linear_keep = 1.0f / (1.0f + h * b->linear_damping);
-	s->angular_keep = 1.0f / (1.0f + h * b->angular_damping);
-	s->dp = s->dr = pv3(0.0f, 0.0f, 0.0f);
-	s->gravity = pv_scale(pv_load(step->gravity), b->inv_mass > 0.0f ? h * b->gravity_scale : 0.0f);
-	s->inertia = pm_rotate_diag(&r, b->inv_inertia);
-	s->asleep = b->flags & PHYS_BODY_ASLEEP;
-	s->pad1 = s->pad2[0] = s->pad2[1] = s->pad2[2] = 0.0f;
-	for (i = 0; i < 4; i++)
-		s->rotation[i] = b->rotation[i];
-	if (s->asleep) {	/* to those awake it is as good as fixed */
-		s->inv_mass = 0.0f;
-		s->inertia.c[0] = s->inertia.c[1] = s->inertia.c[2] = pv3(0.0f, 0.0f, 0.0f);
+	s->v = pf4_xyz(pf4_load(b->velocity));
+	s->w = pf4_xyz(pf4_load(b->angular));
+	s->dp = s->dr = none;
+	s->rotation = pf4_load(b->rotation);
+	if (b->flags & PHYS_BODY_ASLEEP) {
+		s->inertia[0] = s->inertia[1] = s->inertia[2] = s->has = none;
+	} else {
+		const PhysM3 r = pm_from_quat(b->rotation), i = pm_rotate_diag(&r, b->inv_inertia);
+
+		s->inertia[0] = (PhysF4){ i.c[0].x, i.c[0].y, i.c[0].z, 0.0f };
+		s->inertia[1] = (PhysF4){ i.c[1].x, i.c[1].y, i.c[1].z, 0.0f };
+		s->inertia[2] = (PhysF4){ i.c[2].x, i.c[2].y, i.c[2].z, 0.0f };
+		s->has = (PhysF4){ b->inv_mass, 1.0f / (1.0f + h * b->linear_damping), 1.0f / (1.0f + h * b->angular_damping),
+						   b->inv_mass > 0.0f ? b->gravity_scale : 0.0f };
 	}
 }
 
-static inline PhysV3 phys_relative(const PhysSolverBody *a, const PhysSolverBody *b, PhysV3 ra, PhysV3 rb)
+/* the velocity a substep's gravity adds */
+static inline PhysF4 phys_gravity(const PhysStep *step)
 {
-	return pv_sub(pv_add(b->v, pv_cross(b->w, rb)), pv_add(a->v, pv_cross(a->w, ra)));
+	const float h = step->dt / PHYS_SUBSTEPS;
+
+	return (PhysF4){ step->gravity[0] * h, step->gravity[1] * h, step->gravity[2] * h, 0.0f };
 }
 
-/* what a unit impulse along n at the lever arms changes the relative velocity by, inverted */
-static inline float phys_mass(const PhysSolverBody *a, const PhysSolverBody *b, PhysV3 ra, PhysV3 rb, PhysV3 n)
+/* of b's point against a's */
+static inline PhysF4 phys_relative(PhysF4 va, PhysF4 wa, PhysF4 vb, PhysF4 wb, PhysF4 ra, PhysF4 rb)
 {
-	const PhysV3 xa = pv_cross(ra, n), xb = pv_cross(rb, n);
-	const float k = a->inv_mass + b->inv_mass + pv_dot(xa, pm_mul(&a->inertia, xa)) + pv_dot(xb, pm_mul(&b->inertia, xb));
+	return vb + pf4_cross(wb, rb) - va - pf4_cross(wa, ra);
+}
 
-	return k > 0.0f ? 1.0f / k : 0.0f;
+/* what unit impulses along n (first lane) and m (second) at the lever arms change the relative
+ * velocity by, along each */
+static inline PhysF4 phys_softness(const PhysSolverBody *a, const PhysSolverBody *b, PhysF4 ra, PhysF4 rb, PhysF4 n, PhysF4 m)
+{
+	const PhysF4 an = pf4_cross(ra, n), bn = pf4_cross(rb, n), am = pf4_cross(ra, m), bm = pf4_cross(rb, m);
+
+	return pf4_sums(pf4_madd(an, pf4_mul(a->inertia, an), bn * pf4_mul(b->inertia, bn)),
+					pf4_madd(am, pf4_mul(a->inertia, am), bm * pf4_mul(b->inertia, bm))) +
+		   pf4_lane(a->has, PHYS_HAS_INV_MASS) + pf4_lane(b->has, PHYS_HAS_INV_MASS);
 }
 
 /* pa, pb: the bodies' positions at the step's start */
-static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *a, const PhysSolverBody *b, PhysV3 pa,
-								   PhysV3 pb, const PhysStep *step, PhysConstraint *c)
+static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *a, const PhysSolverBody *b, PhysF4 pa,
+								   PhysF4 pb, const PhysStep *step, PhysConstraint *c)
 {
 	const float h = step->dt / PHYS_SUBSTEPS;
 	/* a damped spring: as stiff as the substep allows, stiffer against what does not move */
-	const float hertz = pf_min(30.0f, 0.25f / h) * (a->inv_mass > 0.0f && b->inv_mass > 0.0f ? 1.0f : 2.0f);
+	const float hertz = pf_min(30.0f, 0.25f / h) *
+						(a->has[PHYS_HAS_INV_MASS] > 0.0f && b->has[PHYS_HAS_INV_MASS] > 0.0f ? 1.0f : 2.0f);
 	const float omega = 6.2831853f * hertz, a1 = 2.0f * 10.0f + h * omega, a2 = h * omega * a1, a3 = 1.0f / (1.0f + a2);
+	const PhysF4 n = pf4_xyz(pf4_load(m->normal));
+	PhysV3 u1, u2;
+	PhysF4 t1, t2;
 	uint32_t i;
 
 	c->a = m->a;
@@ -128,53 +140,46 @@ static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *
 	c->count = m->count;
 	c->friction = m->friction;
 	c->restitution = m->restitution;
-	c->normal = pv_load(m->normal);
-	pv_basis(c->normal, &c->t1, &c->t2);
-	c->bias_rate = omega / a1;
-	c->mass_scale = a2 * a3;
-	c->impulse_scale = a3;
+	pv_basis(pv_load(m->normal), &u1, &u2);
+	t1 = (PhysF4){ u1.x, u1.y, u1.z, 0.0f };
+	t2 = (PhysF4){ u2.x, u2.y, u2.z, 0.0f };
+	c->normal = pf4_with(n, pf4(omega / a1));
+	c->t1 = pf4_with(t1, pf4(a2 * a3));
+	c->t2 = pf4_with(t2, pf4(a3));
 	for (i = 0; i < m->count; i++) {
 		const PhysPoint *p = &m->points[i];
 		PhysRow *r = &c->rows[i];
-		const PhysV3 at = pv_load(p->position);
+		const PhysF4 at = pf4_load(p->position);	/* and the separation */
+		const PhysF4 ra = pf4_xyz(at - pa), rb = pf4_xyz(at - pb);
+		const PhysF4 along = phys_softness(a, b, ra, rb, n, n), across = phys_softness(a, b, ra, rb, t1, t2);
+		const PhysF4 approach = pf4_sums(phys_relative(a->v, a->w, b->v, b->w, ra, rb) * n, n);
+		const float k = along[0], k1 = across[0], k2 = across[1], most = pf_max(k1, k2);
 
-		r->ra = pv_sub(at, pa);
-		r->rb = pv_sub(at, pb);
-		r->separation = p->separation;
-		r->normal_mass = phys_mass(a, b, r->ra, r->rb, c->normal);
-		r->tangent_mass = pf_min(phys_mass(a, b, r->ra, r->rb, c->t1), phys_mass(a, b, r->ra, r->rb, c->t2));
-		r->approach = pv_dot(phys_relative(a, b, r->ra, r->rb), c->normal);
-		r->most = 0.0f;
-		r->normal_impulse = p->normal_impulse;
-		r->tangent_impulse[0] = p->tangent_impulse[0];
-		r->tangent_impulse[1] = p->tangent_impulse[1];
-		r->pad[0] = r->pad[1] = 0.0f;
+		r->ra = pf4_with(ra, at);
+		r->rb = pf4_with(rb, pf4(k > 0.0f ? 1.0f / k : 0.0f));
+		r->has = (PhysF4){ most > 0.0f ? 1.0f / most : 0.0f, approach[0], 0.0f, p->normal_impulse };
+		r->tangent = (PhysF4){ p->tangent_impulse[0], p->tangent_impulse[1], 0.0f, 0.0f };
 	}
 }
 
-static inline void phys_apply(PhysSolverBody *a, PhysSolverBody *b, PhysV3 ra, PhysV3 rb, PhysV3 p)
+static inline void phys_begin_substep(PhysSolverBody *s, PhysF4 gravity)
 {
-	a->v = pv_madd(a->v, p, -a->inv_mass);
-	a->w = pv_sub(a->w, pm_mul(&a->inertia, pv_cross(ra, p)));
-	b->v = pv_madd(b->v, p, b->inv_mass);
-	b->w = pv_add(b->w, pm_mul(&b->inertia, pv_cross(rb, p)));
+	s->v = pf4_madd(gravity, pf4_lane(s->has, PHYS_HAS_GRAVITY), s->v) * pf4_lane(s->has, PHYS_HAS_LINEAR);
+	s->w = s->w * pf4_lane(s->has, PHYS_HAS_ANGULAR);
 }
 
-static inline void phys_begin_substep(PhysSolverBody *s)
-{
-	if (s->asleep)
-		return;
-	s->v = pv_scale(pv_add(s->v, s->gravity), s->linear_keep);
-	s->w = pv_scale(s->w, s->angular_keep);
-}
-
+/* h: a substep */
 static inline void phys_end_substep(PhysSolverBody *s, float h)
 {
-	if (s->asleep)
-		return;
-	s->dp = pv_madd(s->dp, s->v, h);
-	s->dr = pv_madd(s->dr, s->w, h);
-	pq_integrate(s->rotation, s->w, h);
+	const PhysF4 hh = pf4(h), q = s->rotation, w = s->w;
+	/* half of w times q, as quaternions */
+	const PhysF4 xyz = pf4_madd(w, pf4_lane(q, 3), pf4_cross(w, q));
+	const PhysF4 turned = pf4_madd(pf4_with(xyz, -pf4_lane(pf4_sums(w * q, w), 0)), pf4(0.5f * h), q);
+	const PhysF4 squares = turned * turned;
+
+	s->dp = pf4_madd(s->v, hh, s->dp);
+	s->dr = pf4_madd(w, hh, s->dr);
+	s->rotation = turned * pf4_rsqrt(pf4_lane(pf4_sums(squares, squares), 0) + pf4_lane(squares, 3));
 }
 
 static inline void phys_warm_start(const PhysConstraint *c, uint32_t count, PhysSolverBody *bodies)
@@ -182,64 +187,83 @@ static inline void phys_warm_start(const PhysConstraint *c, uint32_t count, Phys
 	uint32_t i, k;
 
 	for (i = 0; i < count; i++, c++) {
+		PhysSolverBody *a = &bodies[c->a], *b = &bodies[c->b];
+		const PhysF4 n = pf4_xyz(c->normal), t1 = pf4_xyz(c->t1), t2 = pf4_xyz(c->t2);
+		PhysF4 sum = { 0.0f, 0.0f, 0.0f, 0.0f }, turn_a = sum, turn_b = sum;
+
 		for (k = 0; k < c->count; k++) {
 			const PhysRow *r = &c->rows[k];
-			const PhysV3 p = pv_madd(pv_madd(pv_scale(c->normal, r->normal_impulse), c->t1, r->tangent_impulse[0]), c->t2,
-									 r->tangent_impulse[1]);
-			phys_apply(&bodies[c->a], &bodies[c->b], r->ra, r->rb, p);
+			const PhysF4 p = pf4_madd(t2, pf4_lane(r->tangent, 1),
+									  pf4_madd(t1, pf4_lane(r->tangent, 0), n * pf4_lane(r->has, PHYS_ROW_IMPULSE)));
+
+			sum = sum + p;
+			turn_a = turn_a + pf4_cross(r->ra, p);
+			turn_b = turn_b + pf4_cross(r->rb, p);
 		}
+		a->v = pf4_nmsub(sum, pf4_lane(a->has, PHYS_HAS_INV_MASS), a->v);
+		a->w = a->w - pf4_mul(a->inertia, turn_a);
+		b->v = pf4_madd(sum, pf4_lane(b->has, PHYS_HAS_INV_MASS), b->v);
+		b->w = b->w + pf4_mul(b->inertia, turn_b);
 	}
 }
 
 /* push: 1 pushes overlapping bodies apart, 0 only keeps them from closing in. h: a substep */
 static inline void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverBody *bodies, float h, int push)
 {
-	const float inv_h = 1.0f / h;
+	const PhysF4 inv_h = pf4(1.0f / h), none = pf4(0.0f), one = pf4(1.0f), fastest = pf4(-PHYS_PUSH_SPEED);
 	uint32_t i, k;
 
 	for (i = 0; i < count; i++, c++) {
 		PhysSolverBody *a = &bodies[c->a], *b = &bodies[c->b];
+		const PhysF4 n = pf4_xyz(c->normal), t1 = pf4_xyz(c->t1), t2 = pf4_xyz(c->t2), friction = pf4(c->friction);
+		const PhysF4 rate = push ? pf4_lane(c->normal, 3) : none, scale = push ? pf4_lane(c->t1, 3) : one;
+		const PhysF4 soft = push ? pf4_lane(c->t2, 3) : none;
+		const PhysF4 ma = pf4_lane(a->has, PHYS_HAS_INV_MASS), mb = pf4_lane(b->has, PHYS_HAS_INV_MASS);
+		/* how far apart they came since the step began */
+		const PhysF4 moved = n * (b->dp - a->dp), dra = a->dr, drb = b->dr;
+		PhysF4 va = a->v, wa = a->w, vb = b->v, wb = b->w;
 
 		/* friction first, the normal last: not to sink in matters more */
 		for (k = 0; k < c->count; k++) {
 			PhysRow *r = &c->rows[k];
-			const PhysV3 dv = phys_relative(a, b, r->ra, r->rb);
-			const float limit = c->friction * r->normal_impulse;
-			float x = r->tangent_impulse[0] - r->tangent_mass * pv_dot(dv, c->t1);
-			float y = r->tangent_impulse[1] - r->tangent_mass * pv_dot(dv, c->t2);
-			const float ll = x * x + y * y;
-			PhysV3 p;
+			const PhysF4 ra = r->ra, rb = r->rb, dv = phys_relative(va, wa, vb, wb, ra, rb), was = r->tangent;
+			const PhysF4 limit = friction * pf4_lane(r->has, PHYS_ROW_IMPULSE);
+			const PhysF4 to = pf4_nmsub(pf4_sums(dv * t1, dv * t2), pf4_lane(r->has, PHYS_ROW_MASS), was);
+			const PhysF4 squares = to * to, ll = pf4_lane(squares, 0) + pf4_lane(squares, 1);
+			const PhysF4 now = to * pf4_select(one, limit * pf4_rsqrt(pf4_max(ll, pf4(1e-30f))), pf4_above(ll, limit * limit));
+			const PhysF4 d = now - was, p = pf4_madd(t2, pf4_lane(d, 1), t1 * pf4_lane(d, 0));
 
-			if (ll > limit * limit) {
-				const float s = limit / sqrtf(ll);
-				x *= s;
-				y *= s;
-			}
-			p = pv_madd(pv_scale(c->t1, x - r->tangent_impulse[0]), c->t2, y - r->tangent_impulse[1]);
-			r->tangent_impulse[0] = x;
-			r->tangent_impulse[1] = y;
-			phys_apply(a, b, r->ra, r->rb, p);
+			r->tangent = now;
+			va = pf4_nmsub(p, ma, va);
+			wa = wa - pf4_mul(a->inertia, pf4_cross(ra, p));
+			vb = pf4_madd(p, mb, vb);
+			wb = wb + pf4_mul(b->inertia, pf4_cross(rb, p));
 		}
 		for (k = 0; k < c->count; k++) {
 			PhysRow *r = &c->rows[k];
-			/* where the point is now: the bodies moved and turned since the step began */
-			const PhysV3 da = pv_add(a->dp, pv_cross(a->dr, r->ra)), db = pv_add(b->dp, pv_cross(b->dr, r->rb));
-			const float s = r->separation + pv_dot(pv_sub(db, da), c->normal);
-			const float vn = pv_dot(phys_relative(a, b, r->ra, r->rb), c->normal);
-			float bias = 0.0f, mass = 1.0f, soft = 0.0f, impulse;
+			const PhysF4 ca = pf4_cross(r->ra, n), cb = pf4_cross(r->rb, n);
+			const PhysF4 was = pf4_lane(r->has, PHYS_ROW_IMPULSE), mass = pf4_lane(r->rb, 3);
+			/* the normal velocity, and where the point is now */
+			const PhysF4 sums = pf4_sums(pf4_nmsub(ca, wa, pf4_madd(cb, wb, n * (vb - va))),
+										 pf4_nmsub(ca, dra, pf4_madd(cb, drb, moved)));
+			const PhysF4 vn = pf4_lane(sums, 0), s = pf4_lane(r->ra, 3) + pf4_lane(sums, 1);
+			const PhysI4 open = pf4_above(s, none);
+			/* it may close a gap, no more */
+			const PhysF4 bias = pf4_select(pf4_max(rate * s, fastest), s * inv_h, open);
+			const PhysF4 change = pf4_madd(mass * pf4_select(scale, one, open), vn + bias, pf4_select(soft, none, open) * was);
+			const PhysF4 now = pf4_max(was - change, none), d = now - was, p = n * d;
 
-			if (s > 0.0f) {
-				bias = s * inv_h;	/* may close the gap, no more */
-			} else if (push) {
-				bias = pf_max(c->bias_rate * s, -PHYS_PUSH_SPEED);
-				mass = c->mass_scale;
-				soft = c->impulse_scale;
-			}
-			impulse = pf_max(r->normal_impulse - r->normal_mass * mass * (vn + bias) - soft * r->normal_impulse, 0.0f);
-			phys_apply(a, b, r->ra, r->rb, pv_scale(c->normal, impulse - r->normal_impulse));
-			r->normal_impulse = impulse;
-			r->most = pf_max(r->most, impulse);
+			/* the largest, and this one */
+			r->has = pf4_shuffle(pf4_max(r->has, now), pf4_with(r->has, now), 4, 5, 2, 7);
+			va = pf4_nmsub(p, ma, va);
+			wa = pf4_nmsub(pf4_mul(a->inertia, ca), d, wa);
+			vb = pf4_madd(p, mb, vb);
+			wb = pf4_madd(pf4_mul(b->inertia, cb), d, wb);
 		}
+		a->v = va;
+		a->w = wa;
+		b->v = vb;
+		b->w = wb;
 	}
 }
 
@@ -249,19 +273,26 @@ static inline void phys_bounce(PhysConstraint *c, uint32_t count, PhysSolverBody
 
 	for (i = 0; i < count; i++, c++) {
 		PhysSolverBody *a = &bodies[c->a], *b = &bodies[c->b];
+		const PhysF4 n = pf4_xyz(c->normal);
 
 		if (c->restitution <= 0.0f)
 			continue;
 		for (k = 0; k < c->count; k++) {
 			PhysRow *r = &c->rows[k];
-			float vn, impulse;
+			const PhysF4 was = pf4_lane(r->has, PHYS_ROW_IMPULSE), ca = pf4_cross(r->ra, n), cb = pf4_cross(r->rb, n);
+			PhysF4 vn, now, d;
 
-			if (r->approach > -PHYS_BOUNCE_SPEED || r->most <= 0.0f)
+			if (r->has[PHYS_ROW_APPROACH] > -PHYS_BOUNCE_SPEED || r->has[PHYS_ROW_MOST] <= 0.0f)
 				continue;
-			vn = pv_dot(phys_relative(a, b, r->ra, r->rb), c->normal);
-			impulse = pf_max(r->normal_impulse - r->normal_mass * (vn + c->restitution * r->approach), 0.0f);
-			phys_apply(a, b, r->ra, r->rb, pv_scale(c->normal, impulse - r->normal_impulse));
-			r->normal_impulse = impulse;
+			vn = pf4_lane(pf4_sums(phys_relative(a->v, a->w, b->v, b->w, r->ra, r->rb) * n, n), 0);
+			now = pf4_max(pf4_nmsub(pf4_lane(r->rb, 3),
+									pf4_madd(pf4(c->restitution), pf4_lane(r->has, PHYS_ROW_APPROACH), vn), was), pf4(0.0f));
+			d = now - was;
+			r->has = pf4_with(r->has, now);
+			a->v = pf4_nmsub(n * d, pf4_lane(a->has, PHYS_HAS_INV_MASS), a->v);
+			a->w = pf4_nmsub(pf4_mul(a->inertia, ca), d, a->w);
+			b->v = pf4_madd(n * d, pf4_lane(b->has, PHYS_HAS_INV_MASS), b->v);
+			b->w = pf4_madd(pf4_mul(b->inertia, cb), d, b->w);
 		}
 	}
 }
@@ -277,9 +308,9 @@ static inline void phys_store(const PhysConstraint *c, PhysManifold *m)
 	uint32_t i;
 
 	for (i = 0; i < c->count; i++) {
-		m->points[i].normal_impulse = c->rows[i].normal_impulse;
-		m->points[i].tangent_impulse[0] = c->rows[i].tangent_impulse[0];
-		m->points[i].tangent_impulse[1] = c->rows[i].tangent_impulse[1];
+		m->points[i].normal_impulse = c->rows[i].has[PHYS_ROW_IMPULSE];
+		m->points[i].tangent_impulse[0] = c->rows[i].tangent[0];
+		m->points[i].tangent_impulse[1] = c->rows[i].tangent[1];
 	}
 }
 
@@ -287,16 +318,16 @@ static inline void phys_store(const PhysConstraint *c, PhysManifold *m)
 static inline void phys_store_body(const PhysSolverBody *s, const PhysStep *step, PhysBody *b)
 {
 	const float limit = step->still_speed * step->still_speed;
-	uint32_t i;
+	const PhysF4 speeds = pf4_sums(s->v * s->v, s->w * s->w);
 
-	if (s->asleep)
+	if (b->flags & PHYS_BODY_ASLEEP)
 		return;
-	b->still = pv_dot(s->v, s->v) < limit && pv_dot(s->w, s->w) < limit ? b->still + step->dt : 0.0f;
-	pv_store(b->position, pv_add(pv_load(b->position), s->dp));
-	pv_store(b->velocity, s->v);
-	pv_store(b->angular, s->w);
-	for (i = 0; i < 4; i++)
-		b->rotation[i] = s->rotation[i];
+	b->still = speeds[0] < limit && speeds[1] < limit ? b->still + step->dt : 0.0f;
+	/* each with what lies behind it */
+	pf4_store(b->position, pf4_with(pf4_load(b->position) + s->dp, pf4_load(b->position)));
+	pf4_store(b->velocity, pf4_with(s->v, pf4_load(b->velocity)));
+	pf4_store(b->angular, pf4_with(s->w, pf4_load(b->angular)));
+	pf4_store(b->rotation, s->rotation);
 	b->flags &= ~(uint32_t)(PHYS_BODY_FRESH | PHYS_BODY_PLACED);
 }
 

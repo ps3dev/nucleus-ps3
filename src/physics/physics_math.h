@@ -83,22 +83,6 @@ static inline PhysM3 pm_rotate_diag(const PhysM3 *r, const float *d)
 	return m;
 }
 
-/* turns the unit quaternion q by the angular velocity w for h seconds */
-static inline void pq_integrate(float *q, PhysV3 w, float h)
-{
-	const float x = q[0], y = q[1], z = q[2], s = q[3], k = 0.5f * h;
-	const float nx = x + k * (w.x * s + w.y * z - w.z * y);
-	const float ny = y + k * (w.y * s + w.z * x - w.x * z);
-	const float nz = z + k * (w.z * s + w.x * y - w.y * x);
-	const float ns = s - k * (w.x * x + w.y * y + w.z * z);
-	const float inv = 1.0f / sqrtf(nx * nx + ny * ny + nz * nz + ns * ns);
-
-	q[0] = nx * inv;
-	q[1] = ny * inv;
-	q[2] = nz * inv;
-	q[3] = ns * inv;
-}
-
 /* two unit vectors square to the unit vector n and to each other: always the same for the same n */
 static inline void pv_basis(PhysV3 n, PhysV3 *t1, PhysV3 *t2)
 {
