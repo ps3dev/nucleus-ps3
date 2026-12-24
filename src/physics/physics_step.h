@@ -66,6 +66,7 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 {
 	const float h = step->dt / PHYS_SUBSTEPS;
 	const PhysF4 gravity = phys_gravity(step);
+	const PhysSoft soft = phys_soft(step);
 	const uint32_t old_count = work->manifold_count;
 	PhysManifold *swap = work->old;
 	uint32_t i, s, n, awake;	/* contacts to solve */
@@ -107,7 +108,7 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 			phys_collide(&bodies[a], &bodies[b], a, b, old, m);
 			if (m->count)
 				phys_constraint(m, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(bodies[a].position),
-								pf4_load(bodies[b].position), step, &work->constraints[awake++]);
+								pf4_load(bodies[b].position), &soft, &work->constraints[awake++]);
 		}
 		if (m->count)
 			n++;

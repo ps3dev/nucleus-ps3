@@ -75,35 +75,6 @@ static inline void phys_bounds_put(PhysBounds4 *all, uint32_t index, const PhysB
 	to->movable[lane] = (int32_t)b->movable;
 }
 
-/* a comparison's result as four bits: 8 for the first lane */
-static inline uint32_t phys_bits(PhysI4 m)
-{
-#ifdef __SPU__
-	return spu_extract(spu_gather((vec_uint4)m), 0);
-#else
-	union {
-		PhysI4 v;
-		uint64_t d[2];
-		uint32_t w[4];
-	} u;
-
-	u.v = m;
-	if (!(u.d[0] | u.d[1]))
-		return 0;
-	return (u.w[0] & 8) | (u.w[1] & 4) | (u.w[2] & 2) | (u.w[3] & 1);
-#endif
-}
-
-/* the SPU's compiler makes a detour of the plain comparison */
-static inline PhysI4 phys_above_int(PhysI4 a, PhysI4 b)
-{
-#ifdef __SPU__
-	return (PhysI4)spu_cmpgt((vec_int4)a, (vec_int4)b);
-#else
-	return a > b;
-#endif
-}
-
 /*
  * The pairs of the bodies first to first + rows - 1, each with every body after it (of count in
  * all), in ascending order: ranges one after the other give the same list as all at once. Writes at

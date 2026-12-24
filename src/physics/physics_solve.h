@@ -9,7 +9,7 @@
  *
  * The passes take any run of the contacts, so that a job can stream them through its memory:
  *
- *   phys_solver_body() for every body, phys_constraint() for every contact
+ *   phys_soft(), phys_solver_body() for every body, phys_constraint() for every contact
  *   for each substep:
  *     phys_begin_substep() for every body
  *     phys_warm_start() and phys_solve(push 1), over all contacts each
@@ -86,13 +86,21 @@ static inline void phys_solver_body(const PhysBody *b, const PhysStep *step, Phy
 	if (b->flags & PHYS_BODY_ASLEEP) {
 		s->inertia[0] = s->inertia[1] = s->inertia[2] = s->has = none;
 	} else {
-		const PhysM3 r = pm_from_quat(b->rotation), i = pm_rotate_diag(&r, b->inv_inertia);
+		const PhysF4 d = pf4_load(b->inv_inertia), damping = pf4_load(&b->linear_damping);	/* and gravity_scale */
+		const PhysF4 mass = pf4_lane(pf4_load(b->position), 3), kept = pf4_rcp(pf4_madd(damping, pf4(h), pf4(1.0f)));
+		const PhysF4 gravity = pf4_select(none, damping, pf4_above(mass, none));
+		PhysF4 r[3], t[3];
 
-		s->inertia[0] = (PhysF4){ i.c[0].x, i.c[0].y, i.c[0].z, 0.0f };
-		s->inertia[1] = (PhysF4){ i.c[1].x, i.c[1].y, i.c[1].z, 0.0f };
-		s->inertia[2] = (PhysF4){ i.c[2].x, i.c[2].y, i.c[2].z, 0.0f };
-		s->has = (PhysF4){ b->inv_mass, 1.0f / (1.0f + h * b->linear_damping), 1.0f / (1.0f + h * b->angular_damping),
-						   b->inv_mass > 0.0f ? b->gravity_scale : 0.0f };
+		/* r * diag(d) * r^T */
+		pf4_rotation(s->rotation, r);
+		pf4_transpose3(r, t);
+		r[0] = pf4_xyz(r[0]) * pf4_lane(d, 0);
+		r[1] = pf4_xyz(r[1]) * pf4_lane(d, 1);
+		r[2] = pf4_xyz(r[2]) * pf4_lane(d, 2);
+		s->inertia[0] = pf4_mul(r, t[0]);
+		s->inertia[1] = pf4_mul(r, t[1]);
+		s->inertia[2] = pf4_mul(r, t[2]);
+		s->has = pf4_shuffle(pf4_shuffle(mass, kept, 0, 4, 0, 5), gravity, 0, 1, 3, 6);
 	}
 }
 
@@ -110,55 +118,69 @@ static inline PhysF4 phys_relative(PhysF4 va, PhysF4 wa, PhysF4 vb, PhysF4 wb, P
 	return vb + pf4_cross(wb, rb) - va - pf4_cross(wa, ra);
 }
 
-/* what unit impulses along n (first lane) and m (second) at the lever arms change the relative
- * velocity by, along each */
-static inline PhysF4 phys_softness(const PhysSolverBody *a, const PhysSolverBody *b, PhysF4 ra, PhysF4 rb, PhysF4 n, PhysF4 m)
-{
-	const PhysF4 an = pf4_cross(ra, n), bn = pf4_cross(rb, n), am = pf4_cross(ra, m), bm = pf4_cross(rb, m);
+/* a contact's soft push, a damped spring: its rate, its part of the mass and of the impulse. As stiff
+ * as the substep allows, stiffer against what does not move (the second) */
+typedef struct PhysSoft {
+	PhysF4 push[2];
+} PhysSoft;
 
-	return pf4_sums(pf4_madd(an, pf4_mul(a->inertia, an), bn * pf4_mul(b->inertia, bn)),
-					pf4_madd(am, pf4_mul(a->inertia, am), bm * pf4_mul(b->inertia, bm))) +
-		   pf4_lane(a->has, PHYS_HAS_INV_MASS) + pf4_lane(b->has, PHYS_HAS_INV_MASS);
+static inline PhysSoft phys_soft(const PhysStep *step)
+{
+	const float h = step->dt / PHYS_SUBSTEPS, hertz = pf_min(30.0f, 0.25f / h);
+	PhysSoft s;
+	uint32_t i;
+
+	for (i = 0; i < 2; i++) {
+		const float omega = 6.2831853f * hertz * (float)(i + 1), a1 = 2.0f * 10.0f + h * omega, a2 = h * omega * a1;
+		const float a3 = 1.0f / (1.0f + a2);
+
+		s.push[i] = (PhysF4){ omega / a1, a2 * a3, a3, 0.0f };
+	}
+	return s;
+}
+
+/* what a unit impulse with the lever arm r along the axis turns a body along it, before the sum over x y z */
+static inline PhysF4 phys_turning(const PhysSolverBody *s, PhysF4 r, PhysF4 axis)
+{
+	const PhysF4 x = pf4_cross(r, axis);
+
+	return x * pf4_mul(s->inertia, x);
 }
 
 /* pa, pb: the bodies' positions at the step's start */
 static inline void phys_constraint(const PhysManifold *m, const PhysSolverBody *a, const PhysSolverBody *b, PhysF4 pa,
-								   PhysF4 pb, const PhysStep *step, PhysConstraint *c)
+								   PhysF4 pb, const PhysSoft *soft, PhysConstraint *c)
 {
-	const float h = step->dt / PHYS_SUBSTEPS;
-	/* a damped spring: as stiff as the substep allows, stiffer against what does not move */
-	const float hertz = pf_min(30.0f, 0.25f / h) *
-						(a->has[PHYS_HAS_INV_MASS] > 0.0f && b->has[PHYS_HAS_INV_MASS] > 0.0f ? 1.0f : 2.0f);
-	const float omega = 6.2831853f * hertz, a1 = 2.0f * 10.0f + h * omega, a2 = h * omega * a1, a3 = 1.0f / (1.0f + a2);
-	const PhysF4 n = pf4_xyz(pf4_load(m->normal));
-	PhysV3 u1, u2;
+	const PhysF4 none = pf4(0.0f), n = pf4_xyz(pf4_load(m->normal));
+	const PhysF4 mass_a = pf4_lane(a->has, PHYS_HAS_INV_MASS), mass_b = pf4_lane(b->has, PHYS_HAS_INV_MASS);
+	const PhysF4 push = pf4_select(soft->push[1], soft->push[0], pf4_above(mass_a, none) & pf4_above(mass_b, none));
+	const PhysF4 masses = pf4_xyz(mass_a + mass_b);
+	const uint32_t count = m->count;
 	PhysF4 t1, t2;
 	uint32_t i;
 
-	c->a = m->a;
-	c->b = m->b;
-	c->count = m->count;
-	c->friction = m->friction;
-	c->restitution = m->restitution;
-	pv_basis(pv_load(m->normal), &u1, &u2);
-	t1 = (PhysF4){ u1.x, u1.y, u1.z, 0.0f };
-	t2 = (PhysF4){ u2.x, u2.y, u2.z, 0.0f };
-	c->normal = pf4_with(n, pf4(omega / a1));
-	c->t1 = pf4_with(t1, pf4(a2 * a3));
-	c->t2 = pf4_with(t2, pf4(a3));
-	for (i = 0; i < m->count; i++) {
+	pf4_basis(n, &t1, &t2);
+	pf4_store((float *)c, pf4_load((const float *)m));	/* a, b, count, friction, restitution */
+	c->normal = pf4_with(n, pf4_lane(push, 0));
+	c->t1 = pf4_with(t1, pf4_lane(push, 1));
+	c->t2 = pf4_with(t2, pf4_lane(push, 2));
+	for (i = 0; i < count; i++) {
 		const PhysPoint *p = &m->points[i];
 		PhysRow *r = &c->rows[i];
-		const PhysF4 at = pf4_load(p->position);	/* and the separation */
+		const PhysF4 at = pf4_load(p->position);				/* and the separation */
+		const PhysF4 had = pf4_load((const float *)&p->id);		/* the impulses, after it */
 		const PhysF4 ra = pf4_xyz(at - pa), rb = pf4_xyz(at - pb);
-		const PhysF4 along = phys_softness(a, b, ra, rb, n, n), across = phys_softness(a, b, ra, rb, t1, t2);
-		const PhysF4 approach = pf4_sums(phys_relative(a->v, a->w, b->v, b->w, ra, rb) * n, n);
-		const float k = along[0], k1 = across[0], k2 = across[1], most = pf_max(k1, k2);
+		/* what unit impulses along n, t1 and t2 change the relative velocity by; and that along n */
+		const PhysF4 k = pf4_sums4(phys_turning(a, ra, n) + phys_turning(b, rb, n), phys_turning(a, ra, t1) + phys_turning(b, rb, t1),
+								   phys_turning(a, ra, t2) + phys_turning(b, rb, t2),
+								   phys_relative(a->v, a->w, b->v, b->w, ra, rb) * n) + masses;
+		const PhysF4 most = pf4_max(k, pf4_shuffle(k, k, 0, 2, 1, 3));
+		const PhysF4 mass = pf4_select(none, pf4_rcp(pf4_max(most, pf4(1e-20f))), pf4_above(most, none));	/* 1/k, 1/most */
 
 		r->ra = pf4_with(ra, at);
-		r->rb = pf4_with(rb, pf4(k > 0.0f ? 1.0f / k : 0.0f));
-		r->has = (PhysF4){ most > 0.0f ? 1.0f / most : 0.0f, approach[0], 0.0f, p->normal_impulse };
-		r->tangent = (PhysF4){ p->tangent_impulse[0], p->tangent_impulse[1], 0.0f, 0.0f };
+		r->rb = pf4_with(rb, pf4_lane(mass, 0));
+		r->has = pf4_shuffle(pf4_shuffle(mass, k, 1, 7, 1, 7), pf4_shuffle(none, had, 0, 5, 0, 5), 0, 1, 4, 5);
+		r->tangent = pf4_shuffle(had, none, 2, 3, 4, 5);
 	}
 }
 

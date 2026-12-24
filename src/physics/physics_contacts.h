@@ -12,13 +12,7 @@
 
 #include "physics_math.h"
 #include "physics_types.h"
-
-/* a point of the incident face, in the reference face's axes */
-typedef struct PhysClip {
-	float u, v;
-	float separation;
-	uint32_t id;
-} PhysClip;
+#include "physics_vec.h"
 
 /* an edge pair or the second box's face must beat the face before by this much: resting boxes
  * keep to one choice */
@@ -332,259 +326,358 @@ static inline void phys_box_capsule(const PhysBody *box, const PhysBody *capsule
 	phys_capsule_points(m, centre, axis, radius, pm_mul(&r, pv3(n[0], n[1], n[2])), at, slope, lo, hi, best);
 }
 
-/* the 4 of n points that hold the pair best: the deepest, the farthest from it, and the farthest
- * on either side of the line between them. Returns how many are left, in p's first places */
-static inline uint32_t phys_reduce(PhysClip *p, uint32_t n)
-{
-	PhysClip out[4];
-	uint32_t i, i0 = 0, i1 = 0, i2 = 0, i3 = 0, k = 0;
-	float best, hi = 0.0f, lo = 0.0f;
+/* up to 12 points of a face, some of them not there, in the face's axes */
+typedef struct PhysFacePoints {
+	PhysF4 u[3], v[3];
+	PhysF4 separation[3];
+	PhysI4 id[3];
+	PhysI4 there[3];
+} PhysFacePoints;
 
-	if (n <= 4)
-		return n;
-	for (i = 1; i < n; i++)
-		if (p[i].separation < p[i0].separation)
-			i0 = i;
-	best = -1.0f;
-	for (i = 0; i < n; i++) {
-		const float du = p[i].u - p[i0].u, dv = p[i].v - p[i0].v, d = du * du + dv * dv;
-		if (d > best) {
-			best = d;
-			i1 = i;
-		}
+/* where v is most, which is their greatest: the first such place */
+static inline uint32_t phys_first_most(const PhysF4 *v, PhysF4 most)
+{
+	const uint32_t below = phys_bits(pf4_above(most, v[0])) << 8 | phys_bits(pf4_above(most, v[1])) << 4 |
+						   phys_bits(pf4_above(most, v[2]));
+
+	return (uint32_t)__builtin_clz((~below & 0xfff) | 1) - 20;
+}
+
+static inline PhysF4 phys_most12(const PhysF4 *v)
+{
+	return pf4_most(pf4_max(pf4_max(v[0], v[1]), v[2]));
+}
+
+/* The 4 points that hold the pair best: the deepest, the farthest from it, and the farthest on
+ * either side of the line between them. Returns how many, and which in at */
+static inline uint32_t phys_best_points(const PhysFacePoints *p, uint32_t *at)
+{
+	const PhysF4 none = pf4(-1e30f), zero = pf4(0.0f);
+	PhysF4 f[3], g[3], u[3], v[3], most, less;
+	PhysF4 u1, v1;
+	uint32_t i, i0, i1, k = 0;
+
+	for (i = 0; i < 3; i++)
+		f[i] = pf4_select(none, zero - p->separation[i], p->there[i]);
+	i0 = phys_first_most(f, phys_most12(f));
+	u1 = pf4(((const float *)p->u)[i0]);
+	v1 = pf4(((const float *)p->v)[i0]);
+	for (i = 0; i < 3; i++) {
+		u[i] = p->u[i] - u1;
+		v[i] = p->v[i] - v1;
+		f[i] = pf4_select(none, pf4_madd(u[i], u[i], v[i] * v[i]), p->there[i]);
 	}
-	i2 = i3 = i0;
-	for (i = 0; i < n; i++) {
-		const float area = (p[i1].u - p[i0].u) * (p[i].v - p[i0].v) - (p[i1].v - p[i0].v) * (p[i].u - p[i0].u);
-		if (area > hi) {
-			hi = area;
-			i2 = i;
-		}
-		if (area < lo) {
-			lo = area;
-			i3 = i;
-		}
+	i1 = phys_first_most(f, phys_most12(f));
+	u1 = pf4(((const float *)u)[i1]);
+	v1 = pf4(((const float *)v)[i1]);
+	for (i = 0; i < 3; i++) {
+		f[i] = pf4_select(zero, pf4_nmsub(v1, u[i], u1 * v[i]), p->there[i]);
+		g[i] = zero - f[i];
 	}
-	out[k++] = p[i0];
+	most = phys_most12(f);
+	less = phys_most12(g);
+	at[k++] = i0;
 	if (i1 != i0)
-		out[k++] = p[i1];
-	if (i2 != i0)
-		out[k++] = p[i2];
-	if (i3 != i0)
-		out[k++] = p[i3];
-	for (i = 0; i < k; i++)
-		p[i] = out[i];
+		at[k++] = i1;
+	if (phys_bits(pf4_above(most, zero)))
+		at[k++] = phys_first_most(f, most);
+	if (phys_bits(pf4_above(less, zero)))
+		at[k++] = phys_first_most(g, less);
 	return k;
+}
+
+/* fills in the contact from the points p: at base + u, v along u and v, halfway along n. code is
+ * added to their numbers */
+static inline void phys_face_contact(const PhysFacePoints *p, PhysF4 base, PhysF4 u, PhysF4 v, PhysF4 n, uint32_t code,
+									 PhysManifold *m)
+{
+	uint32_t left = phys_bits(p->there[0]) << 8 | phys_bits(p->there[1]) << 4 | phys_bits(p->there[2]);	/* 0x800: the first */
+	uint32_t at[PHYS_POINTS_MAX] = { 0, 0, 0, 0 }, i, k = (uint32_t)__builtin_popcount(left);
+
+	if (k > PHYS_POINTS_MAX) {
+		k = phys_best_points(p, at);
+	} else {
+		for (i = 0; i < PHYS_POINTS_MAX; i++) {
+			at[i] = (uint32_t)__builtin_clz(left | 1) - 20;
+			left &= ~(0x800u >> at[i]);
+		}
+	}
+	for (i = 0; i < PHYS_POINTS_MAX; i++) {		/* all 4 places, used or not: no branches */
+		const PhysF4 s = pf4(((const float *)p->separation)[at[i]]);
+		const PhysF4 w = pf4_madd(u, pf4(((const float *)p->u)[at[i]]), pf4_madd(v, pf4(((const float *)p->v)[at[i]]), base));
+		const PhysI4 id = { (int32_t)(((const uint32_t *)p->id)[at[i]] | code), 0, 0, 0 };
+
+		pf4_store(m->points[i].position, pf4_with(pf4_madd(n, pf4(0.5f) * s, w), s));
+		pf4_store((float *)&m->points[i].id, (PhysF4)id);
+	}
+	m->count = k;
 }
 
 static inline void phys_plane_box(const PhysBody *plane, const PhysBody *box, PhysManifold *m)
 {
-	const PhysM3 r = pm_from_quat(box->rotation);
-	const PhysV3 n = pv_load(plane->size), c = pv_load(box->position);
-	PhysV3 t1, t2;
-	PhysClip p[8];
-	uint32_t i, k = 0;
+	const PhysF4 x = { -1.0f, 1.0f, -1.0f, 1.0f }, y = { -1.0f, -1.0f, 1.0f, 1.0f };
+	const PhysF4 size = pf4_load(plane->size), n = pf4_xyz(size), c = pf4_load(box->position), h = pf4_load(box->size);
+	const PhysF4 up = pf4_dot(n, c) - pf4_lane(size, 3), margin = pf4(PHYS_MARGIN);
+	PhysF4 r[3], rows[3], t1, t2, e, s, high;
+	PhysFacePoints p;
 
-	pv_basis(n, &t1, &t2);
-	for (i = 0; i < 8; i++) {
-		const PhysV3 v = pm_mul(&r, pv3(i & 1 ? box->size[0] : -box->size[0], i & 2 ? box->size[1] : -box->size[1],
-										i & 4 ? box->size[2] : -box->size[2]));
-		const float s = pv_dot(n, v) + pv_dot(n, c) - plane->size_w;
-
-		if (s > PHYS_MARGIN)
-			continue;
-		p[k].u = pv_dot(t1, v);
-		p[k].v = pv_dot(t2, v);
-		p[k].separation = s;
-		p[k++].id = i;
-	}
-	if (!k)
+	pf4_rotation(pf4_load(box->rotation), r);
+	pf4_transpose3(r, rows);
+	e = pf4_mul(rows, n) * h;
+	s = pf4_madd(x, pf4_lane(e, 0), pf4_madd(y, pf4_lane(e, 1), up));
+	high = pf4_lane(e, 2);
+	p.separation[0] = s - high;
+	p.separation[1] = s + high;
+	p.there[0] = ~pf4_above(p.separation[0], margin);
+	p.there[1] = ~pf4_above(p.separation[1], margin);
+	if (!phys_bits(p.there[0] | p.there[1]))
 		return;
-	k = phys_reduce(p, k);
-	pv_store(m->normal, n);
-	for (i = 0; i < k; i++) {
-		const float up = plane->size_w - pv_dot(n, c) + 0.5f * p[i].separation;
-		phys_point(m, pv_madd(pv_madd(pv_madd(c, t1, p[i].u), t2, p[i].v), n, up), p[i].separation, p[i].id);
-	}
+	p.separation[2] = margin;
+	p.there[2] = pf4_above(margin, margin);		/* none */
+	pf4_basis(n, &t1, &t2);
+	e = pf4_mul(rows, t1) * h;
+	s = pf4_madd(x, pf4_lane(e, 0), y * pf4_lane(e, 1));
+	high = pf4_lane(e, 2);
+	p.u[0] = s - high;
+	p.u[1] = s + high;
+	e = pf4_mul(rows, t2) * h;
+	s = pf4_madd(x, pf4_lane(e, 0), y * pf4_lane(e, 1));
+	high = pf4_lane(e, 2);
+	p.v[0] = s - high;
+	p.v[1] = s + high;
+	p.u[2] = p.v[2] = pf4(0.0f);
+	p.id[0] = (PhysI4){ 0, 1, 2, 3 };
+	p.id[1] = (PhysI4){ 4, 5, 6, 7 };
+	p.id[2] = p.id[0];
+	pf4_store(m->normal, n);
+	phys_face_contact(&p, pf4_nmsub(n, up, c), t1, t2, n, 0, m);
 }
 
-/* a quad clipped by 4 planes has 8 corners at most; room for more in case rounding adds some */
-#define PHYS_CLIP_MAX	12
+/* how far over a face's edge a point still counts as on it: boxes that lie flush keep to their corners */
+#define PHYS_FACE_SLOP	0.0005f
 
-/* clips the polygon p of n points to s * coordinate <= limit; the coordinate is v, or u */
-static inline uint32_t phys_clip(const PhysClip *p, uint32_t n, PhysClip *out, int along_v, float s, float limit,
-								 uint32_t plane)
+/*
+ * Box ref's face along its axis (sign, in all lanes: which one) against the face of inc turned to
+ * it. In ref's axes, numbered from axis on: along are the dot products of its three with inc's
+ * three, d the way from ref's centre to inc's.
+ *
+ * inc's face is a parallelogram there. The part over ref's face has for corners the ends of what
+ * the rectangle leaves of its four edges, and those of the rectangle's corners that lie in it.
+ */
+static inline void phys_box_face(const PhysF4 *rr, PhysF4 rc, PhysF4 rh, PhysF4 ih, const PhysF4 *along, PhysF4 d,
+								 uint32_t axis, PhysF4 sign, uint32_t code, PhysManifold *m)
 {
-	uint32_t i, k = 0;
+	const PhysF4 x = { -1.0f, 1.0f, 1.0f, -1.0f }, y = { -1.0f, -1.0f, 1.0f, 1.0f };	/* around a face */
+	const PhysF4 zero = pf4(0.0f), one = pf4(1.0f), margin = pf4(PHYS_MARGIN);
+	const uint32_t ju = axis == 2 ? 0 : axis + 1, jv = axis == 0 ? 2 : axis - 1;
+	const PhysF4 h = pf4_turn(rh, axis), at = pf4_turn(d, axis), n = rr[axis] * sign;
+	const PhysF4 hn = pf4_lane(h, 0), hu = pf4_lane(h, 1), hv = pf4_lane(h, 2);
+	const PhysF4 cn = along[axis] * sign, size = pf4_abs(cn);
+	const uint32_t face = pf4_where3(size, pf4_most3(size));
+	const PhysF4 en = pf4_turn(cn * ih, face), eu = pf4_turn(along[ju] * ih, face), ev = pf4_turn(along[jv] * ih, face);
+	/* the way to inc's face: against n */
+	const PhysI4 away = pf4_above(pf4_lane(en, 0), zero);
+	const PhysF4 side = pf4_select(one, pf4(-1.0f), away);
+	/* its middle, and half its edges */
+	const PhysF4 mn = pf4_madd(pf4_lane(at, 0), sign, pf4_madd(pf4_lane(en, 0), side, zero - hn));
+	const PhysF4 mu = pf4_madd(pf4_lane(eu, 0), side, pf4_lane(at, 1)), mv = pf4_madd(pf4_lane(ev, 0), side, pf4_lane(at, 2));
+	const PhysF4 an = pf4_lane(en, 1), au = pf4_lane(eu, 1), av = pf4_lane(ev, 1);
+	const PhysF4 bn = pf4_lane(en, 2), bu = pf4_lane(eu, 2), bv = pf4_lane(ev, 2);
+	/* its corners, and the edges from each to the next */
+	const PhysF4 pn = pf4_madd(an, x, pf4_madd(bn, y, mn));
+	const PhysF4 pu = pf4_madd(au, x, pf4_madd(bu, y, mu)), pv = pf4_madd(av, x, pf4_madd(bv, y, mv));
+	const PhysF4 dn = pf4_shuffle(pn, pn, 1, 2, 3, 0) - pn;
+	const PhysF4 du = pf4_shuffle(pu, pu, 1, 2, 3, 0) - pu, dv = pf4_shuffle(pv, pv, 1, 2, 3, 0) - pv;
+	/* where they cross the rectangle's sides; one along a side does far off */
+	const PhysF4 wu = hu + pf4(PHYS_FACE_SLOP), wv = hv + pf4(PHYS_FACE_SLOP), tiny = pf4(1e-6f);
+	const PhysF4 iu = pf4_rcp(pf4_select(du, tiny, pf4_above(tiny, pf4_abs(du))));
+	const PhysF4 iv = pf4_rcp(pf4_select(dv, tiny, pf4_above(tiny, pf4_abs(dv))));
+	const PhysF4 u0 = (zero - wu - pu) * iu, u1 = (wu - pu) * iu, v0 = (zero - wv - pv) * iv, v1 = (wv - pv) * iv;
+	const PhysF4 in_u = pf4_min(u0, u1), in_v = pf4_min(v0, v1), out_u = pf4_max(u0, u1), out_v = pf4_max(v0, v1);
+	const PhysF4 in = pf4_max(in_u, in_v), from = pf4_max(in, zero), out = pf4_min(out_u, out_v), to = pf4_min(out, one);
+	const PhysI4 gone = pf4_above(from, to);
+	/* the rectangle's corners, in the parallelogram's edges */
+	const PhysF4 ru = pf4_madd(wu, x, zero - mu), rv = pf4_madd(wv, y, zero - mv);
+	const PhysF4 inv = pf4_rcp(pf4_nmsub(bu, av, au * bv));
+	const PhysF4 ra = pf4_nmsub(rv, bu, ru * bv) * inv, rb = pf4_nmsub(ru, av, rv * au) * inv;
+	const PhysI4 inside = pf4_above(one, pf4_max(pf4_abs(ra), pf4_abs(rb)));
+	const PhysI4 corner = { 1, 2, 3, 4 }, enter = { 16, 18, 20, 22 }, leave = { 32, 34, 36, 38 }, own = { 8, 9, 10, 11 };
+	const PhysI4 v_side = { 1, 1, 1, 1 };
+	PhysFacePoints p;
 
-	for (i = 0; i < n && k + 2 <= PHYS_CLIP_MAX; i++) {
-		const PhysClip *a = &p[i], *b = &p[i + 1 < n ? i + 1 : 0];
-		const float da = s * (along_v ? a->v : a->u) - limit, db = s * (along_v ? b->v : b->u) - limit;
-
-		if (da <= 0.0f)
-			out[k++] = *a;
-		if ((da < 0.0f && db > 0.0f) || (da > 0.0f && db < 0.0f)) {
-			const float t = da / (da - db);
-
-			out[k].u = a->u + t * (b->u - a->u);
-			out[k].v = a->v + t * (b->v - a->v);
-			out[k].separation = a->separation + t * (b->separation - a->separation);
-			/* from the edge's two ends and the plane: the same crossing gets the same number */
-			out[k++].id = ((a->id * 37u + b->id) * 5u + plane + 11u) & 0xffffffu;
-		}
-	}
-	return k;
+	p.u[0] = pf4_madd(du, from, pu);
+	p.v[0] = pf4_madd(dv, from, pv);
+	p.separation[0] = pf4_madd(dn, from, pn);
+	p.u[1] = pf4_madd(du, to, pu);
+	p.v[1] = pf4_madd(dv, to, pv);
+	p.separation[1] = pf4_madd(dn, to, pn);
+	p.u[2] = wu * x;
+	p.v[2] = wv * y;
+	p.separation[2] = pf4_madd(an, ra, pf4_madd(bn, rb, mn));
+	/* the features that meet there */
+	p.id[0] = (PhysI4)pf4_select((PhysF4)corner, (PhysF4)(enter | (pf4_above(in_v, in_u) & v_side)), pf4_above(in, zero));
+	p.id[1] = leave | (pf4_above(out_u, out_v) & v_side);
+	p.id[2] = own;
+	p.there[0] = ~(gone | pf4_above(p.separation[0], margin));
+	p.there[1] = pf4_above(one, out) & ~(gone | pf4_above(p.separation[1], margin));
+	p.there[2] = inside & ~pf4_above(p.separation[2], margin);
+	pf4_store(m->normal, pf4_xyz(n));
+	phys_face_contact(&p, pf4_madd(n, hn, rc), rr[ju], rr[jv], n, code | face << 25 | (phys_bits(away) & 1) << 24, m);
 }
 
-/* box ref's face along its axis (sign: which one) against the face of inc turned to it */
-static inline void phys_box_face(const PhysM3 *rr, PhysV3 rc, const float *rh, const PhysM3 *ri, PhysV3 ic, const float *ih,
-								 int axis, float sign, uint32_t code, PhysManifold *m)
+/* the two boxes' edges i and j that touch along the unit vector n, from a to b */
+static inline void phys_box_edges(const PhysF4 *ra, const PhysF4 *rb, const PhysF4 *ta, const PhysF4 *tb, PhysF4 ca, PhysF4 cb,
+								  PhysF4 ha, PhysF4 hb, uint32_t i, uint32_t j, PhysF4 cc, PhysF4 n, PhysF4 separation,
+								  PhysManifold *m)
 {
-	const int ju = axis == 2 ? 0 : axis + 1, jv = axis == 0 ? 2 : axis - 1;
-	const PhysV3 n = pv_scale(rr->c[axis], sign), u = rr->c[ju], v = rr->c[jv];
-	const PhysV3 d = pv_sub(ic, rc);
-	PhysClip p[PHYS_CLIP_MAX], q[PHYS_CLIP_MAX];
-	uint32_t i, k = 0, count;
-	int face = 0, iu, iv;
-	float most = -1.0f, side;
-	PhysV3 fc, eu, ev;
+	static const PhysI4 others[3] = { { 0, -1, -1, 0 }, { -1, 0, -1, 0 }, { -1, -1, 0, 0 } };
+	const PhysF4 zero = pf4(0.0f);
+	/* the edges' middles: those nearest to the other box */
+	const PhysI4 up_a = pf4_above(pf4_mul(ta, n), zero) & others[i], up_b = pf4_above(zero, pf4_mul(tb, n)) & others[j];
+	const PhysF4 pa = ca + pf4_mul(ra, (PhysF4)((PhysI4)pf4_select(zero - ha, ha, up_a) & others[i]));
+	const PhysF4 pb = cb + pf4_mul(rb, (PhysF4)((PhysI4)pf4_select(zero - hb, hb, up_b) & others[j]));
+	/* and the points of their lines nearest to each other */
+	const PhysF4 w = pb - pa, wa = pf4_dot(w, ra[i]), wb = pf4_dot(w, rb[j]), inv = pf4_rcp(pf4_nmsub(cc, cc, pf4(1.0f)));
+	const PhysF4 la = pf4_lane(pf4_turn(ha, i), 0), lb = pf4_lane(pf4_turn(hb, j), 0);
+	const PhysF4 s = pf4_max(pf4_min(pf4_nmsub(cc, wb, wa) * inv, la), zero - la);
+	const PhysF4 t = pf4_max(pf4_min((cc * wa - wb) * inv, lb), zero - lb);
+	const PhysF4 at = (pf4_madd(ra[i], s, pa) + pf4_madd(rb[j], t, pb)) * pf4(0.5f);
+	PhysPoint *p = &m->points[0];
 
-	for (i = 0; i < 3; i++) {
-		const float c = pf_abs(pv_dot(n, ri->c[i]));
-		if (c > most) {
-			most = c;
-			face = (int)i;
-		}
-	}
-	side = pv_dot(n, ri->c[face]) > 0.0f ? -1.0f : 1.0f;
-	iu = face == 2 ? 0 : face + 1;
-	iv = face == 0 ? 2 : face - 1;
-	fc = pv_madd(d, ri->c[face], side * ih[face]);
-	eu = pv_scale(ri->c[iu], ih[iu]);
-	ev = pv_scale(ri->c[iv], ih[iv]);
-	for (i = 0; i < 4; i++) {
-		/* around the face: (-, -), (+, -), (+, +), (-, +) */
-		const PhysV3 w = pv_madd(pv_madd(fc, eu, i == 1 || i == 2 ? 1.0f : -1.0f), ev, i >= 2 ? 1.0f : -1.0f);
-
-		p[i].u = pv_dot(u, w);
-		p[i].v = pv_dot(v, w);
-		p[i].separation = pv_dot(n, w) - rh[axis];
-		p[i].id = i + 1;
-	}
-	count = phys_clip(p, 4, q, 0, 1.0f, rh[ju], 0);
-	count = phys_clip(q, count, p, 0, -1.0f, rh[ju], 1);
-	count = phys_clip(p, count, q, 1, 1.0f, rh[jv], 2);
-	count = phys_clip(q, count, p, 1, -1.0f, rh[jv], 3);
-	for (i = 0; i < count; i++)
-		if (p[i].separation <= PHYS_MARGIN)
-			p[k++] = p[i];
-	k = phys_reduce(p, k);
-	for (i = 0; i < k; i++) {
-		const PhysV3 w = pv_madd(pv_madd(pv_madd(rc, u, p[i].u), v, p[i].v), n, rh[axis] + 0.5f * p[i].separation);
-		phys_point(m, w, p[i].separation, p[i].id | code | (uint32_t)(face * 2 + (side > 0.0f)) << 24);
-	}
+	pf4_store(m->normal, pf4_xyz(n));
+	pf4_store(p->position, pf4_with(at, separation));
+	p->id = 0x80000000u | (i * 3 + j) << 8 | phys_bits(up_a) << 4 | phys_bits(up_b);
+	p->normal_impulse = 0.0f;
+	p->tangent_impulse[0] = p->tangent_impulse[1] = 0.0f;
+	m->count = 1;
 }
 
 static inline void phys_box_box(const PhysBody *a, const PhysBody *b, PhysManifold *m)
 {
-	const PhysM3 ra = pm_from_quat(a->rotation), rb = pm_from_quat(b->rotation);
-	const PhysV3 ca = pv_load(a->position), cb = pv_load(b->position), d = pv_sub(cb, ca);
-	const float *ha = a->size, *hb = b->size;
-	float c[3][3], ac[3][3], da[3], db[3];
-	float sa = -1e30f, sb = -1e30f, se = -1e30f, sf;
-	int i, j, ia = 0, ib = 0, ei = 0, ej = 0;
-	PhysV3 en = { 0.0f, 0.0f, 0.0f };
+	const PhysF4 ca = pf4_load(a->position), cb = pf4_load(b->position), d = cb - ca;
+	const PhysF4 ha = pf4_load(a->size), hb = pf4_load(b->size), margin = pf4(PHYS_MARGIN), one = pf4(1.0f);
+	const PhysF4 least = pf4(1e-3f), never = pf4(-1e30f), zero = pf4(0.0f);
+	PhysF4 ra[3], rb[3], ta[3], tb[3];	/* the axes, and their x, y and z */
+	PhysF4 c[3], t[3], ac[3], at[3];	/* c[i]: a's axis i . b's axes; t: the other way round; both without sign */
+	PhysF4 along[3], s[3], inv[3];
+	PhysF4 da, db, sa, sb, most_a, most_b, most_e, hb1, hb2;
+	uint32_t i;
 
+	pf4_rotation(pf4_load(a->rotation), ra);
+	pf4_rotation(pf4_load(b->rotation), rb);
+	pf4_transpose3(ra, ta);
+	pf4_transpose3(rb, tb);
+	da = pf4_mul(ta, d);
+	db = pf4_mul(tb, d);
 	for (i = 0; i < 3; i++) {
-		da[i] = pv_dot(d, ra.c[i]);
-		db[i] = pv_dot(d, rb.c[i]);
-		for (j = 0; j < 3; j++) {
-			c[i][j] = pv_dot(ra.c[i], rb.c[j]);
-			ac[i][j] = pf_abs(c[i][j]);
-		}
+		c[i] = pf4_mul(tb, ra[i]);
+		ac[i] = pf4_abs(c[i]);
 	}
-	for (i = 0; i < 3; i++) {
-		const float s = pf_abs(da[i]) - ha[i] - (hb[0] * ac[i][0] + hb[1] * ac[i][1] + hb[2] * ac[i][2]);
-		if (s > sa) {
-			sa = s;
-			ia = i;
-		}
-	}
-	if (sa > PHYS_MARGIN)
+	pf4_transpose3(c, t);
+	for (i = 0; i < 3; i++)
+		at[i] = pf4_abs(t[i]);
+	sa = pf4_abs(da) - ha - pf4_mul(at, hb);
+	sb = pf4_abs(db) - hb - pf4_mul(ac, ha);
+	if (phys_bits(pf4_above(pf4_max(sa, sb), margin)) & 14)
 		return;
-	for (j = 0; j < 3; j++) {
-		const float s = pf_abs(db[j]) - hb[j] - (ha[0] * ac[0][j] + ha[1] * ac[1][j] + ha[2] * ac[2][j]);
-		if (s > sb) {
-			sb = s;
-			ib = j;
-		}
-	}
-	if (sb > PHYS_MARGIN)
-		return;
+
+	/* the edges: a's axis i x each of b's */
+	hb1 = pf4_shuffle(hb, hb, 1, 2, 0, 3);
+	hb2 = pf4_shuffle(hb, hb, 2, 0, 1, 3);
 	for (i = 0; i < 3; i++) {
-		const int i1 = i == 2 ? 0 : i + 1, i2 = i == 0 ? 2 : i - 1;
+		const uint32_t i1 = i == 2 ? 0 : i + 1, i2 = i == 0 ? 2 : i - 1;
+		const PhysF4 ll = pf4_nmsub(c[i], c[i], one);
+		const PhysF4 d1 = i == 0 ? pf4_lane(da, 1) : i == 1 ? pf4_lane(da, 2) : pf4_lane(da, 0);
+		const PhysF4 d2 = i == 0 ? pf4_lane(da, 2) : i == 1 ? pf4_lane(da, 0) : pf4_lane(da, 1);
+		const PhysF4 h1 = i == 0 ? pf4_lane(ha, 1) : i == 1 ? pf4_lane(ha, 2) : pf4_lane(ha, 0);
+		const PhysF4 h2 = i == 0 ? pf4_lane(ha, 2) : i == 1 ? pf4_lane(ha, 0) : pf4_lane(ha, 1);
+		PhysF4 reach = pf4_madd(h1, ac[i2], h2 * ac[i1]);
 
-		for (j = 0; j < 3; j++) {
-			const int j1 = j == 2 ? 0 : j + 1, j2 = j == 0 ? 2 : j - 1;
-			const float ll = 1.0f - c[i][j] * c[i][j];
-			float inv, along, s;
-
-			if (ll < 1e-3f)
-				continue;	/* parallel edges: a face's axis covers them */
-			inv = 1.0f / sqrtf(ll);
-			/* d . (Ai x Bj), Bj in a's axes */
-			along = (da[i2] * c[i1][j] - da[i1] * c[i2][j]) * inv;
-			s = pf_abs(along) - (ha[i1] * ac[i2][j] + ha[i2] * ac[i1][j] + hb[j1] * ac[i][j2] + hb[j2] * ac[i][j1]) * inv;
-			if (s > PHYS_MARGIN)
-				return;
-			if (s > se) {
-				se = s;
-				ei = i;
-				ej = j;
-				en = pv_scale(pv_cross(ra.c[i], rb.c[j]), along < 0.0f ? -inv : inv);
-			}
-		}
+		reach = pf4_madd(hb1, pf4_shuffle(ac[i], ac[i], 2, 0, 1, 3), reach);
+		reach = pf4_madd(hb2, pf4_shuffle(ac[i], ac[i], 1, 2, 0, 3), reach);
+		inv[i] = pf4_rsqrt(pf4_max(ll, least));
+		along[i] = pf4_nmsub(d1, c[i2], d2 * c[i1]);
+		/* parallel edges: a face's axis covers them */
+		s[i] = pf4_select((pf4_abs(along[i]) - reach) * inv[i], never, pf4_above(least, ll));
 	}
+	most_e = pf4_max(pf4_max(s[0], s[1]), s[2]);
+	if (phys_bits(pf4_above(most_e, margin)) & 14)
+		return;
 
-	sf = pf_max(sa, sb);
-	if (se > sf + PHYS_EDGE_TOLERANCE) {
-		/* the edges nearest to each other, and the points of their lines that are */
-		PhysV3 pa = ca, pb = cb, w;
-		const float cc = c[ei][ej];
-		float ta, tb, wa, wb;
-		uint32_t id = 0x80000000u | (uint32_t)(ei * 3 + ej) << 8;
+	most_a = pf4_most3(sa);
+	most_b = pf4_most3(sb);
+	most_e = pf4_most3(most_e);
+	if (phys_bits(pf4_above(most_e, pf4_max(most_a, most_b) + pf4(PHYS_EDGE_TOLERANCE)))) {
+		uint32_t j;
+		PhysF4 cc, n;
 
-		for (i = 0; i < 3; i++) {
-			if (i != ei) {
-				const int up = pv_dot(ra.c[i], en) > 0.0f;
-				pa = pv_madd(pa, ra.c[i], up ? ha[i] : -ha[i]);
-				id |= (uint32_t)up << i;
-			}
-			if (i != ej) {
-				const int up = pv_dot(rb.c[i], en) < 0.0f;
-				pb = pv_madd(pb, rb.c[i], up ? hb[i] : -hb[i]);
-				id |= (uint32_t)up << (i + 3);
-			}
-		}
-		w = pv_sub(pb, pa);
-		wa = pv_dot(w, ra.c[ei]);
-		wb = pv_dot(w, rb.c[ej]);
-		ta = (wa - cc * wb) / (1.0f - cc * cc);
-		tb = (cc * wa - wb) / (1.0f - cc * cc);
-		pa = pv_madd(pa, ra.c[ei], pf_clamp(ta, -ha[ei], ha[ei]));
-		pb = pv_madd(pb, rb.c[ej], pf_clamp(tb, -hb[ej], hb[ej]));
-		pv_store(m->normal, en);
-		phys_point(m, pv_scale(pv_add(pa, pb), 0.5f), se, id);
-	} else if (sb > sa + PHYS_FACE_TOLERANCE) {
-		const float sign = db[ib] > 0.0f ? -1.0f : 1.0f;	/* b's face turned to a */
-
-		pv_store(m->normal, pv_scale(rb.c[ib], -sign));
-		phys_box_face(&rb, cb, hb, &ra, ca, ha, ib, sign, 0x40000000u | (uint32_t)ib << 28, m);
+		for (i = 0; i < 2 && !(~phys_bits(pf4_above(most_e, s[i])) & 14); i++)
+			;
+		j = pf4_where3(s[i], most_e);
+		cc = pf4_lane(pf4_turn(c[i], j), 0);
+		n = pf4_cross(ra[i], rb[j]) * pf4_lane(pf4_turn(inv[i], j), 0);
+		n = pf4_select(n, zero - n, pf4_above(zero, pf4_lane(pf4_turn(along[i], j), 0)));
+		phys_box_edges(ra, rb, ta, tb, ca, cb, ha, hb, i, j, cc, n, most_e, m);
+	} else if (phys_bits(pf4_above(most_b, most_a + pf4(PHYS_FACE_TOLERANCE)))) {
+		/* b's face turned to a */
+		i = pf4_where3(sb, most_b);
+		phys_box_face(rb, cb, hb, ha, t, zero - db, i,
+					  pf4_select(one, pf4(-1.0f), pf4_above(pf4_lane(pf4_turn(db, i), 0), zero)), 0x40000000u | i << 28, m);
+		pf4_store(m->normal, zero - pf4_load(m->normal));
 	} else {
-		const float sign = da[ia] < 0.0f ? -1.0f : 1.0f;
+		i = pf4_where3(sa, most_a);
+		phys_box_face(ra, ca, ha, hb, c, da, i,
+					  pf4_select(one, pf4(-1.0f), pf4_above(zero, pf4_lane(pf4_turn(da, i), 0))), i << 28, m);
+	}
+}
 
-		pv_store(m->normal, pv_scale(ra.c[ia], sign));
-		phys_box_face(&ra, ca, ha, &rb, cb, hb, ia, sign, (uint32_t)ia << 28, m);
+/* two 16 bit numbers next to each other in memory */
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define PHYS_TWO(a, b)	((int32_t)((uint32_t)(a) << 16 | (b)))
+#else
+#define PHYS_TWO(a, b)	((int32_t)((uint32_t)(b) << 16 | (a)))
+#endif
+
+/* what a contact holds besides its points and normal, which are there (flip: from b to a) */
+static inline void phys_finish_contact(const PhysBody *a, const PhysBody *b, uint16_t ia, uint16_t ib, int flip,
+									   const PhysManifold *old, PhysManifold *m)
+{
+	const PhysF4 zero = pf4(0.0f), va = pf4_load(a->angular), vb = pf4_load(b->angular);	/* and the restitution */
+	const PhysF4 friction = pf4_load(&a->linear_damping) * pf4_load(&b->linear_damping);	/* the fourth lane */
+	const PhysF4 rub = friction * pf4_rsqrt(pf4_max(friction, pf4(1e-12f)));
+	const PhysI4 head = { PHYS_TWO(ia, ib), (int32_t)m->count, 0, 0 };
+	PhysF4 n = pf4_load(m->normal);
+
+	pf4_store((float *)m, pf4_shuffle((PhysF4)head, pf4_shuffle(rub, pf4_max(va, vb), 3, 7, 3, 7), 0, 1, 4, 5));
+	if (flip)
+		n = zero - n;
+	if (!old || !old->count) {
+		const PhysF4 at = pf4_load(m->points[0].position);
+		const PhysF4 fast = pf4_load(a->velocity) + pf4_cross(va, at - pf4_load(a->position)) - pf4_load(b->velocity) -
+							pf4_cross(vb, at - pf4_load(b->position));
+
+		pf4_store(m->normal, pf4_with(n, pf4_max(pf4_dot(fast, n), zero)));
+	} else {
+		/* the numbers of the old points, and what follows each: its impulses */
+		const PhysI4 held = { (int32_t)old->count, (int32_t)old->count, (int32_t)old->count, (int32_t)old->count };
+		const PhysI4 none = { -1, -1, -1, -1 }, places = { 0, 1, 2, 3 };
+		const PhysF4 p0 = pf4_load((const float *)&old->points[0].id), p1 = pf4_load((const float *)&old->points[1].id);
+		const PhysF4 p2 = pf4_load((const float *)&old->points[2].id), p3 = pf4_load((const float *)&old->points[3].id);
+		const PhysI4 ids = (PhysI4)pf4_select((PhysF4)none,
+											  pf4_shuffle(pf4_shuffle(p0, p1, 0, 4, 0, 4), pf4_shuffle(p2, p3, 0, 4, 0, 4), 0, 1, 4, 5),
+											  phys_above_int(held, places));
+		uint32_t i;
+
+		pf4_store(m->normal, pf4_xyz(n));
+		for (i = 0; i < PHYS_POINTS_MAX; i++) {		/* there are 4 places, used or not */
+			float *to = (float *)&m->points[i].id;
+			const PhysF4 now = pf4_load(to), same = (PhysF4)phys_same(ids, (PhysI4)pf4_lane(now, 0));
+			PhysF4 v = pf4_select(now, p0, (PhysI4)pf4_lane(same, 0));
+
+			v = pf4_select(v, p1, (PhysI4)pf4_lane(same, 1));
+			v = pf4_select(v, p2, (PhysI4)pf4_lane(same, 2));
+			pf4_store(to, pf4_select(v, p3, (PhysI4)pf4_lane(same, 3)));
+		}
 	}
 }
 
@@ -597,15 +690,8 @@ static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t i
 {
 	const PhysBody *p = a, *q = b;
 	int flip = 0;
-	uint32_t i, j, used = 0;
 
-	m->a = ia;
-	m->b = ib;
 	m->count = 0;
-	m->friction = sqrtf(a->friction * b->friction);
-	m->restitution = pf_max(a->restitution, b->restitution);
-	m->normal[0] = m->normal[1] = m->normal[2] = 0.0f;
-	m->hit = 0.0f;
 
 	/* the higher shape number first */
 	if (a->shape < b->shape) {
@@ -635,28 +721,9 @@ static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t i
 	} else {
 		phys_sphere_sphere(p, q, m);
 	}
-	if (flip)
-		pv_store(m->normal, pv_neg(pv_load(m->normal)));
-	if ((!old || !old->count) && m->count) {
-		const PhysV3 at = pv_load(m->points[0].position);
-		const PhysV3 va = pv_add(pv_load(a->velocity), pv_cross(pv_load(a->angular), pv_sub(at, pv_load(a->position))));
-		const PhysV3 vb = pv_add(pv_load(b->velocity), pv_cross(pv_load(b->angular), pv_sub(at, pv_load(b->position))));
-
-		m->hit = pf_max(pv_dot(pv_sub(va, vb), pv_load(m->normal)), 0.0f);
-	}
-	if (!old)
+	if (!m->count)
 		return;
-	for (i = 0; i < m->count; i++) {
-		for (j = 0; j < old->count; j++) {
-			if (m->points[i].id != old->points[j].id || (used & (1u << j)))
-				continue;
-			m->points[i].normal_impulse = old->points[j].normal_impulse;
-			m->points[i].tangent_impulse[0] = old->points[j].tangent_impulse[0];
-			m->points[i].tangent_impulse[1] = old->points[j].tangent_impulse[1];
-			used |= 1u << j;
-			break;
-		}
-	}
+	phys_finish_contact(a, b, ia, ib, flip, old, m);
 }
 
 #endif

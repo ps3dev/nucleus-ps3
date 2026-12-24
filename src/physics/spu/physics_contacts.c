@@ -95,6 +95,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	PhysPair *pairs = (PhysPair *)(out.constraints + 2 * PHYS_OUT_CHUNK);
 	PhysCount counts[PHYS_JOBS_MAX] __attribute__((aligned(16)));
 	PhysCount count __attribute__((aligned(16))) = { 0, 0, 0, 0 };
+	const PhysSoft soft = phys_soft(&f->step);
 	PhysSolverBody sa, sb;
 	uint32_t i, k, total = 0, first, end, base = 0, last_a = ~0u;
 	int sought = 0;
@@ -150,7 +151,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 						phys_solver_body(&bodies[a], &f->step, &sa);
 					last_a = a;
 					phys_solver_body(&bodies[b], &f->step, &sb);
-					phys_constraint(m, &sa, &sb, pf4_load(bodies[a].position), pf4_load(bodies[b].position), &f->step,
+					phys_constraint(m, &sa, &sb, pf4_load(bodies[a].position), pf4_load(bodies[b].position), &soft,
 									&out.constraints[out.which * PHYS_OUT_CHUNK + out.awake++]);
 					count.awake++;
 				}
