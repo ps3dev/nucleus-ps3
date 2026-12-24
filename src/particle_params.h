@@ -35,7 +35,7 @@
 
 #define NUCLEUS_PARTICLE_CHUNK		512		/* particles a job at most */
 #define NUCLEUS_PARTICLE_VERTEX		36		/* bytes of a Vertex */
-#define NUCLEUS_PARTICLE_SCRATCH(count)	((count) * (32 + 4 * NUCLEUS_PARTICLE_VERTEX + 40))
+#define NUCLEUS_PARTICLE_SCRATCH(count)	((count) * (32 + 4 * NUCLEUS_PARTICLE_VERTEX + 60))
 #define NUCLEUS_PARTICLE_PLANES		4		/* collision planes at most */
 #define NUCLEUS_PARTICLE_TIMEOUT	2		/* marsJobFail code: never (no waits); reserved */
 
