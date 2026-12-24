@@ -23,8 +23,8 @@ The library is plain C++17 without exceptions or RTTI.
 ```
 include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
-src/physics/            rigid body physics: its core in plain C, with tests for the PC (make -C
-                        src/physics/tests)
+src/physics/            rigid body physics (include/nucleus/physics): PhysicsWorld over a core in
+                        plain C, with tests for the PC (make -C src/physics/tests)
 shaders/                built-in Cg shaders, compiled offline and linked in
 spu/                    built-in SPU jobs (one MARS job per .c), built with spu-gcc and linked in
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format

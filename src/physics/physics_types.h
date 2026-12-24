@@ -79,7 +79,7 @@ typedef struct PhysManifold {
 	float friction;
 	float restitution;
 	float normal[3];		/* unit, from a to b */
-	uint32_t pad;
+	float hit;				/* how fast they met, if they did not touch the step before; else 0 */
 	PhysPoint points[PHYS_POINTS_MAX];
 } __attribute__((aligned(16))) PhysManifold;
 

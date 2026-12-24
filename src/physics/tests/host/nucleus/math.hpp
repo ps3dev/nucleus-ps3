@@ -1,0 +1,69 @@
+// Stand-in for the engine's, for the tests on the PC: what PhysicsWorld uses of vectormath.
+#ifndef NUCLEUS_MATH_HPP
+#define NUCLEUS_MATH_HPP
+
+#include <math.h>
+
+namespace nucleus {
+
+class Point3;
+
+class Vector3 {
+public:
+	Vector3() = default;
+	explicit Vector3(float s) : x(s), y(s), z(s) {}
+	Vector3(float px, float py, float pz) : x(px), y(py), z(pz) {}
+	explicit Vector3(const Point3 &p);
+	float getX() const { return x; }
+	float getY() const { return y; }
+	float getZ() const { return z; }
+
+private:
+	float x = 0, y = 0, z = 0;
+};
+
+class Point3 {
+public:
+	Point3() = default;
+	explicit Point3(float s) : v(s) {}
+	Point3(float x, float y, float z) : v(x, y, z) {}
+	explicit Point3(const Vector3 &p) : v(p) {}
+	float getX() const { return v.getX(); }
+	float getY() const { return v.getY(); }
+	float getZ() const { return v.getZ(); }
+
+private:
+	Vector3 v;
+};
+
+inline Vector3::Vector3(const Point3 &p) : x(p.getX()), y(p.getY()), z(p.getZ()) {}
+
+class Quat {
+public:
+	Quat() = default;
+	Quat(float px, float py, float pz, float pw) : x(px), y(py), z(pz), w(pw) {}
+	static Quat identity() { return Quat(0, 0, 0, 1); }
+	float getX() const { return x; }
+	float getY() const { return y; }
+	float getZ() const { return z; }
+	float getW() const { return w; }
+
+private:
+	float x = 0, y = 0, z = 0, w = 0;
+};
+
+inline Vector3 normalize(const Vector3 &v)
+{
+	const float s = 1.0f / sqrtf(v.getX() * v.getX() + v.getY() * v.getY() + v.getZ() * v.getZ());
+	return Vector3(v.getX() * s, v.getY() * s, v.getZ() * s);
+}
+
+inline Quat normalize(const Quat &q)
+{
+	const float s = 1.0f / sqrtf(q.getX() * q.getX() + q.getY() * q.getY() + q.getZ() * q.getZ() + q.getW() * q.getW());
+	return Quat(q.getX() * s, q.getY() * s, q.getZ() * s, q.getW() * s);
+}
+
+} // namespace nucleus
+
+#endif

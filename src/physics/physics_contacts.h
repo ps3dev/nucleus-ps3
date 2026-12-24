@@ -368,7 +368,7 @@ static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t i
 	m->friction = sqrtf(a->friction * b->friction);
 	m->restitution = pf_max(a->restitution, b->restitution);
 	m->normal[0] = m->normal[1] = m->normal[2] = 0.0f;
-	m->pad = 0;
+	m->hit = 0.0f;
 
 	/* the higher shape number first */
 	if (a->shape < b->shape) {
@@ -391,6 +391,13 @@ static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t i
 	}
 	if (flip)
 		pv_store(m->normal, pv_neg(pv_load(m->normal)));
+	if ((!old || !old->count) && m->count) {
+		const PhysV3 at = pv_load(m->points[0].position);
+		const PhysV3 va = pv_add(pv_load(a->velocity), pv_cross(pv_load(a->angular), pv_sub(at, pv_load(a->position))));
+		const PhysV3 vb = pv_add(pv_load(b->velocity), pv_cross(pv_load(b->angular), pv_sub(at, pv_load(b->position))));
+
+		m->hit = pf_max(pv_dot(pv_sub(va, vb), pv_load(m->normal)), 0.0f);
+	}
 	if (!old)
 		return;
 	for (i = 0; i < m->count; i++) {
