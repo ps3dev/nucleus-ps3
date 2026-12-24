@@ -185,7 +185,7 @@ private:
 
 /*! \brief SPU jobs, on a libspumars job queue.
 
-A job is a short SPU program (an SPU ELF linked as a MARS job, see <tt>spu/</tt> and the README) run
+A job is a short SPU program (an SPU ELF linked as a MARS job, see \ref guide_spu) run
 once on a set of inputs: its module on an SPU DMAs the inputs into local storage, runs the program,
 and the program DMAs its output back. While one job runs, the module already loads the next.
 
@@ -222,7 +222,7 @@ public:
 
 	Its jobs run while the owner's wait behind a barrier, or when the owner has none. A queue gives
 	an SPU back only once it has no job left to start, whatever the priorities: too much work here
-	delays the Scene's (the README has figures).
+	delays the Scene's (\ref guide_spu has figures).
 
 	\param owner The queue whose context is shared; release this one before it.
 	\param config The queue's settings; at most as many SPUs as the owner has.

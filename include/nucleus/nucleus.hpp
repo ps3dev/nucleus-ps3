@@ -1,17 +1,17 @@
 /*! \file nucleus/nucleus.hpp
 \brief The umbrella header: includes every public header, and holds the reference's main page.
 
-\mainpage nucleus API reference
+\mainpage nucleus documentation
 
 nucleus is a render engine in C++17 for PlayStation 3 homebrew, built on
 <a href="https://ps3dev.github.io/PSL1GHT/">PSL1GHT</a>: a scene renderer on the RSX with forward
 and deferred lighting (on the SPUs too), shadows, post-processing, particles, models with
-animations, rigid body physics and audio. This reference is generated from the public headers in
-<tt>include/nucleus</tt>; the <a href="https://github.com/ps3dev/nucleus-ps3">README</a> covers
-building, the samples and measured times.
+animations, rigid body physics and audio. The guide below explains each part,
+and the reference is generated from the public headers in <tt>include/nucleus</tt>; the <a href="https://github.com/ps3dev/nucleus-ps3">README</a> covers
+building and the samples.
 
 Include <tt>&lt;nucleus/nucleus.hpp&gt;</tt> for everything, or the headers one by one, and link
-<tt>-lnucleus</tt> (the README lists the libraries it needs). Everything is in the namespace
+<tt>-lnucleus</tt> (\ref guide_start lists the libraries it needs). Everything is in the namespace
 \ref nucleus.
 
 \section main_start Where to start
@@ -24,6 +24,23 @@ Include <tt>&lt;nucleus/nucleus.hpp&gt;</tt> for everything, or the headers one 
    what a node draws.
  - \ref nucleus::Material "Material", \ref nucleus::Texture "Texture",
    \ref nucleus::BuiltinShaders "BuiltinShaders": how it looks.
+
+\section main_guide Guide
+
+How each part works, how to use it and what it costs:
+
+ - \subpage guide_start "Writing a game": a complete small game, its build, the frame and the conventions
+ - \subpage guide_renderer "Renderer and input": frames in flight, render targets, GPU timing and faults
+ - \subpage guide_resources "Meshes, shaders and textures": formats, the built-in shaders, the constants the scene fills
+ - \subpage guide_scene "Scenes and materials": nodes, blending, the sky and what reflects it
+ - \subpage guide_lighting "Lighting": the lighting modes, ambient occlusion, shadows, and what each costs
+ - \subpage guide_post "Post-processing": bloom, tone mapping, fog and FXAA
+ - \subpage guide_decals "Decals": marks and relief on surfaces
+ - \subpage guide_particles "Particles": emitters, soft particles and collision
+ - \subpage guide_models "Models": converting glTF files, animation
+ - \subpage guide_spu "SPU jobs": jobs of your own, synchronizing with the GPU, a second queue
+ - \subpage guide_physics "Physics": bodies, ray casts, sleeping, and times on the SPUs and the PPU
+ - \subpage guide_audio "Audio": voices, 3D sound, reverb and music
 
 \section main_examples Examples
 

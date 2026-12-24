@@ -1,0 +1,70 @@
+# Physics {#guide_physics}
+
+Reference: [PhysicsWorld](@ref nucleus::PhysicsWorld), [PhysicsBody](@ref nucleus::PhysicsBody), [PhysicsConfig](@ref nucleus::PhysicsConfig).
+
+`PhysicsWorld` moves rigid bodies: spheres, capsules, boxes and planes that fall, collide, slide, stack and
+come to rest, up to 1024 of them.
+
+```cpp
+SpuJobs jobs, physicsJobs;    jobs.init();  physicsJobs.init(jobs, SpuJobsConfig());
+PhysicsConfig config;         config.jobs = &physicsJobs;   // without: the PPU steps it
+PhysicsWorld world;           world.init(config);
+
+world.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+PhysicsBody crate = PhysicsBody::box(Vector3(0.5f), 200.0f);   // half extents, kg
+crate.position = Point3(0, 5, 0);
+crate.node = node;                               // a SceneNode without a parent: follows the body
+const BodyId id = world.add(crate);
+
+world.step(dt);                                  // in Application::onFixedUpdate
+world.updateNodes(alpha);                        // in Application::onRender, before scene.render()
+for (u32 i = 0; i < world.hitCount(); ++i)       // bodies that met: sounds, damage
+    play(world.hits()[i].position, world.hits()[i].speed);
+
+PhysicsBody man = PhysicsBody::capsule(0.3f, 0.6f, 80.0f);     // radius, half its straight part, kg
+man.upright = true;                              // nothing turns him but the game
+const BodyId player = world.add(man);
+PhysicsRayHit hit;                               // the first body on a line: here the ground below
+if (world.rayCast(world.position(player), below, hit, player)) // ... but for the one asking
+    land(hit.body, hit.position, hit.normal);
+```
+
+- On the SPUs a step runs beside the frame, and the next `step()` takes its result: everything is
+  seen one step later. When the SPUs were too busy to finish it by then, the next one is queued
+  behind it, and its result is seen a step later still (`stats().behind` is 2); `step()` waits
+  only when two are unfinished. Up to 8 jobs, one an SPU, find the pairs of bodies near each other, as many their
+  contact points, and one solves the contacts and moves the bodies. Give the world a queue of
+  its own, as above: on the Scene's it would wait behind the light jobs.
+- Changes (`add()`, `applyImpulse()`, `setTransform()`, ...) take effect at the next `step()`.
+- The same input gives the same result, whatever the number of SPUs. The PPU's differs from the
+  SPUs', which round differently: a stack stands the same, but bodies tumbling over each other
+  end up elsewhere.
+- `rayCast()` is answered at once, by the PPU, for where `position()` says the bodies are. A body
+  that the line starts in is not hit, and none is woken. A line across the scene takes the PPU
+  0.015 ms with 512 bodies and 0.026 ms with 1000.
+- A body of mass 0 is fixed; with a velocity it moves and carries what stands on it.
+- A body slower than `PhysicsConfig::sleepSpeed` for half a second sleeps: it stays where it is
+  and costs little. Whatever comes near wakes it before it is hit, and so do changes to it or to
+  what it touches, a fixed body moving near it, and `setGravity()`. 0: nothing sleeps.
+- SPU time per step in `physics_demo --bench` (debug builds; mean over 8 s, longest), and the
+  PPU's without jobs:
+
+  | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
+  |---|---|---|---|---|
+  | wall, 120 bricks | 322 | 0.4 ms (1.0) | 0.2 ms (0.7) | 1.1 ms (4.0) |
+  | pyramid, 120 boxes | 225 | 0.2 ms (0.7) | 0.1 ms (0.5) | 0.6 ms (2.8) |
+  | rain, 512 boxes and balls | 1271 | 2.7 ms (3.9) | 1.3 ms (2.1) | 8.8 ms (12.6) |
+  | capsules, 512 with boxes and balls | 1388 | 2.6 ms (4.1) | 1.2 ms (2.3) | 6.9 ms (12.3) |
+  | storm, 1000 boxes and balls | 2541 | 6.0 ms (8.3) | 2.6 ms (4.2) | not measured |
+
+  Rain and storm fall asleep only towards the end or after it, and differ a little from build to
+  build in when: compare the longest. With the jobs a step takes the PPU 0.1 to 0.3 ms on average.
+- Beside `DeferredSpu` one SPU for the world's queue is enough (`SpuJobsConfig::spuCount`): five
+  brought nothing in camera_demo's close view, its heaviest. With one, that keeps 60 Hz with 512
+  boxes tumbling (at most 3.9 ms of SPU time a step, 1.7 at rest) and with 24 crates drawn;
+  few steps are late, and the PPU spends 0.2 ms a step. More than one needs PSL1GHT a9b007e or
+  later: before it, a step queued behind an unfinished one could get stuck until the lights were
+  done. `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
+- Not there: triangle meshes, joints, a character controller (steps, slopes). A body moving more
+  than its own size in a step can pass through another.
+- `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.
