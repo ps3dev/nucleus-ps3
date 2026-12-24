@@ -167,11 +167,11 @@ shadows, normal maps, sky reflections, decals and particles; post-processing add
 
 | View | Forward | Deferred | Deferred on the SPUs |
 |---|---|---|---|
-| field (43 lights in view) | 13.8 ms | 9.4 ms | 8.2 ms |
-| row (the start view) | 17.4 ms | 13.7 ms | 9.8 ms |
-| fence (low, under the spots) | 18.5 ms | 17.6 ms | 11.0 ms |
-| overview (from high above) | 11.6 ms | 10.1 ms | 8.3 ms |
-| close (low over the floor, in the cones) | 24.6 ms | 22.5 ms | 13.1 ms |
+| field (43 lights in view) | 13.7 ms | 9.2 ms | 8.0 ms |
+| row (the start view) | 17.2 ms | 13.3 ms | 9.5 ms |
+| fence (low, under the spots) | 18.3 ms | 16.9 ms | 10.8 ms |
+| overview (from high above) | 11.4 ms | 9.9 ms | 8.0 ms |
+| close (low over the floor, in the cones) | 24.3 ms | 21.7 ms | 12.8 ms |
 
 Deferred on the SPUs holds 60 Hz in every view, with ambient occlusion on top. How it is measured, and
 more figures, are in the [lighting guide](https://ps3dev.github.io/nucleus-ps3/guide_lighting.html); 1000 falling

@@ -40,8 +40,8 @@ for the built-in `Lit` shaders, while materials with shaders of their own get it
 light buffer's lights. In `DeferredSpu`, objects much larger than the decals (a floor) pay for that
 only in the screen rectangle around the decals' boxes.
 
-The shader takes 23 fragment cycles on each pixel the box covers. camera_demo's first five decals (scorch
+The shader takes 21 fragment cycles on each pixel the box covers. camera_demo's first five decals (scorch
 marks around the sparks, a ring painted over a cube's edge) cost 0.03 ms (field) to 0.11 ms (fence)
-of GPU time (`SceneStats::gpuDecalsMs`). Relief takes another 27 cycles on those pixels;
+of GPU time (`SceneStats::gpuDecalsMs`). Relief takes another 24–25 cycles on those pixels;
 two cracks and a patch of dents cost about 0.3 ms in all (row view, `DeferredSpu`). Select + Circle toggles them, `--no-decals`
 starts without them, `--no-relief` leaves them flat.
