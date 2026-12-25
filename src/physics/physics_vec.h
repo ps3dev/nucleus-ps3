@@ -115,6 +115,13 @@ static inline uint32_t phys_bits(PhysI4 m)
 #endif
 
 /* the SPU's compiler makes a detour of the plain comparison */
+static inline PhysI4 phys_shift_right(PhysI4 a, int by)
+{
+	const PhysI4 n = { by, by, by, by };
+
+	return a >> n;
+}
+
 static inline PhysI4 phys_above_int(PhysI4 a, PhysI4 b)
 {
 #ifdef __SPU__

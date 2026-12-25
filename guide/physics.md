@@ -47,6 +47,16 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   removed and, on the SPUs, `finish()` was called. A body touches it in one direction at a time, so a
   large box across a sharp ridge may wobble; bodies wider than 15 of its squares touch only every second
   point, or every fourth.
+- `PhysicsBody::groups` says what a body is, in 8 bits that the game gives a meaning, and `ignores`
+  which groups it passes through: a ball and who throws it, or ghosts and walls. One of two bodies
+  ignoring the other is enough. Such pairs are left out where pairs are found, which
+  costs 0.02 ms a step with 1000 bodies. `setGroups()` changes both later, and `rayCast()` can leave out groups too.
+
+  ```cpp
+  constexpr u8 kPlayer = 1, kBalls = 2;           // bits
+  man.groups = kPlayer;
+  ball.groups = kBalls;  ball.ignores = kPlayer;
+  ```
 - A body of mass 0 is fixed; with a velocity it moves and carries what stands on it.
 - A body slower than `PhysicsConfig::sleepSpeed` for half a second sleeps: it stays where it is
   and costs little. Whatever comes near wakes it before it is hit, and so do changes to it or to
@@ -83,8 +93,7 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 - A character is an upright capsule without friction whose velocity the game sets each step.
   `samples/crate_game/source/round.cpp` has one that walks up and down hills, stands still on slopes
   and jumps: a ray finds the ground below, and the velocity goes along it.
-- Not there: triangle meshes, joints, a ready character controller. Every body meets every other: a ball
-  must start clear of who throws it. Nothing but `angularDamping` slows a rolling ball. A body
+- Not there: triangle meshes, joints, a ready character controller. Nothing but `angularDamping` slows a rolling ball. A body
   moving more than its own size in a step can pass through another: crate_game throws balls 0.5 m
   wide at 27 m/s at most, 0.45 m a step.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

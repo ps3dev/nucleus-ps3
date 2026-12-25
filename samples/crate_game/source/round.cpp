@@ -14,6 +14,7 @@ constexpr f32 kAirPush = 8.0f;		// m/s2, to steer a jump
 constexpr f32 kSteepest = 0.7f;		// cosine: the player slides down what is steeper
 constexpr f32 kTurn = 2.6f;			// rad/s
 constexpr f32 kLookUp = 1.2f, kLookDown = -1.0f;
+constexpr u8 kPlayerGroup = 1;		// what balls pass through
 constexpr u32 kFewestBalls = 20, kFewerBalls = 4;	// a round
 constexpr u32 kCratePoints = 10, kBallPoints = 50;
 
@@ -58,6 +59,7 @@ Result Round::init(const HeightField &field, SpuJobs *jobs, const Nodes &nodes)
 	player.upright = true;
 	player.friction = 0.0f;		// walk() stops it
 	player.node = nodes.player;
+	player.groups = kPlayerGroup;
 	player.user = tag(Thing::Player);
 	player_ = world_.add(player);
 	return all && player_ != kNoBody ? Result::Ok : Result::ErrOutOfMemory;
@@ -212,11 +214,10 @@ void Round::throwBall()
 	const f32 cp = cosf(pitch_);
 	const Vector3 ahead(-sinf(yaw_), 0.0f, -cosf(yaw_));
 	const Vector3 look = ahead * cp + Vector3(0.0f, sinf(pitch_), 0.0f);
-	// It starts on the line of sight, or it would not go where the cross on the screen is, and clear
-	// of the player, whatever they look at: it would hit them.
-	const f32 apart = (kRadius + kBallRadius + 0.05f) / fmaxf(cp, 0.6f);
+	// It starts on the line of sight, or it would not go where the cross on the screen is: partly
+	// inside the player, whom balls pass through.
 	const Point3 eyes = world_.position(player_) + Vector3(0.0f, kEyes, 0.0f);
-	const Point3 from = eyes + look * apart;
+	const Point3 from = eyes + look * 0.6f;
 	PhysicsRayHit hit;
 	if (world_.rayCast(eyes, from + look * kBallRadius, hit, player_))
 		return;		// right in front of something
@@ -228,6 +229,7 @@ void Round::throwBall()
 	b.linearDamping = 0.1f;
 	b.angularDamping = 0.7f;	// or it would roll on and on
 	b.node = nodes_.balls[ballsThrown_];
+	b.ignores = kPlayerGroup;
 	b.user = tag(Thing::Ball);
 	const BodyId id = world_.add(b);
 	if (id == kNoBody)

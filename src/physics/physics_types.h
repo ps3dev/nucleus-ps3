@@ -66,11 +66,15 @@ typedef struct PhysPose {
 #define PHYS_BODY_FRESH		2	/* added since the last step: takes nothing over from its slot's last body */
 #define PHYS_BODY_PLACED	4	/* put somewhere else since the last step */
 #define PHYS_BODY_ASLEEP	8
+/* the upper half: the groups a body is in, and those it ignores. Two bodies pass through each other
+ * if one ignores a group of the other */
+#define PHYS_BODY_FILTER_SHIFT			16
+#define PHYS_BODY_FILTER(groups, ignores)	((uint32_t)(groups) << 16 | (uint32_t)(ignores) << 24)
 
 /* a body's bounds, grown by the contact margin */
 typedef struct PhysBounds {
 	float min[3];
-	uint32_t movable;		/* PHYS_BOUNDS_* */
+	uint32_t movable;		/* PHYS_BOUNDS_*, and the body's filter: groups, ignored groups << 8 */
 	float max[3];
 } PhysBounds;
 
@@ -85,8 +89,8 @@ typedef struct PhysBounds4 {
 } PhysBounds4;
 
 #define PHYS_BOUNDS_NONE	0	/* a free slot: overlaps nothing */
-#define PHYS_BOUNDS_FIXED	1	/* overlaps only movable bodies */
-#define PHYS_BOUNDS_MOVABLE	2
+#define PHYS_BOUNDS_FIXED	0x10000	/* overlaps only movable bodies */
+#define PHYS_BOUNDS_MOVABLE	0x20000
 
 /* two bodies whose bounds overlap, a < b */
 typedef struct PhysPair {

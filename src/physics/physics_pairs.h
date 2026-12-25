@@ -27,7 +27,8 @@ static inline void phys_bounds(const PhysBody *body, PhysBounds *out)
 		pv_store(out->max, p);
 		return;
 	}
-	out->movable = body->inv_mass > 0.0f ? PHYS_BOUNDS_MOVABLE : PHYS_BOUNDS_FIXED;
+	out->movable = body->flags >> PHYS_BODY_FILTER_SHIFT;
+	out->movable |= body->inv_mass > 0.0f ? PHYS_BOUNDS_MOVABLE : PHYS_BOUNDS_FIXED;
 	if (body->shape == PHYS_PLANE) {
 		/* everywhere, but for the side of a plane along an axis that nothing solid is on */
 		const PhysV3 n = pv_load(body->size);
@@ -97,11 +98,11 @@ static inline uint32_t phys_find_pairs(const PhysBounds4 *bounds, uint32_t count
 	for (i = first; i < first + rows && i + 1 < count; i++) {
 		const PhysBounds4 *a = &bounds[i / 4], *b = &bounds[(i + 1) / 4];
 		const uint32_t lane = i % 4;
-		const int32_t kind = a->movable[lane];
+		const int32_t kind = a->movable[lane], groups = kind & 0xff, ignores = kind >> 8 & 0xff;
 		const PhysF4 min0 = pf4(a->min[0][lane]), min1 = pf4(a->min[1][lane]), min2 = pf4(a->min[2][lane]);
 		const PhysF4 max0 = pf4(a->max[0][lane]), max1 = pf4(a->max[1][lane]), max2 = pf4(a->max[2][lane]);
 		/* a movable one with a movable or fixed one, a fixed one with a movable one */
-		const int32_t over = PHYS_BOUNDS_MOVABLE - kind;
+		const int32_t over = (PHYS_BOUNDS_MOVABLE - (kind & ~0xffff)) | 0xffff;
 		const PhysI4 above = { over, over, over, over };
 		uint32_t mine = 15u >> ((i + 1) % 4);	/* the lanes after i */
 
@@ -113,6 +114,12 @@ static inline uint32_t phys_find_pairs(const PhysBounds4 *bounds, uint32_t count
 								 pf4_above(min2, b->max[2]) | pf4_above(b->min[2], max2);
 			uint32_t bits = phys_bits(phys_above_int(b->movable, above) & ~apart) & mine;
 
+			if (__builtin_expect(bits != 0 && (groups | ignores) != 0, 0)) {
+				const PhysI4 is = { groups, groups, groups, groups }, shuns = { ignores, ignores, ignores, ignores };
+				const PhysI4 none = { 0, 0, 0, 0 };
+
+				bits &= ~phys_bits(phys_above_int((b->movable & shuns) | (phys_shift_right(b->movable, 8) & is), none));
+			}
 			while (__builtin_expect(bits != 0, 0)) {
 				const uint32_t at = (uint32_t)__builtin_clz(bits) - 28;
 

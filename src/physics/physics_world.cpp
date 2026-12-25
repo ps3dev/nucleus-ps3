@@ -288,7 +288,7 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	PhysBody &b = added_[index];
 	memset(&b, 0, sizeof(b));
 	b.shape = ground ? PHYS_GROUND : plane ? PHYS_PLANE : sphere ? PHYS_SPHERE : capsule ? PHYS_CAPSULE : PHYS_BOX;
-	b.flags = PHYS_BODY_ACTIVE | PHYS_BODY_FRESH;
+	b.flags = PHYS_BODY_ACTIVE | PHYS_BODY_FRESH | PHYS_BODY_FILTER(body.groups, body.ignores);
 	memcpy(b.size, size, sizeof(size));
 	store(b.rotation, normalize(body.rotation));
 	store(b.velocity, body.velocity);
@@ -386,6 +386,17 @@ void PhysicsWorld::setTransform(BodyId id, const Point3 &position, const Quat &r
 	touched_ = true;
 }
 
+void PhysicsWorld::setGroups(BodyId id, u8 groups, u8 ignores)
+{
+	PhysChange *c = change(id, PHYS_FILTER);
+	if (!c)
+		return;
+	c->filter = PHYS_BODY_FILTER(groups, ignores);
+	PhysBody &b = added_[c->index];		// where rayCast() reads them
+	b.flags = (b.flags & ((1u << PHYS_BODY_FILTER_SHIFT) - 1)) | c->filter;
+	touched_ = true;
+}
+
 void PhysicsWorld::setVelocity(BodyId id, const Vector3 &velocity)
 {
 	if (PhysChange *c = change(id, PHYS_VELOCITY))
@@ -476,7 +487,7 @@ void PhysicsWorld::placeSphere(u32 index)
 	s.z[index % 4] = p[2];
 }
 
-bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore) const
+bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore, u8 ignoredGroups) const
 {
 	f32 a[3], b[3];
 	store(a, Vector3(from));
@@ -486,6 +497,7 @@ bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &
 		return false;
 
 	const s32 without = find(ignore);
+	const u32 passes = PHYS_BODY_FILTER(ignoredGroups, 0);
 	s32 found = -1;
 	f32 most = 1.0f;
 	PhysV3 normal = pv3(0.0f, 0.0f, 0.0f);
@@ -495,7 +507,8 @@ bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &
 			bits &= ~(8u >> lane);
 			f32 t;
 			PhysV3 n = normal;
-			if (k != without && phys_ray_body(&ray, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n)) {
+			if (k != without && !(added_[k].flags & passes) &&
+				phys_ray_body(&ray, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n)) {
 				found = k;
 				most = t;
 				normal = n;

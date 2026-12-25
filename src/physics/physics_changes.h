@@ -26,12 +26,14 @@ static inline void phys_capsule_inertia(float *inv, float r, float half, float m
 #define PHYS_ANGULAR		4
 #define PHYS_IMPULSE		5
 #define PHYS_IMPULSE_AT		6	/* v + 4: the point */
+#define PHYS_FILTER			7	/* filter */
 
 typedef struct PhysChange {
 	uint32_t change;		/* PHYS_ADD, ... */
 	uint32_t index;			/* the body's */
 	float v[8];
-	uint32_t pad[2];
+	uint32_t filter;		/* PHYS_BODY_FILTER */
+	uint32_t pad;
 } __attribute__((aligned(16))) PhysChange;
 
 PHYS_STATIC_ASSERT(sizeof(PhysChange) == 48, "PhysChange is DMAed: keep its size");
@@ -54,6 +56,10 @@ static inline void phys_change(PhysBody *b, const PhysChange *c)
 			pv_store(b->position, v);
 			memcpy(b->rotation, c->v + 4, sizeof(b->rotation));
 		}
+		break;
+	case PHYS_FILTER:
+		/* as if it was placed: what it held wakes and falls */
+		b->flags = (b->flags & ((1u << PHYS_BODY_FILTER_SHIFT) - 1)) | c->filter | PHYS_BODY_PLACED;
 		break;
 	case PHYS_VELOCITY:
 		if (b->shape < PHYS_PLANE)

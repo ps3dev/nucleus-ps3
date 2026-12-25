@@ -600,7 +600,7 @@ static int test_pair_ranges(void)
 	int failed = 0, i;
 	static PhysPair part[MAX_PAIRS];
 	static PhysBounds each[MAX_BODIES];
-	int k, m = 0;
+	int k, m = 0, ignored = 0;
 	uint32_t all, n = 0, first;
 
 	reset();
@@ -612,6 +612,8 @@ static int test_pair_ranges(void)
 		add_sphere(pv3(6 * rnd2(), 3 * rnd(), 6 * rnd2()), 0.4f, 1.0f);
 	bodies[50].flags = 0;
 	bodies[60].inv_mass = 0.0f;
+	for (i = 100; i < (int)body_count; i++)		/* some in one or two groups, some ignoring one or two */
+		bodies[i].flags |= PHYS_BODY_FILTER(i % 2 ? 0 : 1 << i / 2 % 8 | 128 >> i / 16 % 8, i % 3 ? 0 : 1 << i / 3 % 8 | 1 << i / 24 % 8);
 	memset(work.bounds, 0x7f, PHYS_BOUNDS4(MAX_BODIES) * sizeof(PhysBounds4));	/* what was there does not matter */
 	for (i = 0; i < (int)body_count; i++) {
 		phys_bounds(&bodies[i], &each[i]);
@@ -625,16 +627,22 @@ static int test_pair_ranges(void)
 	for (i = 0; i < (int)body_count; i++)
 		for (k = i + 1; k < (int)body_count; k++) {
 			const PhysBounds *a = &each[i], *b = &each[k];
-			int j, apart = !a->movable || !b->movable || a->movable + b->movable < 3;
+			const uint32_t fa = bodies[i].flags >> 16, fb = bodies[k].flags >> 16;
+			int j, apart = !(bodies[i].flags & 1) || !(bodies[k].flags & 1) || bodies[i].inv_mass + bodies[k].inv_mass <= 0.0f;
 
 			for (j = 0; j < 3; j++)
 				apart |= a->min[j] > b->max[j] || b->min[j] > a->max[j];
 			if (apart)
 				continue;
+			if ((fa & 255 & fb >> 8) || (fb & 255 & fa >> 8)) {
+				ignored++;
+				continue;
+			}
 			CHECK(m < (int)all && work.pairs[m].a == i && work.pairs[m].b == k, "%d %d is not pair %d", i, k, m);
 			m++;
 		}
-	CHECK(m == (int)all && all > 500, "%d and %u", m, all);
+	INFO("%d ignored", ignored);
+	CHECK(m == (int)all && all > 400 && ignored > 20, "%d and %u, %d ignored", m, all, ignored);
 	CHECK(all == n && !memcmp(part, work.pairs, n * sizeof(PhysPair)), "%u and %u", all, n);
 	for (i = 0; i < (int)n; i++)
 		CHECK(part[i].a != 50 && part[i].b != 50 && !(part[i].a == 1 && part[i].b == 2) && part[i].a < part[i].b,

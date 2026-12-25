@@ -720,6 +720,53 @@ void testGround()
 	CHECK(w.position(ids[0]).getY() < 5.0f);	// nothing holds it now
 }
 
+// Bodies that ignore a group pass through its bodies, and only through those.
+void testGroups()
+{
+	constexpr u8 kPlayer = 1, kBall = 2;
+	PhysicsWorld w;
+	CHECK(ok(init(w)));
+	w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	PhysicsBody b = PhysicsBody::box(Vector3(1.0f, 0.5f, 1.0f), 0.0f);
+	b.position = Point3(0, 3, 0);
+	b.groups = kPlayer;
+	const BodyId shelf = w.add(b);
+	BodyId balls[4];
+	for (u32 i = 0; i < 4; ++i) {	// 0 passes through the shelf, 1 and 2 stay on it, 3 is in its group: that means nothing
+		b = PhysicsBody::sphere(0.2f, 1.0f);
+		b.position = Point3(i % 2 ? 0.5f : -0.5f, 4, i / 2 ? 0.5f : -0.5f);
+		b.groups = i == 3 ? kPlayer : kBall;
+		b.ignores = i == 0 ? kPlayer : i == 1 ? 128 : 0;
+		balls[i] = w.add(b);
+	}
+	u32 hits = 0;
+	for (int i = 0; i < 180; ++i) {
+		step(w);
+		for (u32 k = 0; k < w.hitCount(); ++k)
+			hits += w.hits()[k].a == balls[0] || w.hits()[k].b == balls[0];
+	}
+	CHECK(near(w.position(balls[0]).getY(), 0.2f, 0.01f) && hits == 1);	// the floor
+	for (u32 i = 1; i < 4; ++i)
+		CHECK(near(w.position(balls[i]).getY(), 3.7f, 0.01f) && w.asleep(balls[i]));
+
+	PhysicsRayHit hit;
+	const Point3 above(0, 9, 0), below(0, -9, 0);
+	CHECK(w.rayCast(above, below, hit) && hit.body == shelf);
+	CHECK(w.rayCast(above, below, hit, kNoBody, kBall) && hit.body == shelf);
+	CHECK(w.rayCast(above, below, hit, kNoBody, kPlayer | kBall) && near(hit.position.getY(), 0.0f));
+
+	// The shelf lets the balls through: those asleep on it wake and fall. Later it holds again.
+	w.setGroups(shelf, kPlayer, kBall);
+	run(w, 90);
+	CHECK(near(w.position(balls[1]).getY(), 0.2f, 0.01f) && near(w.position(balls[2]).getY(), 0.2f, 0.01f));
+	CHECK(near(w.position(balls[3]).getY(), 3.7f, 0.01f));
+	w.setGroups(shelf, 0, 0);
+	CHECK(w.rayCast(above, below, hit, kNoBody, kPlayer) && hit.body == shelf);
+	w.setTransform(balls[1], Point3(0, 4, 0), Quat::identity());
+	run(w, 120);
+	CHECK(near(w.position(balls[1]).getY(), 3.7f, 0.01f));
+}
+
 } // namespace
 
 int main()
@@ -732,7 +779,7 @@ int main()
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
 		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
-		{"lines", testRays}, {"upright", testUpright}, {"ground", testGround},
+		{"lines", testRays}, {"upright", testUpright}, {"ground", testGround}, {"groups", testGroups},
 	};
 	int failures = 0, count = 0;
 	jobs.init();

@@ -66,6 +66,14 @@ struct PhysicsBody {
 	f32 angularDamping = 0.05f;
 	f32 gravityScale = 1.0f;	/*!< \brief Times the world's gravity. */
 	bool upright = false;		/*!< \brief Nothing turns it but the game: for characters. */
+	/*! \brief What it is: a bit for each of the game's 8 groups that it is in, 0: none.
+	The game says what a bit stands for, such as 1 the player, 2 balls.
+	*/
+	u8 groups = 0;
+	/*! \brief The groups that it passes through, their bits: a ball and who throws it, say.
+	It is enough that one of two bodies ignores the other. They do not touch, wake or hit each other.
+	*/
+	u8 ignores = 0;
 	/*! \brief Optional: a node without a parent that follows the body; not owned. */
 	SceneNode *node = nullptr;
 	void *user = nullptr;	/*!< \brief Anything of the game's (PhysicsWorld::user). */
@@ -296,6 +304,17 @@ public:
 	*/
 	void applyImpulse(BodyId id, const Vector3 &impulse, const Point3 &point);
 
+	/*! \brief Changes what a body is and what it passes through.
+
+	What rested on it wakes. Bodies that lie in each other when they no longer pass through each other
+	are pushed apart.
+
+	\param id The body.
+	\param groups Its groups (PhysicsBody::groups).
+	\param ignores The groups it passes through (PhysicsBody::ignores).
+	*/
+	void setGroups(BodyId id, u8 groups, u8 ignores);
+
 	/*! \brief Changes the gravity.
 
 	\param gravity Metres per second squared.
@@ -361,9 +380,11 @@ public:
 	\param to The line's end.
 	\param hit Receives what was hit.
 	\param ignore A body that is not hit either (the one asking, say).
+	\param ignoredGroups Groups whose bodies are not hit either, their bits (PhysicsBody::groups).
 	\return False when nothing is in the way.
 	*/
-	bool rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore = kNoBody) const;
+	bool rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore = kNoBody,
+				 u8 ignoredGroups = 0) const;
 
 	/*! \brief Moves everything by a step.
 
