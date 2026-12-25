@@ -29,7 +29,7 @@ include $(PSL1GHT)/ppu_rules
 
 TARGET		:=	libnucleus
 BUILD		:=	build
-SOURCES		:=	src src/physics src/terrain
+SOURCES		:=	src src/animation src/physics src/terrain
 SHADERS		:=	shaders
 FONTS		:=	src/fonts
 SPUJOBS		:=	spu src/physics/spu

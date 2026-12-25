@@ -28,6 +28,8 @@ The library is plain C++17 without exceptions or RTTI.
 ```
 include/nucleus/        public headers; nucleus.hpp includes them all
 src/                    engine sources
+src/animation/          playing and mixing a model's animations, with tests for the PC (make -C
+                        src/animation/tests)
 src/physics/            rigid body physics (include/nucleus/physics): PhysicsWorld over a core in
                         plain C, its SPU jobs (spu/), and tests of all of it for the PC (make -j -C
                         src/physics/tests)

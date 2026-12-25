@@ -252,6 +252,18 @@ public:
 	*/
 	void applyAnimation(u32 animation, f32 time, SceneNode *const *nodes) const;
 
+	/*! \brief Moves an instance towards a pose: mixes an animation's values into the transforms the
+	nodes have.
+
+	Rotations take the shorter way round. AnimationPlayer mixes its animations with it.
+
+	\param animation The animation's index.
+	\param time Seconds, clamped to 0 .. animationDuration().
+	\param weight The animation's share: 0 changes nothing, 1 is applyAnimation().
+	\param nodes The instance's scene nodes, nodeCount() entries, as instantiate() fills them.
+	*/
+	void blendAnimation(u32 animation, f32 time, f32 weight, SceneNode *const *nodes) const;
+
 private:
 	struct Node {
 		s32 parent;
@@ -268,10 +280,15 @@ private:
 		u32 firstChannel;
 		u32 channelCount;
 	};
+	static constexpr u8 kPathTranslation = 0;
+	static constexpr u8 kPathRotation = 1;
+	static constexpr u8 kPathScale = 2;
+	static constexpr u8 kInterpolationStep = 1;
+	static constexpr u32 channelComponents(u8 path) { return path == kPathRotation ? 4 : 3; }
 	struct Channel {
 		u32 node;
-		u8 path;			// 0 translation, 1 rotation, 2 scale
-		u8 interpolation;	// 0 linear, 1 step
+		u8 path;			// kPathTranslation ...
+		u8 interpolation;	// 0 linear, kInterpolationStep
 		u32 keyCount;
 		const f32 *times;	// keyCount ascending times, then the values, in keys_
 		const f32 *values;	// keyCount x 3 (rotations: x 4)

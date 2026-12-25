@@ -96,13 +96,6 @@ struct FileChannel {
 };
 static_assert(sizeof(FileChannel) == kChannelSize, "nmdl channel");
 
-constexpr u8 kPathTranslation = 0;
-constexpr u8 kPathRotation = 1;
-constexpr u8 kPathScale = 2;
-constexpr u8 kInterpolationStep = 1;
-
-u32 channelComponents(u8 path) { return path == kPathRotation ? 4 : 3; }
-
 struct FileMesh {
 	u32 material;
 	u32 vertexCount;
@@ -497,53 +490,6 @@ s32 Model::findAnimation(const char *name) const
 			return static_cast<s32>(i);
 	}
 	return -1;
-}
-
-void Model::applyAnimation(u32 animation, f32 time, SceneNode *const *nodes) const
-{
-	if (animation >= animationCount_ || !nodes)
-		return;
-	const Animation &a = animations_[animation];
-	for (u32 i = a.firstChannel; i < a.firstChannel + a.channelCount; ++i) {
-		const Channel &c = channels_[i];
-		SceneNode *node = nodes[c.node];
-		if (!node)
-			continue;
-		const u32 n = channelComponents(c.path);
-		// The keys around time: k0 = the last key at or before it, k1 the one after.
-		u32 k0 = 0, k1 = 0;
-		f32 f = 0.0f;
-		if (time >= c.times[c.keyCount - 1]) {
-			k0 = k1 = c.keyCount - 1;
-		} else if (time > c.times[0]) {
-			u32 lo = 0, hi = c.keyCount - 1;	// times[lo] <= time < times[hi]
-			while (hi - lo > 1) {
-				const u32 mid = (lo + hi) / 2;
-				if (c.times[mid] <= time)
-					lo = mid;
-				else
-					hi = mid;
-			}
-			k0 = lo;
-			k1 = c.interpolation == kInterpolationStep ? lo : hi;
-			const f32 span = c.times[hi] - c.times[lo];
-			f = span > 0.0f ? (time - c.times[lo]) / span : 0.0f;
-		}
-		const f32 *v0 = c.values + k0 * n;
-		const f32 *v1 = c.values + k1 * n;
-		if (c.path == kPathRotation) {
-			const Quat q0(v0[0], v0[1], v0[2], v0[3]);
-			const Quat q1(v1[0], v1[1], v1[2], v1[3]);
-			node->setRotation(k0 == k1 ? q0 : slerp(f, q0, q1));	// setRotation normalizes
-			continue;
-		}
-		const Vector3 p0(v0[0], v0[1], v0[2]);
-		const Vector3 value = k0 == k1 ? p0 : lerp(f, p0, Vector3(v1[0], v1[1], v1[2]));
-		if (c.path == kPathTranslation)
-			node->setPosition(value);
-		else
-			node->setScale(value);
-	}
 }
 
 SceneNode *Model::instantiate(Scene &scene, SceneNode *parent, SceneNode **nodes) const

@@ -59,6 +59,15 @@ public:
 	static Matrix4 identity() { return Matrix4(); }
 };
 
+// Only so that material.hpp compiles (src/animation/tests).
+class Vector4 {
+public:
+	Vector4(float px, float py, float pz, float pw) : v(px, py, pz, pw) {}
+
+private:
+	Quat v;
+};
+
 inline Vector3 operator+(const Vector3 &a, const Vector3 &b) { return Vector3(a.getX() + b.getX(), a.getY() + b.getY(), a.getZ() + b.getZ()); }
 inline Vector3 operator*(const Vector3 &a, float s) { return Vector3(a.getX() * s, a.getY() * s, a.getZ() * s); }
 inline Vector3 operator-(const Vector3 &a) { return a * -1.0f; }
@@ -87,6 +96,23 @@ inline Quat normalize(const Quat &q)
 {
 	const float s = 1.0f / sqrtf(q.getX() * q.getX() + q.getY() * q.getY() + q.getZ() * q.getZ() + q.getW() * q.getW());
 	return Quat(q.getX() * s, q.getY() * s, q.getZ() * s, q.getW() * s);
+}
+
+// For src/animation/tests; as vectormath's, the shorter way round.
+inline Vector3 lerp(float t, const Vector3 &a, const Vector3 &b) { return a + (b - a) * t; }
+inline Quat slerp(float t, const Quat &a, const Quat &b)
+{
+	float cosine = a.getX() * b.getX() + a.getY() * b.getY() + a.getZ() * b.getZ() + a.getW() * b.getW();
+	const float sign = cosine < 0.0f ? -1.0f : 1.0f;
+	cosine *= sign;
+	float s = 1.0f - t, e = t;
+	if (cosine < 0.999f) {
+		const float angle = acosf(cosine);
+		s = sinf(s * angle) / sinf(angle);
+		e = sinf(e * angle) / sinf(angle);
+	}
+	s *= sign;
+	return Quat(a.getX() * s + b.getX() * e, a.getY() * s + b.getY() * e, a.getZ() * s + b.getZ() * e, a.getW() * s + b.getW() * e);
 }
 
 } // namespace nucleus
