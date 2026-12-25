@@ -1,0 +1,560 @@
+// crate_game — a small game on a landscape: knock every crate off the six platforms before the balls
+// run out. A won round leads to the next, with fewer balls.
+//
+//   Left stick: walk        Right stick: look around
+//   R1 (or R2): throw; the longer it is held, the harder
+//   Cross: jump             Triangle: begin anew          Start: quit
+//   Select: times on screen (debug builds, make DEBUG=1)
+//
+// Arguments:
+//   --demo: the game plays by itself, for two rounds, prints a "crate_game:" line every ten
+//   seconds, and quits. In debug builds it also writes pictures to <dir>crate-game-<n>.png.
+//   <a number>: seconds after which the demo ends at the latest
+//   <dir>: where to, with a trailing slash (default /host_root/tmp/)
+//
+// round.cpp has the rules and the physics, landscape.cpp the hills, content.cpp the textures and
+// sounds. Here are the picture, the sound and the pad.
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <sys/process.h>
+
+#include <nucleus/nucleus.hpp>
+
+#include "autopilot.hpp"
+#include "content.hpp"
+#include "png.hpp"
+#include "round.hpp"
+
+SYS_PROCESS_PARAM(1001, 0x100000);
+
+namespace crates {
+
+namespace {
+
+constexpr u32 kMarks = 24;		// on the ground: the oldest goes for a new one
+constexpr u32 kPuffs = 4;		// clouds of dust at a time
+constexpr f32 kPuffTime = 0.05f;	// how long one takes to rise
+constexpr u32 kDemoRounds = 2;
+
+class CrateGame : public Application {
+public:
+	void setDemo() { demo_ = true; }
+	void setSeconds(u32 seconds) { lastStep_ = seconds * 60; }
+	void setDir(const char *dir) { dir_ = dir; }
+
+protected:
+	Result onInit() override
+	{
+		Result r = BuiltinShaders::load(lit_, BuiltinShaders::Id::Lit);
+		if (ok(r)) r = BuiltinShaders::load(litGround_, BuiltinShaders::Id::LitGround);
+		if (ok(r)) r = BuiltinShaders::load(unlitSoft_, BuiltinShaders::Id::UnlitSoft);
+		if (ok(r)) r = createHills(field_);
+		if (ok(r)) r = terrain_.create(field_);
+		if (ok(r)) r = createGround(grass_, Color(0.16f, 0.3f, 0.08f), Color(0.42f, 0.52f, 0.2f), 0.6f);
+		if (ok(r)) r = createGround(rock_, Color(0.3f, 0.29f, 0.28f), Color(0.62f, 0.6f, 0.56f), 0.3f);
+		if (ok(r)) r = createGround(sand_, Color(0.62f, 0.52f, 0.34f), Color(0.78f, 0.68f, 0.47f), 0.8f);
+		if (ok(r)) r = createGround(earth_, Color(0.26f, 0.18f, 0.1f), Color(0.46f, 0.34f, 0.22f), 0.5f);
+		if (ok(r)) r = createWeights(weights_, field_);
+		if (ok(r)) r = createCrateSide(crateSide_);
+		if (ok(r)) r = createStone(stone_);
+		if (ok(r)) r = Textures::createParticle(spot_, 64, 0.2f);
+		if (ok(r)) r = Primitives::createCube(cube_, 1.0f);
+		if (ok(r)) r = Primitives::createSphere(sphere_, kBallRadius, 20, 12);
+		if (ok(r)) r = scene_.init(320, 320);
+		if (ok(r)) r = scene_.initShadows(renderer());
+		if (ok(r)) r = jobs_.init();
+		if (ok(r)) r = physicsJobs_.init(jobs_, SpuJobsConfig());
+		if (ok(r)) r = createMaterials();
+		if (ok(r)) r = createPuffs();
+		if (ok(r)) r = createNodes();
+		if (!ok(r))
+			return r;
+		createSounds();
+
+		Lighting &lighting = scene_.lighting();
+		lighting.ambient = Color(0.44f, 0.49f, 0.56f);
+		lighting.ambientGround = Color(0.36f, 0.33f, 0.27f);
+		DirectionalLight &sun = lighting.directional;
+		sun.direction = Vector3(-0.55f, -0.7f, -0.45f);
+		sun.color = Color(1.0f, 0.95f, 0.85f);
+		sun.castShadows = true;
+		sun.shadowDistance = 60.0f;	// farther than most throws
+		Textures::SkyDesc sky;
+		sky.sunDirection[0] = 0.55f;
+		sky.sunDirection[1] = 0.7f;
+		sky.sunDirection[2] = 0.45f;
+		sky.zenith = Color(0.22f, 0.42f, 0.78f);
+		sky.horizon = Color(0.72f, 0.82f, 0.92f);
+		sky.halfFloat = false;		// there is no bloom that would need more
+		r = Textures::createSky(sky_, 128, sky);
+		if (!ok(r))
+			return r;
+		scene_.setSky(&sky_);
+
+		camera_.setPerspective(degToRad(65.0f), renderer().aspectRatio(), 0.1f, 400.0f);
+		const Round::Nodes nodes = {crateNodes_, ballNodes_, playerNode_};
+		r = round_.init(field_, &physicsJobs_, nodes);
+		if (!ok(r))
+			return r;
+		return begin() ? Result::Ok : Result::ErrOutOfMemory;
+	}
+
+	void onFixedUpdate(f32 dt) override
+	{
+		if (demo_)
+			controls_ = autopilot_.play(round_, dt);
+		const u32 thrown = round_.ballsThrown();
+		const Phase before = round_.phase();
+		round_.step(dt, controls_);
+		controls_.jump = false;		// once a press, however many steps the frame has
+
+		if (round_.ballsThrown() != thrown) {
+			SceneNode *ball = ballNodes_[thrown];
+			ball->setPosition(Vector3(round_.ballPosition(thrown)));
+			ball->setVisible(true);
+			PlayParams params;
+			params.volume = 0.5f + 0.4f * round_.charge();
+			play(throw_, params);
+		}
+		for (u32 i = 0; i < round_.crateCount(); ++i)
+			if (round_.crateDown(i))
+				crateNodes_[i]->setRenderable(&cube_, &downMaterial_);
+		for (u32 i = 0; i < round_.hitCount(); ++i)
+			showHit(round_.hits()[i]);
+		walkSound();
+		if (round_.phase() != before) {
+			sincePhase_ = 0.0f;
+			play(round_.phase() == Phase::Won ? wonTune_ : lostTune_, PlayParams());
+		}
+		sincePhase_ += dt;
+		if (demo_)
+			demoStep();
+	}
+
+	void onUpdate(f32 dt) override
+	{
+#ifdef NUCLEUS_DEBUG
+		if (picture_) {			// of the frame before: one that is being drawn can't be read
+			picture_ = false;
+			screenshot();
+			timed_ = false;		// the next frame's times count that too
+		} else if (!timed_) {
+			timed_ = true;
+		} else if (demo_) {
+			mostGpuMs_ = fmaxf(mostGpuMs_, renderer().gpuFrameMs());
+			mostCpuMs_ = fmaxf(mostCpuMs_, cpuMs());
+		}
+#endif
+		Input &in = input();
+		if (in.pressed(BtnStart))
+			quit();
+		if (in.pressed(BtnTriangle) && !begin())
+			quit();
+		if (!demo_) {
+			const Stick walk = in.leftStick(), look = in.rightStick();
+			controls_.right = walk.x;
+			controls_.forward = walk.y;
+			controls_.turn = look.x * fabsf(look.x);	// finer near the middle: to aim
+			controls_.tilt = look.y * fabsf(look.y);
+			controls_.aim = in.held(BtnR1 | BtnR2);
+			controls_.jump |= in.pressed(BtnCross);
+		}
+		for (Puff &p : puffs_) {
+			p.left -= dt;
+			if (p.left <= 0.0f)
+				p.system.emitter().rate = 0.0f;
+			p.system.update(dt);
+		}
+		if (audio_.ready())
+			audio_.update(camera_);
+	}
+
+	void onRender(f32 alpha) override
+	{
+		round_.world().updateNodes(alpha);
+		camera_.setPosition(Point3(playerNode_->position()) + Vector3(0.0f, kEyes, 0.0f));
+		camera_.setOrientation(Quat::rotationY(round_.yaw()) * Quat::rotationX(round_.pitch()));
+		scene_.render(renderer(), camera_);
+		drawText();
+	}
+
+	void onShutdown() override
+	{
+		audio_.release();	// stops the voices: then the sounds may go
+		for (Sound *s : {&thud_, &knock_, &throw_, &step_, &wonTune_, &lostTune_})
+			s->release();
+		round_.release();
+		physicsJobs_.release();
+		scene_.release();
+		for (Puff &p : puffs_)
+			p.system.release();
+		jobs_.release();
+		terrain_.release();
+		field_.release();
+		sphere_.release();
+		cube_.release();
+		for (Texture *t : {&sky_, &spot_, &stone_, &crateSide_, &weights_, &earth_, &sand_, &rock_, &grass_})
+			t->release();
+		unlitSoft_.release();
+		litGround_.release();
+		lit_.release();
+	}
+
+private:
+	struct Puff {
+		ParticleSystem system;
+		f32 left = 0.0f;	// how long it still rises
+	};
+
+	Result createMaterials()
+	{
+		groundMaterial_.shader = &litGround_;	// mixes four textures
+		groundMaterial_.diffuseMap = &grass_;
+		groundMaterial_.layerMaps[0] = &rock_;
+		groundMaterial_.layerMaps[1] = &sand_;
+		groundMaterial_.layerMaps[2] = &earth_;
+		groundMaterial_.weightMap = &weights_;
+		groundMaterial_.uvTransform = Vector4(64.0f, 64.0f, 0.0f, 0.0f);
+		groundMaterial_.specular = Color(0.0f, 0.0f, 0.0f);
+		groundMaterial_.castShadows = false;
+		crateMaterial_.shader = &lit_;
+		crateMaterial_.diffuseMap = &crateSide_;
+		crateMaterial_.specular = Color(0.08f, 0.08f, 0.08f);
+		downMaterial_ = crateMaterial_;
+		downMaterial_.diffuse = Color(0.62f, 0.66f, 0.75f);	// these count already
+		ballMaterial_.shader = &lit_;
+		ballMaterial_.diffuse = Color(0.85f, 0.16f, 0.1f);
+		ballMaterial_.specular = Color(0.5f, 0.5f, 0.5f);
+		stoneMaterial_.shader = &lit_;
+		stoneMaterial_.diffuseMap = &stone_;
+		stoneMaterial_.specular = Color(0.05f, 0.05f, 0.05f);
+		dustMaterial_.shader = &unlitSoft_;
+		dustMaterial_.diffuseMap = &spot_;
+		dustMaterial_.blend = BlendMode::AlphaBlend;
+		dustMaterial_.doubleSided = true;
+		return Result::Ok;
+	}
+
+	Result createPuffs()
+	{
+		for (Puff &p : puffs_) {
+			const Result r = p.system.init(renderer(), jobs_, 512, &dustMaterial_);
+			if (!ok(r))
+				return r;
+			p.system.setSoftness(0.3f);
+			ParticleSystem::Emitter &e = p.system.emitter();
+			e.rate = 0.0f;
+			e.radius = 0.15f;
+			e.spread = 1.2f;
+			e.lifeMin = 0.5f;
+			e.lifeMax = 1.3f;
+			e.gravity = Vector3(0.0f, -0.8f, 0.0f);
+			e.drag = 0.85f;
+			e.sizeStart = 0.08f;
+			e.sizeEnd = 0.45f;
+			if (!scene_.addParticles(&p.system))
+				return Result::ErrOutOfMemory;
+		}
+		return Result::Ok;
+	}
+
+	Result createNodes()
+	{
+		const Result r = terrain_.addTo(scene_, groundMaterial_);
+		if (!ok(r))
+			return r;
+		playerNode_ = scene_.createNode();	// only a place: the camera sits on it
+		if (!playerNode_)
+			return Result::ErrOutOfMemory;
+		for (const Site &s : kSite) {
+			SceneNode *n = scene_.createNode();
+			if (!n)
+				return Result::ErrOutOfMemory;
+			n->setPosition(Vector3(s.x, field_.height(s.x, s.z) + 0.5f * kPlatformHeight, s.z));
+			n->setScale(Vector3(2.0f * s.halfX, kPlatformHeight, 2.0f * s.halfZ));
+			n->setRenderable(&cube_, &stoneMaterial_);
+		}
+		for (SceneNode *&n : crateNodes_) {
+			n = scene_.createNode();
+			if (!n)
+				return Result::ErrOutOfMemory;
+			n->setScale(2.0f * kCrateHalf);
+			n->setVisible(false);
+		}
+		for (SceneNode *&n : ballNodes_) {
+			n = scene_.createNode();
+			if (!n)
+				return Result::ErrOutOfMemory;
+			n->setRenderable(&sphere_, &ballMaterial_);
+			n->setVisible(false);
+		}
+		for (Decal &d : marks_) {
+			d.texture = &spot_;
+			d.visible = false;
+			if (!scene_.addDecal(&d))
+				return Result::ErrOutOfMemory;
+		}
+		return Result::Ok;
+	}
+
+	// The game goes on without sound.
+	void createSounds()
+	{
+		Result r = audio_.init();
+		if (ok(r)) r = createThud(thud_);
+		if (ok(r)) r = createKnock(knock_);
+		if (ok(r)) r = createThrow(throw_);
+		if (ok(r)) r = createStep(step_);
+		if (ok(r)) r = createTune(wonTune_, true);
+		if (ok(r)) r = createTune(lostTune_, false);
+		if (!ok(r)) {
+			printf("crate_game: no sound: %s\n", resultString(r));
+			audio_.release();
+		}
+	}
+
+	bool begin()
+	{
+		if (!round_.start())
+			return false;
+		for (u32 i = 0; i < kMaxCrates; ++i) {
+			crateNodes_[i]->setRenderable(&cube_, &crateMaterial_);
+			crateNodes_[i]->setVisible(i < round_.crateCount());
+		}
+		for (SceneNode *n : ballNodes_)
+			n->setVisible(false);
+		for (Decal &d : marks_)
+			d.visible = false;
+		controls_ = Controls();
+		sincePhase_ = 0.0f;
+		return true;
+	}
+
+	void play(const Sound &sound, const PlayParams &params)
+	{
+		if (audio_.ready())
+			audio_.play(sound, params);
+	}
+
+	void showHit(const Hit &h)
+	{
+		if (h.a == Thing::Player || h.b == Thing::Player || h.speed < 1.2f)
+			return;
+		const bool ground = h.a == Thing::Ground;
+		const f32 loud = fminf(h.speed / 12.0f, 1.0f);
+		PlayParams params;
+		params.volume = loud;
+		params.pitch = random(0.85f, 1.15f);
+		params.positional = true;
+		params.position = Vector3(h.position);
+		params.nearDistance = 6.0f;
+		params.priority = static_cast<u8>(100.0f + 100.0f * loud);
+		play(ground ? thud_ : knock_, params);
+		if (!ground || h.speed < 2.5f)
+			return;
+
+		// Dust, from the next cloud; one that still rises is not taken away for a weaker hit.
+		Puff &p = puffs_[nextPuff_];
+		if (p.left <= 0.0f) {
+			nextPuff_ = (nextPuff_ + 1) % kPuffs;
+			ParticleSystem::Emitter &e = p.system.emitter();
+			e.position = h.position + h.normal * 0.1f;
+			e.direction = h.normal;
+			e.speedMin = 0.5f;
+			e.speedMax = 1.0f + 0.25f * h.speed;
+			e.rate = (20.0f + 100.0f * loud) / kPuffTime;
+			const f32 sand = levelPlace(h.position.getX(), h.position.getZ());
+			const Color dust(0.42f + 0.28f * sand, 0.36f + 0.24f * sand, 0.26f + 0.16f * sand, 0.45f);
+			e.colorStart = dust;
+			e.colorEnd = Color(dust.r, dust.g, dust.b, 0.0f);
+			p.left = kPuffTime;
+		}
+		if (h.b != Thing::Ball || h.speed < 5.0f)
+			return;
+		Decal &d = marks_[nextMark_];
+		nextMark_ = (nextMark_ + 1) % kMarks;
+		const f32 size = 0.6f + 0.7f * loud;
+		d.position = h.position;
+		d.orientation = Quat::rotation(Vector3::yAxis(), h.normal);	// flat on the slope
+		d.size = Vector3(size, 0.5f, size);
+		d.color = Color(0.2f, 0.15f, 0.1f, 0.5f + 0.35f * loud);
+		d.visible = true;
+	}
+
+	void walkSound()
+	{
+		const Vector3 p(round_.playerPosition());
+		const Vector3 way = p - lastPlace_;
+		lastPlace_ = p;
+		const f32 far = length(way);
+		if (!round_.onGround() || far > 1.0f)	// in the air, or put back to the start
+			return;
+		walked_ += far;
+		if (walked_ < 2.1f)
+			return;
+		walked_ = 0.0f;
+		PlayParams params;
+		params.volume = 0.25f;
+		params.pitch = random(0.8f, 1.1f);
+		play(step_, params);
+	}
+
+	void drawText()
+	{
+		DebugText &t = debugText();
+		const Renderer &r = renderer();
+		const u32 small = t.scale();
+		t.setScale(2 * small);		// to be read from the sofa
+		const s32 line = t.lineHeight();
+		t.setColor(1.0f, 1.0f, 1.0f);
+		s32 y = t.printf(0, line, "BALLS %u   CRATES %u / %u", round_.ballsLeft(), round_.cratesDown(), round_.crateCount());
+		t.printf(0, y, "ROUND %u   POINTS %u   BEST %u", round_.number(), round_.points(), round_.best());
+
+		// Places count from the safe area's corner.
+		const s32 middleX = static_cast<s32>(static_cast<f32>(r.width()) * 0.45f);
+		const s32 middleY = static_cast<s32>(static_cast<f32>(r.height()) * 0.45f);
+		if (round_.phase() == Phase::Playing) {
+			t.print(middleX - t.charWidth() / 2, middleY - line / 2, "+");
+			if (round_.aiming()) {
+				char bar[11];
+				const u32 full = static_cast<u32>(round_.charge() * 10.0f);
+				for (u32 i = 0; i < 10; ++i)
+					bar[i] = i < full ? '=' : '-';
+				bar[10] = 0;
+				t.setColor(1.0f, 1.0f - 0.6f * round_.charge(), 0.3f);
+				t.print(middleX - 11 * t.charWidth() / 2, middleY + line, bar);
+			}
+			if (round_.number() == 1 && round_.ballsThrown() == 0 && !demo_) {
+				t.setColor(1.0f, 1.0f, 0.7f);
+				t.print(0, 4 * line, "Knock every crate off its platform.\nR1: throw, hold it for a harder throw   X: jump\n"
+									 "TRIANGLE: begin anew   START: quit");
+			}
+			t.setScale(small);
+			return;
+		}
+		const bool won = round_.phase() == Phase::Won;
+		t.setColor(1.0f, won ? 0.9f : 0.5f, 0.3f);
+		centred(middleX, middleY - 3 * line, won ? "ALL DOWN!" : "NO BALLS LEFT");
+		centred(middleX, middleY - line, won ? "TRIANGLE: next round" : "TRIANGLE: try again");
+		t.setScale(small);
+	}
+
+	void centred(s32 x, s32 y, const char *text)
+	{
+		DebugText &t = debugText();
+		t.print(x - static_cast<s32>(strlen(text)) * (t.charWidth() + 1) / 2, y, text);
+	}
+
+	f32 random(f32 from, f32 to)
+	{
+		seed_ = seed_ * 1664525u + 1013904223u;
+		return from + (to - from) * static_cast<f32>(seed_ >> 8) / 16777216.0f;
+	}
+
+	// --demo: what it reports, and when it goes on or ends.
+	void demoStep()
+	{
+		const PhysicsStats &p = round_.world().stats();
+		mostSpuMs_ = fmaxf(mostSpuMs_, p.spuMs);
+		mostPpuMs_ = fmaxf(mostPpuMs_, p.ppuMs);
+		mostContacts_ = p.contacts > mostContacts_ ? p.contacts : mostContacts_;
+		++demoSteps_;
+		if (demoSteps_ % 600 == 0)
+			printf("crate_game: %u s, round %u: %u balls left, %u of %u crates down, %u points; at most: a "
+				   "step SPUs %.2f ms, PPU %.2f, contacts %u, dropped %u; a frame CPU %.2f ms, GPU %.2f\n",
+				   demoSteps_ / 60, round_.number(), round_.ballsLeft(), round_.cratesDown(), round_.crateCount(),
+				   round_.points(), mostSpuMs_, mostPpuMs_, mostContacts_, p.dropped, mostCpuMs_, mostGpuMs_);
+		// Pictures: the start, some moments after a throw, the end of a round.
+		const u32 thrown = round_.ballsThrown();
+		sinceBall_ = thrown != ballsSeen_ ? 0 : sinceBall_ + 1;
+		ballsSeen_ = thrown;
+		if (demoSteps_ == 30 || (round_.number() == 1 && thrown % 6 == 3 && (sinceBall_ == 24 || sinceBall_ == 50)))
+			picture_ = true;
+		if (demoSteps_ == lastStep_)
+			quit();
+		if (round_.phase() == Phase::Playing)
+			return;
+		if (sincePhase_ < 0.03f) {
+			printf("crate_game: round %u %s: %u of %u crates, %u balls left, %u points\n", round_.number(),
+				   round_.phase() == Phase::Won ? "won" : "lost", round_.cratesDown(), round_.crateCount(),
+				   round_.ballsLeft(), round_.points());
+			++roundsPlayed_;
+			picture_ = true;
+		}
+		if (sincePhase_ > 2.5f && (roundsPlayed_ == kDemoRounds || !begin()))
+			quit();
+	}
+
+#ifdef NUCLEUS_DEBUG
+	void screenshot()
+	{
+		Renderer &r = renderer();
+		const u32 w = r.width(), h = r.height();
+		u8 *pixels = static_cast<u8 *>(malloc(w * h * 3));
+		u32 size = 0;
+		u8 *file = pixels && r.readFrame(pixels) ? png::encode(pixels, w, h, size) : nullptr;
+		free(pixels);
+		char path[320];
+		snprintf(path, sizeof(path), "%scrate-game-%02u.png", dir_, pictures_++);
+		printf("crate_game: %s %s\n", path, file && png::writeFile(path, file, size) ? "written" : "failed");
+		free(file);
+	}
+#endif
+
+	SpuJobs jobs_, physicsJobs_;	// before what uses them: destroyed after it
+	HeightField field_;
+	Round round_;
+	Autopilot autopilot_;
+	Controls controls_;
+	Scene scene_;
+	Camera camera_;
+	Terrain terrain_;
+	ShaderProgram lit_, litGround_, unlitSoft_;
+	Mesh cube_, sphere_;
+	Texture grass_, rock_, sand_, earth_, weights_, crateSide_, stone_, spot_, sky_;
+	Material groundMaterial_, crateMaterial_, downMaterial_, ballMaterial_, stoneMaterial_, dustMaterial_;
+	SceneNode *playerNode_ = nullptr;
+	SceneNode *crateNodes_[kMaxCrates] = {};
+	SceneNode *ballNodes_[kMaxBalls] = {};
+	Decal marks_[kMarks];
+	Puff puffs_[kPuffs];
+	Audio audio_;
+	Sound thud_, knock_, throw_, step_, wonTune_, lostTune_;
+	Vector3 lastPlace_ = Vector3(0.0f);
+	f32 walked_ = 0.0f;			// since the last step was heard
+	f32 sincePhase_ = 0.0f;		// since the round began or ended
+	u32 nextMark_ = 0, nextPuff_ = 0;
+	u32 seed_ = 1;
+
+	bool demo_ = false;
+	bool picture_ = false, timed_ = false;
+	const char *dir_ = "/host_root/tmp/";
+	f32 mostSpuMs_ = 0.0f, mostPpuMs_ = 0.0f, mostCpuMs_ = 0.0f, mostGpuMs_ = 0.0f;
+	u32 mostContacts_ = 0;
+	u32 lastStep_ = 0;			// 0: plays its rounds to the end
+	u32 demoSteps_ = 0, roundsPlayed_ = 0, ballsSeen_ = 0, sinceBall_ = 0, pictures_ = 0;
+};
+
+} // namespace
+
+} // namespace crates
+
+int main(int argc, const char **argv)
+{
+	static crates::CrateGame game;
+	for (int i = 1; i < argc; ++i) {
+		if (strcmp(argv[i], "--demo") == 0)
+			game.setDemo();
+		else if (argv[i][0] >= '0' && argv[i][0] <= '9')
+			game.setSeconds(static_cast<u32>(atoi(argv[i])));
+		else
+			game.setDir(argv[i]);
+	}
+	nucleus::AppConfig config;
+	config.showStats = false;	// Select shows them
+	return game.run(config);
+}
