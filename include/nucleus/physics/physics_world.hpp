@@ -214,8 +214,7 @@ config.jobs = &physicsJobs;
 world.init(config);
 \endcode
 
-Units: metres, kilograms, seconds. Bodies of 0.1 to 10 m work best. One moving more than its own
-size in a step (1/60 s) can pass through another.
+Units: metres, kilograms, seconds. Bodies of 0.1 to 10 m work best, at up to about 100 m/s.
 
 Changes (add(), remove(), setVelocity(), applyImpulse(), ...) take effect at the next step(), in the
 order they were made; what position(), velocity() and the like return is the last step's result
@@ -320,6 +319,8 @@ public:
 	\param gravity Metres per second squared.
 	*/
 	void setGravity(const Vector3 &gravity);
+	/*! \brief Returns the gravity, in m/s2. */
+	Vector3 gravity() const { return gravity_; }
 
 	/*! \brief A body's centre after the last step.
 
@@ -348,6 +349,13 @@ public:
 	\return Radians per second about the world's axes; 0 for no body.
 	*/
 	Vector3 angularVelocity(BodyId id) const;
+
+	/*! \brief A body's mass.
+
+	\param id The body.
+	\return Kilograms; 0 for fixed ones and no body.
+	*/
+	f32 mass(BodyId id) const;
 
 	/*! \brief Whether a body slept in the last step (PhysicsConfig::sleepSpeed).
 

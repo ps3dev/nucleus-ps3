@@ -15,8 +15,8 @@ A small C++ 3D engine library for the PlayStation 3, built on
   and, in the deferred-on-the-SPUs mode, with what the camera sees;
 - decals, with relief in the deferred modes;
 - landscapes from a grid of heights, their ground mixed from four textures;
-- rigid body physics on the SPUs: spheres, capsules, boxes, planes and landscapes, up to 1024 bodies, and
-  ray casts;
+- rigid body physics on the SPUs: spheres, capsules, boxes, planes and landscapes, up to 1024 bodies,
+  ray casts, and characters that walk, climb steps and jump;
 - post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
@@ -189,4 +189,4 @@ boxes and balls take the SPUs 6 ms a step ([physics guide](https://ps3dev.github
 
 - The PS3 must run a program to its end: quit with Start or the XMB before loading the next one.
 - Not done yet: morph targets, point light shadows, levels of detail (meshes and landscapes),
-  a character controller, triangle meshes and joints in the physics.
+  triangle meshes and joints in the physics.

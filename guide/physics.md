@@ -90,13 +90,27 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   few steps are late, and the PPU spends 0.2 ms a step. More than one needs PSL1GHT a9b007e or
   later: before it, a step queued behind an unfinished one could get stuck until the lights were
   done. `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
-- A character is an upright capsule without friction whose velocity the game sets each step.
-  `samples/crate_game/source/round.cpp` has one that walks up and down hills, stands still on slopes
-  and jumps: a ray finds the ground below, and the velocity goes along it.
+- `PhysicsCharacter` walks, climbs steps and jumps:
+
+  ```cpp
+  PhysicsCharacter man;
+  man.init(world, CharacterConfig(), Point3(0, 0, 0));   // where the feet are
+  ...                                                    // each step, before world.step(dt):
+  man.move(Vector3(x, 0, z) * 5.0f, jump, dt);
+  ```
+
+  It walks up and down steps of up to 0.35 m and slopes of up to 0.8 radians (both can be set) and
+  slides down steeper ones. It is stopped by higher ledges, rides on what moves, weighs on what it
+  stands on, and pushes loose things. Its body is a capsule that floats a step's height above the
+  ground: what is lower, a ball, say, passes between its legs, and landing is no hit but `landed()`.
+  `samples/crate_game/source/round.cpp` uses it.
+- To steer a body in the air, or any other that gravity acts on, push it (`applyImpulse()`). On the
+  SPUs `velocity()` is a step old, so setting it from that takes away what gravity did since: a jump
+  goes half as high.
 - Fast bodies do not pass through others: one that moves more than half its shortest side in a step
   is followed to the first thing it touches. Balls, crates and capsules at up to 120 m/s are tested
   on walls 0.1 m thick. Its turning is not followed: the end of a long body that spins fast can
   still get through something thin. On a landscape a fast body may be in the ground for a step.
-- Not there: triangle meshes, joints, a ready character controller. Nothing but `angularDamping`
+- Not there: triangle meshes, joints. Nothing but `angularDamping`
   slows a rolling ball.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

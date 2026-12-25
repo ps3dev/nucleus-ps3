@@ -471,6 +471,12 @@ SceneNode *PhysicsWorld::node(BodyId id) const
 	return i < 0 ? nullptr : slots_[i].node;
 }
 
+f32 PhysicsWorld::mass(BodyId id) const
+{
+	const s32 i = find(id);
+	return i < 0 || added_[i].inv_mass <= 0.0f ? 0.0f : 1.0f / added_[i].inv_mass;
+}
+
 void *PhysicsWorld::user(BodyId id) const
 {
 	const s32 i = find(id);

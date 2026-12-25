@@ -2,6 +2,7 @@
 // vectormath, the scene, SPU DMA and the job queue. Prints a line per test; exits with the number
 // that failed.
 
+#include <nucleus/physics/character.hpp>
 #include <nucleus/physics/physics_world.hpp>
 
 #include <math.h>
@@ -765,6 +766,202 @@ void testFast()
 	}
 }
 
+// The steps are not waited for here: on the SPUs the character sees them late, as in a game.
+struct Walk {
+	PhysicsWorld w;
+	PhysicsCharacter man;
+	f32 top = -1e9f, low = 1e9f;	// of the feet
+	int air = 0;					// steps off the ground
+
+	explicit Walk(const Point3 &feet = Point3(0.0f), bool floor = true)
+	{
+		CHECK(ok(init(w)));
+		if (floor)
+			w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+		CHECK(ok(man.init(w, CharacterConfig(), feet)));
+	}
+	BodyId box(const Vector3 &half, const Point3 &at, f32 mass = 0.0f, const Quat &turned = Quat::identity())
+	{
+		PhysicsBody b = PhysicsBody::box(half, mass);
+		b.position = at;
+		b.rotation = turned;
+		return w.add(b);
+	}
+	void go(const Vector3 &velocity, int steps, bool jump = false)
+	{
+		top = -1e9f;
+		low = 1e9f;
+		air = 0;
+		for (int i = 0; i < steps; ++i) {
+			man.move(velocity, jump && i == 0, kDt);
+			w.step(kDt);
+			const f32 y = man.feet().getY();
+			top = y > top ? y : top;
+			low = y < low ? y : low;
+			air += man.onGround() ? 0 : 1;
+		}
+	}
+	f32 x() const { return man.feet().getX(); }
+	f32 y() const { return man.feet().getY(); }
+};
+
+// It stands, walks, stops and jumps as high as it should, on the SPUs too.
+void testCharacter()
+{
+	Walk a;
+	a.go(Vector3(0.0f), 120);
+	CHECK(near(a.y(), 0.0f, 0.005f) && near(a.x(), 0.0f, 1e-4f) && a.low > -0.02f && a.top < 0.02f && a.air < 3 && a.man.onGround());
+	a.go(Vector3(5, 0, 0), 120);
+	CHECK(near(a.x(), 10.0f, 0.5f) && near(a.man.velocity().getX(), 5.0f, 0.01f) && a.air == 0 && a.top < 0.005f);
+	const f32 before = a.x();
+	a.go(Vector3(0.0f), 30);
+	CHECK(a.x() - before < 0.6f && near(a.man.velocity().getX(), 0.0f, 0.01f));
+	a.go(Vector3(0.0f), 20, true);
+	const f32 high = 4.8f * 4.8f / (2.0f * 9.81f);
+	f32 top = a.top;
+	a.go(Vector3(0.0f), 100);
+	top = a.top > top ? a.top : top;
+	printf("  jumps %.3f m of %.3f\n", static_cast<double>(top), static_cast<double>(high));
+	CHECK(near(top, high, 0.06f) && near(a.y(), 0.0f, 0.005f) && a.man.onGround());
+	CHECK(a.low > -0.06f);
+
+	// From 3 m: how fast it lands, once.
+	a.man.place(Point3(0, 3, 0));
+	int landings = 0;
+	for (int i = 0; i < 90; ++i) {
+		a.go(Vector3(0.0f), 1);
+		if (a.man.landed() > 0.0f) {
+			++landings;
+			CHECK(near(a.man.landed(), sqrtf(2.0f * 9.81f * 3.0f), 0.5f));
+		}
+	}
+	CHECK(landings == 1);
+	a.man.launch(Vector3(0, 6, 0));
+	a.go(Vector3(0.0f), 60);
+	CHECK(near(a.top, 36.0f / 19.62f, 0.1f));
+	// bad sizes
+	PhysicsCharacter none;
+	CharacterConfig config;
+	config.height = 1.0f;
+	CHECK(none.init(a.w, config, Point3(0.0f)) == Result::ErrInvalidArgument);
+	CHECK(a.man.init(a.w, CharacterConfig(), Point3(0.0f)) == Result::ErrAlreadyInitialized);
+	const BodyId body = a.man.body();
+	a.man.release();
+	CHECK(!a.w.contains(body) && !a.man.onGround());
+}
+
+// Steps up and down, walls, slopes, edges and what moves.
+void testCharacterGround()
+{
+	{	// eight steps 0.3 m high and wide, at a run; then down again
+		Walk a;
+		for (int i = 0; i < 8; ++i)
+			a.box(Vector3(5.0f, 0.15f, 2.0f), Point3(7.0f + 0.3f * static_cast<f32>(i), 0.15f + 0.3f * static_cast<f32>(i), 0));
+		a.go(Vector3(5, 0, 0), 90);
+		CHECK(near(a.y(), 2.4f, 0.02f) && a.x() > 5.0f && a.top < 2.45f && a.low > -0.02f);
+		printf("  up the stairs at 5 m/s: at %.2f m after 1.5 s, %d steps in the air\n", static_cast<double>(a.x()), a.air);
+		a.go(Vector3(-5, 0, 0), 100);
+		CHECK(near(a.y(), 0.0f, 0.02f) && a.x() < 0.5f && a.low > -0.05f && a.air == 0);
+	}
+	{	// half a metre is no step
+		Walk a;
+		a.box(Vector3(1, 0.25f, 2), Point3(3, 0.25f, 0));
+		a.go(Vector3(5, 0, 0), 120);
+		CHECK(a.x() < 1.75f && a.x() > 1.5f && a.y() < 0.05f);
+		a.go(Vector3(2, 0, 0), 60, true);	// but it can be jumped on
+		CHECK(near(a.y(), 0.5f, 0.05f) && a.x() > 2.0f);
+	}
+	const f32 angles[] = {0.3f, 0.7f, 1.0f};
+	for (const f32 angle : angles) {	// slopes: walked on, or slid down
+		Walk a(Point3(0, 0, 0), false);
+		a.w.add(PhysicsBody::plane(Vector3(-sinf(angle), cosf(angle), 0), Point3(0.0f)));
+		a.go(Vector3(0.0f), 60);
+		const f32 slope = tanf(angle);
+		if (angle < 0.8f) {
+			CHECK(near(a.x(), 0.0f, 0.02f) && near(a.y(), 0.0f, 0.02f) && a.man.onGround());
+			a.go(Vector3(5, 0, 0), 60);
+			CHECK(near(a.x(), 5.0f, 0.4f) && near(a.y(), a.x() * slope, 0.05f) && a.air == 0);
+			a.go(Vector3(-5, 0, 0), 60);
+			CHECK(near(a.x(), 0.0f, 0.9f) && near(a.y(), a.x() * slope, 0.08f) && a.air == 0);
+			a.go(Vector3(0.0f), 60);
+			CHECK(near(a.man.velocity().getX(), 0.0f, 0.01f));
+		} else {
+			CHECK(a.x() < -1.0f && !a.man.onGround());
+			const f32 at = a.x();
+			a.go(Vector3(5, 0, 0), 60);
+			CHECK(a.x() < at - 2.0f && near(a.y(), a.x() * slope, 0.2f));
+		}
+	}
+	{	// it stays on the edge with its middle over nothing, falls farther out, and can jump a little late
+		Walk a(Point3(0, 1, 0));
+		a.box(Vector3(1, 0.5f, 2), Point3(0, 0.5f, 0));
+		a.go(Vector3(2, 0, 0), 33);
+		a.go(Vector3(0.0f), 30);
+		CHECK(a.x() > 1.0f && a.x() < 1.2f && near(a.y(), 1.0f, 0.02f) && a.man.onGround());
+		a.go(Vector3(5, 0, 0), 60);
+		CHECK(near(a.y(), 0.0f, 0.02f));
+		a.man.place(Point3(0, 1, 0));
+		a.go(Vector3(0.0f), 5);
+		int i = 0;
+		for (; i < 60 && a.man.onGround(); ++i)
+			a.go(Vector3(5, 0, 0), 1);
+		a.go(Vector3(5, 0, 0), 2);
+		a.go(Vector3(5, 0, 0), 25, true);
+		CHECK(i < 60 && a.top > 1.9f);
+		a.go(Vector3(5, 0, 0), 8);
+		a.go(Vector3(5, 0, 0), 2, true);	// not from the air
+		CHECK(a.man.velocity().getY() < 0.0f);
+	}
+	{	// a platform that moves, up as well, takes it along
+		Walk a(Point3(0, 1, 0));
+		PhysicsBody b = PhysicsBody::box(Vector3(1.5f, 0.5f, 1.5f), 0.0f);
+		b.position = Point3(0, 0.5f, 0);
+		b.velocity = Vector3(2, 0.5f, 0);
+		const BodyId lift = a.w.add(b);
+		a.go(Vector3(0.0f), 120);
+		const Point3 p = a.w.position(lift);
+		CHECK(near(a.x(), p.getX(), 0.12f) && near(a.y(), p.getY() + 0.5f, 0.03f) && a.air < 3 && a.man.ground() == lift);
+	}
+}
+
+// Crates it pushes and stands on, balls it does not touch.
+void testCharacterThings()
+{
+	Walk a;
+	const BodyId crate = a.box(Vector3(0.4f), Point3(2, 0.4f, 0), 12.0f);
+	a.go(Vector3(3, 0, 0), 90);
+	CHECK(a.w.position(crate).getX() > 4.0f && a.x() > 3.0f && near(a.w.position(crate).getY(), 0.4f, 0.1f));
+	// Upon it: it carries the weight and stays.
+	Walk b(Point3(0, 1.2f, 0));
+	const BodyId under = b.box(Vector3(0.5f), Point3(0, 0.5f, 0), 20.0f);
+	b.go(Vector3(0.0f), 180);
+	CHECK(near(b.y(), 1.0f, 0.02f) && b.man.ground() == under && near(b.w.position(under).getX(), 0.0f, 0.02f));
+	// On one end of a plank across a block: down it goes.
+	Walk c(Point3(1.5f, 0.75f, 0));
+	c.box(Vector3(0.2f, 0.3f, 0.5f), Point3(0, 0.3f, 0));
+	const BodyId plank = c.box(Vector3(2.0f, 0.05f, 0.4f), Point3(0, 0.65f, 0), 10.0f);
+	c.go(Vector3(0.0f), 90);
+	CHECK(c.w.rotation(plank).getZ() < -0.1f && c.y() < 0.4f);
+	// Groups: through a wall it ignores, and not onto it.
+	PhysicsWorld w;
+	CHECK(ok(init(w)));
+	w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	PhysicsBody wall = PhysicsBody::box(Vector3(0.5f, 0.2f, 1.0f), 0.0f);
+	wall.position = Point3(2, 0.2f, 0);
+	wall.groups = 4;
+	w.add(wall);
+	CharacterConfig config;
+	config.ignores = 4;
+	PhysicsCharacter ghost;
+	CHECK(ok(ghost.init(w, config, Point3(0.0f))));
+	for (int i = 0; i < 60; ++i) {
+		ghost.move(Vector3(4, 0, 0), false, kDt);
+		w.step(kDt);
+		CHECK(near(ghost.feet().getY(), 0.0f, 0.02f));
+	}
+	CHECK(ghost.feet().getX() > 3.0f);
+}
+
 void testGroups()
 {
 	constexpr u8 kPlayer = 1, kBall = 2;
@@ -825,6 +1022,7 @@ int main()
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
 		{"lines", testRays}, {"upright", testUpright}, {"ground", testGround}, {"groups", testGroups},
 		{"fast bodies", testFast},
+		{"character", testCharacter}, {"character's ground", testCharacterGround}, {"character and things", testCharacterThings},
 	};
 	int failures = 0, count = 0;
 	jobs.init();

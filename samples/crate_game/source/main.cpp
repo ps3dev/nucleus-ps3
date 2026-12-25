@@ -176,7 +176,7 @@ protected:
 	void onRender(f32 alpha) override
 	{
 		round_.world().updateNodes(alpha);
-		camera_.setPosition(Point3(playerNode_->position()) + Vector3(0.0f, kEyes, 0.0f));
+		camera_.setPosition(Point3(playerNode_->position()) + Vector3(0.0f, kMiddle + kEyes - round_.playerNodeHeight(), 0.0f));
 		camera_.setOrientation(Quat::rotationY(round_.yaw()) * Quat::rotationX(round_.pitch()));
 		scene_.render(renderer(), camera_);
 		drawText();

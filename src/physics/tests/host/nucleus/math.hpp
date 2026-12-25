@@ -1,4 +1,4 @@
-// Stand-in for the engine's, for the tests on the PC: what PhysicsWorld uses of vectormath.
+// Stand-in for the engine's, for the tests on the PC: what the physics uses of vectormath.
 #ifndef NUCLEUS_MATH_HPP
 #define NUCLEUS_MATH_HPP
 
@@ -17,6 +17,7 @@ public:
 	float getX() const { return x; }
 	float getY() const { return y; }
 	float getZ() const { return z; }
+	Vector3 &setY(float v) { y = v; return *this; }
 
 private:
 	float x = 0, y = 0, z = 0;
@@ -57,6 +58,24 @@ class Matrix4 {
 public:
 	static Matrix4 identity() { return Matrix4(); }
 };
+
+inline Vector3 operator+(const Vector3 &a, const Vector3 &b) { return Vector3(a.getX() + b.getX(), a.getY() + b.getY(), a.getZ() + b.getZ()); }
+inline Vector3 operator*(const Vector3 &a, float s) { return Vector3(a.getX() * s, a.getY() * s, a.getZ() * s); }
+inline Vector3 operator-(const Vector3 &a) { return a * -1.0f; }
+inline Vector3 operator-(const Vector3 &a, const Vector3 &b) { return a + -b; }
+inline Vector3 &operator+=(Vector3 &a, const Vector3 &b) { return a = a + b; }
+inline Vector3 &operator*=(Vector3 &a, float s) { return a = a * s; }
+inline Point3 operator+(const Point3 &a, const Vector3 &b) { return Point3(Vector3(a) + b); }
+inline Point3 operator-(const Point3 &a, const Vector3 &b) { return Point3(Vector3(a) - b); }
+inline Vector3 operator-(const Point3 &a, const Point3 &b) { return Vector3(a) - Vector3(b); }
+inline Point3 &operator+=(Point3 &a, const Vector3 &b) { return a = a + b; }
+inline float dot(const Vector3 &a, const Vector3 &b) { return a.getX() * b.getX() + a.getY() * b.getY() + a.getZ() * b.getZ(); }
+inline float length(const Vector3 &a) { return sqrtf(dot(a, a)); }
+inline Vector3 cross(const Vector3 &a, const Vector3 &b)
+{
+	return Vector3(a.getY() * b.getZ() - a.getZ() * b.getY(), a.getZ() * b.getX() - a.getX() * b.getZ(),
+				   a.getX() * b.getY() - a.getY() * b.getX());
+}
 
 inline Vector3 normalize(const Vector3 &v)
 {

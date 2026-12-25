@@ -2,6 +2,7 @@
 // crates count once they are off their platform. main.cpp shows it.
 #pragma once
 
+#include <nucleus/physics/character.hpp>
 #include <nucleus/physics/physics_world.hpp>
 
 #include "landscape.hpp"
@@ -12,9 +13,10 @@ constexpr u32 kMaxCrates = 104;
 constexpr u32 kMaxBalls = 36;
 constexpr f32 kCrateHalf = 0.4f;
 constexpr f32 kBallRadius = 0.25f;
-constexpr f32 kEyes = 0.75f;		// above the player's middle
+constexpr f32 kMiddle = 0.9f;		// the player's, above the feet
+constexpr f32 kEyes = 0.75f;		// above that
 constexpr f32 kSlowest = 12.0f;		// a ball's speed, thrown at once or after kCharge seconds
-constexpr f32 kFastest = 27.0f;		// not much more: a ball must not move over its own width in a step
+constexpr f32 kFastest = 27.0f;
 constexpr f32 kCharge = 0.8f;
 
 // What the player wants in a step; the autopilot gives the same.
@@ -39,7 +41,8 @@ enum class Phase : u8 { Playing, Won, Lost };
 
 class Round {
 public:
-	// Nodes that follow the bodies: kMaxCrates and kMaxBalls of them, and the player's.
+	// Nodes that follow the bodies: kMaxCrates and kMaxBalls of them, and the player's, which is
+	// playerNodeHeight() above the feet.
 	struct Nodes {
 		SceneNode **crates;
 		SceneNode **balls;
@@ -69,8 +72,9 @@ public:
 	u32 crateSite(u32 i) const { return crates_[i].site; }
 	Point3 cratePosition(u32 i) const { return world_.position(crates_[i].id); }
 	Point3 ballPosition(u32 i) const { return world_.position(balls_[i]); }	// i < ballsThrown()
-	Point3 playerPosition() const { return world_.position(player_); }
-	bool onGround() const { return onGround_; }
+	f32 playerNodeHeight() const { return player_.centreHeight(); }
+	Point3 playerPosition() const { return player_.feet() + Vector3(0.0f, kMiddle, 0.0f); }
+	bool onGround() const { return player_.onGround(); }
 	f32 yaw() const { return yaw_; }
 	f32 pitch() const { return pitch_; }
 	f32 charge() const { return charge_; }		// 0 to 1
@@ -99,7 +103,7 @@ private:
 	const HeightField *field_ = nullptr;
 	Nodes nodes_ = {};
 	PhysicsWorld world_;
-	BodyId player_ = kNoBody;
+	PhysicsCharacter player_;
 	BodyId balls_[kMaxBalls] = {};
 	Crate crates_[kMaxCrates];
 	f32 top_[kSites] = {};
@@ -110,8 +114,8 @@ private:
 	u32 number_ = 0, points_ = 0, best_ = 0;
 	Phase phase_ = Phase::Lost;
 	f32 yaw_ = 0.0f, pitch_ = 0.0f, charge_ = 0.0f;
-	f32 sinceThrow_ = 0.0f, sinceJump_ = 0.0f;
-	bool aiming_ = false, onGround_ = false;
+	f32 sinceThrow_ = 0.0f;
+	bool aiming_ = false;
 };
 
 } // namespace crates

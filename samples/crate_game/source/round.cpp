@@ -6,12 +6,7 @@ namespace crates {
 
 namespace {
 
-constexpr f32 kGravity = 9.81f;
-constexpr f32 kRadius = 0.35f, kHalfHeight = 0.55f;	// the player: 1.8 m
 constexpr f32 kWalk = 6.0f;			// m/s
-constexpr f32 kJump = 4.8f;
-constexpr f32 kAirPush = 8.0f;		// m/s2, to steer a jump
-constexpr f32 kSteepest = 0.7f;		// cosine: the player slides down what is steeper
 constexpr f32 kTurn = 2.6f;			// rad/s
 constexpr f32 kLookUp = 1.2f, kLookDown = -1.0f;
 constexpr u8 kPlayerGroup = 1;		// what balls pass through
@@ -54,15 +49,11 @@ Result Round::init(const HeightField &field, SpuJobs *jobs, const Nodes &nodes)
 		b.user = tag(Thing::Platform);
 		all &= world_.add(b) != kNoBody;
 	}
-	PhysicsBody player = PhysicsBody::capsule(kRadius, kHalfHeight, 80.0f);
-	player.position = Point3(0.0f, field.height(0.0f, 0.0f) + kHalfHeight + kRadius, 0.0f);
-	player.upright = true;
-	player.friction = 0.0f;		// walk() stops it
-	player.node = nodes.player;
+	CharacterConfig player;		// 1.8 m high
 	player.groups = kPlayerGroup;
+	player.node = nodes.player;
 	player.user = tag(Thing::Player);
-	player_ = world_.add(player);
-	return all && player_ != kNoBody ? Result::Ok : Result::ErrOutOfMemory;
+	return all ? player_.init(world_, player, Point3(0.0f, field.height(0.0f, 0.0f), 0.0f)) : Result::ErrOutOfMemory;
 }
 
 bool Round::start()
@@ -82,12 +73,10 @@ bool Round::start()
 	for (u32 i = 0; i < kSites; ++i)
 		all &= addStack(i);
 
-	world_.setTransform(player_, Point3(0.0f, field_->height(0.0f, 0.0f) + kHalfHeight + kRadius, 0.0f), Quat::identity());
-	world_.setVelocity(player_, Vector3(0.0f));
+	player_.place(Point3(0.0f, field_->height(0.0f, 0.0f), 0.0f));
 	yaw_ = pitch_ = charge_ = 0.0f;
 	aiming_ = false;
 	sinceThrow_ = 0.0f;
-	sinceJump_ = 1.0f;	// on the ground: the speed from before is of no use
 	phase_ = Phase::Playing;
 	return all;
 }
@@ -156,7 +145,6 @@ void Round::step(f32 dt, const Controls &controls)
 	yaw_ -= controls.turn * kTurn * dt;
 	pitch_ = clamp(pitch_ + controls.tilt * kTurn * 0.6f * dt, kLookDown, kLookUp);
 	sinceThrow_ += dt;
-	sinceJump_ += dt;
 	walk(dt, controls);
 	if (phase_ == Phase::Playing) {
 		if (controls.aim && ballsLeft_) {
@@ -179,33 +167,7 @@ void Round::walk(f32 dt, const Controls &controls)
 	Vector3 want = Vector3(c, 0.0f, -s) * controls.right + Vector3(-s, 0.0f, -c) * controls.forward;
 	const f32 much = length(want);
 	want *= much > 1.0f ? kWalk / much : kWalk;
-
-	// The ground under the feet: on a slope the round end touches it beside the middle.
-	const Point3 at = world_.position(player_);
-	Vector3 v = world_.velocity(player_);
-	PhysicsRayHit under;
-	const f32 reach = kHalfHeight + kRadius / kSteepest + 0.15f;
-	onGround_ = false;
-	if (sinceJump_ > 0.2f && world_.rayCast(at, at - Vector3(0.0f, reach, 0.0f), under, player_)) {
-		const f32 up = under.normal.getY();
-		onGround_ = up > kSteepest && reach * under.fraction < kHalfHeight + kRadius / up + 0.12f;
-	}
-	if (onGround_) {
-		// Along the ground, pressed on it a little; the step's gravity is taken out, or it would creep
-		// down every slope.
-		const Vector3 n = under.normal;
-		v = want - n * dot(want, n) - n * 0.3f + Vector3(0.0f, kGravity * dt, 0.0f);
-		if (controls.jump) {
-			v.setY(kJump);
-			onGround_ = false;
-			sinceJump_ = 0.0f;
-		}
-	} else {
-		Vector3 more = want - Vector3(v.getX(), 0.0f, v.getZ());
-		const f32 far = length(more), most = kAirPush * dt;
-		v += far > most ? more * (most / far) : more;
-	}
-	world_.setVelocity(player_, v);
+	player_.move(want, controls.jump, dt);
 }
 
 void Round::throwBall()
@@ -216,10 +178,10 @@ void Round::throwBall()
 	const Vector3 look = ahead * cp + Vector3(0.0f, sinf(pitch_), 0.0f);
 	// It starts on the line of sight, or it would not go where the cross on the screen is: partly
 	// inside the player, whom balls pass through.
-	const Point3 eyes = world_.position(player_) + Vector3(0.0f, kEyes, 0.0f);
+	const Point3 eyes = playerPosition() + Vector3(0.0f, kEyes, 0.0f);
 	const Point3 from = eyes + look * 0.6f;
 	PhysicsRayHit hit;
-	if (world_.rayCast(eyes, from + look * kBallRadius, hit, player_))
+	if (world_.rayCast(eyes, from + look * kBallRadius, hit, player_.body()))
 		return;		// right in front of something
 	PhysicsBody b = PhysicsBody::sphere(kBallRadius, 15.0f);
 	b.position = from;

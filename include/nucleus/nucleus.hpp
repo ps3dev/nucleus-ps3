@@ -130,6 +130,7 @@ Short programs, one per topic, in <tt>examples/</tt>:
 #include <nucleus/spu_jobs.hpp>
 #include <nucleus/builtin_jobs.hpp>
 #include <nucleus/audio.hpp>
+#include <nucleus/physics/character.hpp>
 #include <nucleus/physics/physics_world.hpp>
 #include <nucleus/application.hpp>
 
