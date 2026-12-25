@@ -55,7 +55,7 @@ constexpr u8 kPeople = 1, kCrate = 2;
 const Color kLampColor(1.0f, 0.72f, 0.38f);
 
 constexpr u32 kSquareLamps = 4;		// the first ones: spot lights that can throw shadows
-constexpr u32 kLampShadows = 2;		// at a time, those largest on the screen: about 2 ms of GPU time each
+constexpr u32 kLampShadows = 2;		// at a time, those largest on the screen: 1 to 2 ms of GPU time each
 
 class Lamplighter : public Application {
 public:
@@ -323,7 +323,7 @@ private:
 			l.color = kLampColor;
 			l.range = 7.5f;
 			if (i < kSquareLamps && lampShadows_) {	// downwards, so that one map holds all it lights
-				l.spotAngle = degToRad(76.0f);
+				l.spotAngle = degToRad(74.0f);	// up to 75 only the pixels in the cone are shaded
 				l.spotSoftness = 0.35f;
 				l.castShadows = true;
 			}
