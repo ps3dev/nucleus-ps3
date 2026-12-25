@@ -1,6 +1,14 @@
 // Decals (BuiltinShaders::Decal): what the decal multiplies the lit surface behind the box's back
 // face with: 1 outside the box, the texture times the tint inside, blended by alpha. The depth
 // buffer is read as A8R8G8B8 (Renderer::bindDepthTexture). Inputs: nucleus_decal.vcg.
+// NUCLEUS_DECAL_NORMALS (nucleus_decal_normals.fcg, Decal::cleanEdges): the G-buffer's normal too.
+// The one from the depth is wrong in the pixels along a surface's edges, which then miss the decal.
+// There the texture's place jumps too, to the surface behind: the lookup would take the smallest mip
+// level, so it is held to the one the normal and the distance give.
+// NUCLEUS_GBUFFER_PACKED (nucleus_decal_normals_packed.fcg): DeferredSpu's packed G-buffer.
+
+#include "nucleus_gbuffer_packed.cgh"
+
 void main(float4 color : COLOR0,
 		  float3 screen : TEXCOORD0,
 		  float4 ray : TEXCOORD1,
@@ -8,6 +16,11 @@ void main(float4 color : COLOR0,
 		  float4 scale : TEXCOORD3,
 		  float4 uvScale : TEXCOORD4,
 		  float2 fade : TEXCOORD5,
+#ifdef NUCLEUS_DECAL_NORMALS
+		  float4 axisY : TEXCOORD6,		// the box's, in view space; w: twice a pixel's size at distance 1
+		  float3 viewRay : TEXCOORD7,	// ray in view space
+		  uniform sampler2D normalBuffer,
+#endif
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D depthBuffer,
 		  out float4 oColor : COLOR0)
@@ -18,16 +31,41 @@ void main(float4 color : COLOR0,
 	// need the position do without.
 	const float d = dot(floor(z.arg * 255.0f + 0.5f), float3(65536.0f / 16777215.0f, 256.0f / 16777215.0f,
 															1.0f / 16777215.0f));
-	const float3 p = camera.xyz + ray.xyz * (scale.w / ((d + camera.w) * screen.z));
+	const float along = scale.w / ((d + camera.w) * screen.z);
+	const float3 p = camera.xyz + ray.xyz * along;
 
 	// The surface's normal from the position's change to the next pixels, turned to the camera:
 	// the decal lies on surfaces facing its +y, not on walls (it would smear down them) or undersides.
 	const float3 n = cross(ddx(p), ddy(p));
-	const float up = (dot(n, ray.xyz) < 0.0f ? n.y : -n.y) / sqrt(dot(n, n) + 1e-30f);
+	float up = (dot(n, ray.xyz) < 0.0f ? n.y : -n.y) / sqrt(dot(n, n) + 1e-30f);
+#ifdef NUCLEUS_DECAL_NORMALS
+	// The larger of the two, so that a normal map's or a relief's bumps leave no holes in the decal.
+	const float4 g = tex2Dproj(normalBuffer, screen);
+#ifdef NUCLEUS_GBUFFER_PACKED
+	const float3 s = nucleusOctDecode(g.yz);
+#else
+	const float3 s = normalize(g.xyz - 0.5f);
+#endif
+	// Turned to the camera as well: a double-sided surface stores the same normal for both sides.
+	const float stored = dot(s, axisY.xyz);
+	const float facing = dot(s, viewRay);
+	up = max(up, facing < 0.0f ? stored : -stored);
+
+	// A pixel's step on the surface is its size at that distance / the cosine to the ray:
+	// size * along * |ray|^2 / |facing|, times 2 for bumps. The bias takes off what is above it.
+	const float2 stepX = ddx(p.xz), stepY = ddy(p.xz);
+	const float expected = axisY.w * along * dot(viewRay, viewRay) / (abs(facing) + 1e-4f);
+	const float measured = max(dot(stepX, stepX), dot(stepY, stepY)) + 1e-12f;
+	const float bias = min(0.5f * log2(expected * expected / measured), 0.0f);
+#endif
 
 	const float3 q = abs(p * scale.xyz);	// 1 at the box's faces
 	const float inside = max(q.x, q.z) < 1.0f ? 1.0f : 0.0f;
+#ifdef NUCLEUS_DECAL_NORMALS
+	const float4 t = tex2Dbias(diffuseMap, float4(p.xz * uvScale.xy + uvScale.zw, 0.0f, bias)) * color;
+#else
 	const float4 t = tex2D(diffuseMap, p.xz * uvScale.xy + uvScale.zw) * color;
+#endif
 	const float a = t.a * inside * saturate((1.0f - q.y) * ray.w) * saturate(up * fade.x + fade.y);
 	oColor = float4(lerp(float3(1.0f, 1.0f, 1.0f), t.rgb, a), 1.0f);
 }

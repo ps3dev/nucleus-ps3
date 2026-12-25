@@ -693,6 +693,7 @@ private:
 	DrawItem *draws_ = nullptr;
 	u32 maxDraws_ = 0;
 	u32 drawCount_ = 0;
+	u32 foreignCount_ = 0;	// of them opaque ones with no normals in the G-buffer (deferred modes)
 
 	Vector4 *palette_ = nullptr;	// 3 rows per joint
 	u32 paletteRows_ = 0;
@@ -716,6 +717,7 @@ private:
 	struct DecalShader {
 		ShaderProgram program;
 		rsxProgramConst *consts[4] = {};
+		rsxProgramConst *axes[3] = {};	// decalAxisX-Z, those it has
 		s32 depthUnit = -1;
 	};
 	static Result loadDecalShader(DecalShader &shader, u32 id);
@@ -727,6 +729,8 @@ private:
 	};
 	void prepareRelief(const class Frustum &frustum, const Camera &camera, const Renderer &renderer);
 	u64 underRelief(const Point3 &centre, f32 radius) const;
+	bool normalsUnder(const Decal &decal) const;
+	const Texture &gbufferNormals(const Renderer &renderer) const;
 	bool reliefPart(const DrawItem &item, const Matrix4 &view, const Matrix4 &projection, const Renderer &renderer,
 					PixelRect &part) const;
 	static void drawAround(Renderer &renderer, const Mesh &mesh, const PixelRect &whole, const PixelRect &part);
@@ -765,6 +769,7 @@ private:
 		Texture lightBuffer;	// point light sum
 		ShaderProgram gbuffer[8];	// + 1: alpha-tested, + 2: skinned, + 4: normal-mapped
 		DecalShader reliefDecal;
+		DecalShader normalsDecal;	// Decal with the G-buffer's normals
 		ShaderProgram relief[4];	// base pass from the stored normal: + 1: skinned, + 2: environment
 		ShaderProgram lightShader;
 		ShaderProgram spotShader;	// lightShader for spot lights (same texture units)
@@ -785,6 +790,7 @@ private:
 		ShaderProgram lightPackedShader;	// the GPU's light pass from it (setSpuLightsOnGpu, debug)
 		ShaderProgram spotPackedShader;		// ... for spot lights
 		DecalShader reliefDecalPacked;
+		DecalShader normalsDecalPacked;	// as normalsDecal
 		ShaderProgram reliefPacked[4];	// as relief
 		ShaderProgram reliefSpot[2];	// the shadowed spots' forward pass; + 1: skinned
 		s32 packedUnit = -1;

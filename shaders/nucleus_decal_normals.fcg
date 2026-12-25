@@ -1,0 +1,3 @@
+// nucleus_decal.fcg with the normals of the G-buffer (Deferred).
+#define NUCLEUS_DECAL_NORMALS
+#include "nucleus_decal.fcg"

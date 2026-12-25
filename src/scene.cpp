@@ -573,6 +573,7 @@ void Scene::collect(const SceneNode *node, const Frustum &frustum, const Frustum
 			d.jointCount = rows / 3;
 			d.deferred = deferredFrame_ && d.layer != LayerBlended && base->standardParams().readsLightBuffer();
 			d.relief = d.deferred ? underRelief(centre, radius) : 0;
+			foreignCount_ += deferredFrame_ && layer != LayerBlended && !d.deferred;
 			if (d.relief) {
 				// Sorted by the shader it is drawn with.
 				base = reliefShader(baseShader(*mat), d);
@@ -718,6 +719,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	}
 
 	drawCount_ = 0;
+	foreignCount_ = 0;
 	casterCount_ = 0;
 	paletteUsed_ = 0;
 	const Frustum lightFrustum(shadows_.bounds);
@@ -818,6 +820,7 @@ Result Scene::initDeferred(Renderer &renderer, SpuJobs *jobs)
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[6], BuiltinShaders::Id::GBufferSkinnedNormalMap);
 	if (ok(r)) r = BuiltinShaders::load(d.gbuffer[7], BuiltinShaders::Id::GBufferAlphaSkinnedNormalMap);
 	if (ok(r)) r = loadDecalShader(d.reliefDecal, static_cast<u32>(BuiltinShaders::Id::DecalRelief));
+	if (ok(r)) r = loadDecalShader(d.normalsDecal, static_cast<u32>(BuiltinShaders::Id::DecalNormals));
 	if (ok(r)) r = BuiltinShaders::load(d.relief[0], BuiltinShaders::Id::LitRelief);
 	if (ok(r)) r = BuiltinShaders::load(d.relief[1], BuiltinShaders::Id::LitReliefSkinned);
 	if (ok(r)) r = BuiltinShaders::load(d.relief[2], BuiltinShaders::Id::LitEnvRelief);
@@ -889,6 +892,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	if (ok(s)) s = BuiltinShaders::load(d.gbufferPacked[7], BuiltinShaders::Id::GBufferPackedAlphaSkinnedNormalMap);
 	if (ok(s)) s = BuiltinShaders::load(d.clearPackedShader, BuiltinShaders::Id::GBufferPackedClear);
 	if (ok(s)) s = loadDecalShader(d.reliefDecalPacked, static_cast<u32>(BuiltinShaders::Id::DecalReliefPacked));
+	if (ok(s)) s = loadDecalShader(d.normalsDecalPacked, static_cast<u32>(BuiltinShaders::Id::DecalNormalsPacked));
 	if (ok(s)) s = BuiltinShaders::load(d.reliefPacked[0], BuiltinShaders::Id::LitReliefPacked);
 	if (ok(s)) s = BuiltinShaders::load(d.reliefPacked[1], BuiltinShaders::Id::LitReliefPackedSkinned);
 	if (ok(s)) s = BuiltinShaders::load(d.reliefPacked[2], BuiltinShaders::Id::LitEnvReliefPacked);
@@ -1000,6 +1004,7 @@ void Scene::releaseDeferredSpu()
 		p.release();
 	d.clearPackedShader.release();
 	d.reliefDecalPacked.program.release();
+	d.normalsDecalPacked.program.release();
 	for (ShaderProgram &p : d.reliefPacked)
 		p.release();
 	for (ShaderProgram &p : d.reliefSpot)
@@ -1018,6 +1023,7 @@ void Scene::releaseDeferred()
 	for (ShaderProgram &s : d.gbuffer)
 		s.release();
 	d.reliefDecal.program.release();
+	d.normalsDecal.program.release();
 	for (ShaderProgram &s : d.relief)
 		s.release();
 	d.lightShader.release();
@@ -1954,11 +1960,7 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 			(item.deferred && aoFrame_ ? deferred_.aoHost[renderer.frameIndex() % 2] : white_)
 				.bind(renderer, static_cast<u32>(p.aoBuffer));
 		if (p.normalBuffer >= 0)
-			// A split frame's own copy: the next frame's G-buffer was drawn over the target.
-			(!spuFrame_			? deferred_.normal
-			 : spuLightsOnGpu() ? deferred_.packed
-								: deferred_.packedHost[renderer.frameIndex() % 2])
-				.bind(renderer, static_cast<u32>(p.normalBuffer));
+			gbufferNormals(renderer).bind(renderer, static_cast<u32>(p.normalBuffer));
 		if (p.envMap >= 0)
 			(env_ ? *env_ : blackCube_).bind(renderer, static_cast<u32>(p.envMap));
 		if (p.envLod)
@@ -2115,6 +2117,9 @@ Result Scene::loadDecalShader(DecalShader &shader, u32 id)
 	static const char *const kNames[4] = { "decalSize", "decalCamera", "decalScale", "decalFade" };
 	for (u32 i = 0; i < 4; ++i)
 		shader.consts[i] = shader.program.vertexConst(kNames[i]);
+	static const char *const kAxes[3] = { "decalAxisX", "decalAxisY", "decalAxisZ" };
+	for (u32 i = 0; i < 3; ++i)
+		shader.axes[i] = shader.program.vertexConst(kAxes[i]);
 	shader.depthUnit = shader.program.textureUnit("depthBuffer");
 	return shader.depthUnit >= 0 ? Result::Ok : Result::ErrInvalidData;
 }
@@ -2176,20 +2181,38 @@ void Scene::drawDecals(Renderer &renderer, const Camera &camera, const Frustum &
 	if (!decalCount_ || !decalShader_.program.valid())
 		return;
 	gcmContextData *ctx = renderer.context();
+	const DecalShader *bound = nullptr;
 	u32 drawn = 0;
 	for (u32 i = 0; i < decalCount_; ++i) {
 		const Decal &decal = *decals_[i];
 		if (!decal.visible || !decal.texture || !decal.texture->valid() ||
 			!frustum.intersectsSphere(decal.position, static_cast<f32>(length(decal.size)) * 0.5f))
 			continue;
+		DecalShader *const shader = deferredFrame_ && decal.cleanEdges && normalsUnder(decal)
+										? (spuFrame_ ? &deferred_.normalsDecalPacked : &deferred_.normalsDecal)
+										: &decalShader_;
 		if (drawn++ == 0) {
 			rsxSetBlendFunc(ctx, GCM_DST_COLOR, GCM_ZERO, GCM_ZERO, GCM_ONE);
 			rsxSetBlendEquation(ctx, GCM_FUNC_ADD, GCM_FUNC_ADD);
 			rsxSetBlendEnable(ctx, GCM_TRUE);
-			beginDecals(renderer, decalShader_);
 		}
-		setDecal(ctx, decalShader_, decal, camera);
-		decal.texture->bind(renderer, static_cast<u32>(decalShader_.program.standardParams().diffuseMap));
+		if (shader != bound) {
+			beginDecals(renderer, *shader);
+			if (shader != &decalShader_)
+				gbufferNormals(renderer).bind(renderer, static_cast<u32>(shader->program.standardParams().normalBuffer));
+			bound = shader;
+		}
+		setDecal(ctx, *shader, decal, camera);
+		if (shader != &decalShader_) {
+			const Matrix3 toView = camera.view().getUpper3x3() * Matrix3(decal.orientation);
+			// Twice a pixel's larger side at view distance 1: the shader's limit for the mip level.
+			const Matrix4 projection = camera.projection();
+			const f32 pixel = 2.0f * std::max(2.0f / (projection.getCol0().getX() * static_cast<f32>(renderer.width())),
+											  2.0f / (projection.getCol1().getY() * static_cast<f32>(renderer.height())));
+			for (u32 a = 0; a < 3; ++a)
+				shader->program.setVertexConst(ctx, shader->axes[a], Vector4(toView.getCol(a), a == 1 ? pixel : 0.0f));
+		}
+		decal.texture->bind(renderer, static_cast<u32>(shader->program.standardParams().diffuseMap));
 		decalBox_.draw(renderer);
 	}
 	if (!drawn)
@@ -2220,17 +2243,45 @@ void Scene::prepareRelief(const Frustum &frustum, const Camera &camera, const Re
 	NUCLEUS_STAT(stats_.reliefDecals = reliefCount_);
 }
 
+// Whether a sphere reaches into a decal's box.
+static bool reaches(const Decal &d, const Point3 &centre, f32 radius)
+{
+	const Vector3 local = rotate(conj(d.orientation), centre - d.position);
+	const Vector3 outside = maxPerElem(absPerElem(local) - d.size * 0.5f, Vector3(0.0f));
+	return lengthSqr(outside) < radius * radius;
+}
+
+// Whether the G-buffer holds the normals of every surface in the decal's box: not those of
+// materials with shaders of their own.
+bool Scene::normalsUnder(const Decal &decal) const
+{
+	for (u32 i = 0, left = foreignCount_; left && i < drawCount_; ++i) {
+		const DrawItem &item = draws_[i];
+		if (item.layer == LayerBlended || item.deferred)
+			continue;
+		--left;
+		if (reaches(decal, Point3(item.centre[0], item.centre[1], item.centre[2]), item.radius))
+			return false;
+	}
+	return true;
+}
+
+// The G-buffer for the passes after it. DeferredSpu: a split frame's own copy, as the next frame's
+// G-buffer was drawn over the target.
+const Texture &Scene::gbufferNormals(const Renderer &renderer) const
+{
+	return !spuFrame_		  ? deferred_.normal
+		   : spuLightsOnGpu() ? deferred_.packed
+							  : deferred_.packedHost[renderer.frameIndex() % 2];
+}
+
 // Those whose box a sphere reaches into, a bit each.
 u64 Scene::underRelief(const Point3 &centre, f32 radius) const
 {
 	u64 decals = 0;
-	for (u32 i = 0; i < reliefCount_; ++i) {
-		const Decal &d = *relief_[i];
-		const Vector3 local = rotate(conj(d.orientation), centre - d.position);
-		const Vector3 outside = maxPerElem(absPerElem(local) - d.size * 0.5f, Vector3(0.0f));
-		if (lengthSqr(outside) < radius * radius)
+	for (u32 i = 0; i < reliefCount_; ++i)
+		if (reaches(*relief_[i], centre, radius))
 			decals |= 1ull << i;
-	}
 	return decals;
 }
 
@@ -2289,8 +2340,6 @@ void Scene::drawDecalRelief(Renderer &renderer, const Camera &camera)
 	DecalShader &shader = spuFrame_ ? deferred_.reliefDecalPacked : deferred_.reliefDecal;
 	const Texture &target = spuFrame_ ? deferred_.packed : deferred_.normal;
 	const ShaderProgram::StandardParams &p = shader.program.standardParams();
-	const rsxProgramConst *axisX = shader.program.vertexConst("decalAxisX");
-	const rsxProgramConst *axisZ = shader.program.vertexConst("decalAxisZ");
 	const Matrix3 view = camera.view().getUpper3x3();
 	beginDecals(renderer, shader);
 	target.bind(renderer, static_cast<u32>(p.normalBuffer));
@@ -2300,8 +2349,8 @@ void Scene::drawDecalRelief(Renderer &renderer, const Camera &camera)
 		rsxSetWaitForIdle(ctx);
 		renderer.invalidateTextureCache();
 		setDecal(ctx, shader, decal, camera);
-		shader.program.setVertexConst(ctx, axisX, Vector4(view * rotate(decal.orientation, Vector3::xAxis()), decal.relief));
-		shader.program.setVertexConst(ctx, axisZ, Vector4(view * rotate(decal.orientation, Vector3::zAxis()), 0.0f));
+		shader.program.setVertexConst(ctx, shader.axes[0], Vector4(view * rotate(decal.orientation, Vector3::xAxis()), decal.relief));
+		shader.program.setVertexConst(ctx, shader.axes[2], Vector4(view * rotate(decal.orientation, Vector3::zAxis()), 0.0f));
 		decal.normalMap->bind(renderer, static_cast<u32>(p.normalMap), true);
 		decalBox_.draw(renderer);
 	}

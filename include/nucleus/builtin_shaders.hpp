@@ -233,6 +233,14 @@ enum class Id {
 	DecalRelief,
 	DecalReliefPacked,	/*!< \brief DecalRelief for DeferredSpu's packed G-buffer. */
 
+	/*! \brief Decal for Decal::cleanEdges, in the deferred lighting modes: the surface's normal from
+	the G-buffer (normalBuffer) too, so that the pixels along its edges get the decal.
+
+	Uses what Decal does, and decalAxisX, decalAxisY, decalAxisZ, normalBuffer.
+	*/
+	DecalNormals,
+	DecalNormalsPacked,	/*!< \brief DecalNormals for DeferredSpu's packed G-buffer. */
+
 	/*! \brief Lit with the normal from the G-buffer (normalBuffer), for the deferred objects under
 	a decal with relief.
 

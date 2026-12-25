@@ -70,6 +70,14 @@ struct Decal {
 	f32 fadeStart = 0.8f;
 	f32 fadeEnd = 1.3f;		/*!< \brief The angle from which on the decal is gone, in radians (74 degrees). */
 	bool visible = true;	/*!< \brief Whether it is drawn. */
+
+	/*! \brief Marks the single pixels along edges too, which decals otherwise miss.
+
+	For marks that stand out on surfaces with holes (fences, grates, leaves), whose edges would show as
+	bright rims. In the deferred lighting modes only, and where no material with a shader of its own (not
+	BuiltinShaders Lit and its twins) reaches into the box. Costs about 65 % more GPU time.
+	*/
+	bool cleanEdges = false;
 };
 
 } // namespace nucleus

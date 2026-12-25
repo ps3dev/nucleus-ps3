@@ -1,0 +1,4 @@
+// nucleus_decal_normals.fcg for the packed G-buffer (DeferredSpu).
+#define NUCLEUS_DECAL_NORMALS
+#define NUCLEUS_GBUFFER_PACKED
+#include "nucleus_decal.fcg"

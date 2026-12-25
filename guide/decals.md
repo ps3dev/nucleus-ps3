@@ -19,7 +19,8 @@ scene.addDecal(&scorch);                   // up to 64; change it freely between
 - `color` tints it (alpha: the opacity), `uvTransform` picks a part of an atlas, `orientation` turns
   the box. It fades towards the box's top and bottom (`edgeFade`) and on surfaces steep to its y
   axis (`fadeStart`, `fadeEnd`), so nothing smears down a wall. The surface's normal comes from
-  the depth buffer; single pixels along the edges of objects in front can miss the decal.
+  the depth buffer; single pixels along the edges of objects in front can miss the decal
+  (`cleanEdges`, below).
 - Moving objects passing through the box get it too.
 - `normalMap` gives it relief: cracks and dents that catch the light of every lamp and the sun, in
   `Deferred` and `DeferredSpu` (`Forward` stores no normals and draws only the texture). `relief` sets
@@ -39,6 +40,15 @@ touched by such a decal then take their normal from there in the later passes to
 for the built-in `Lit` shaders, while materials with shaders of their own get it only from the
 light buffer's lights. In `DeferredSpu`, objects much larger than the decals (a floor) pay for that
 only in the screen rectangle around the decals' boxes.
+
+On surfaces with holes (fences, grates, leaves) a dark mark can show bright rims, one pixel wide, around
+them. `cleanEdges` closes these in the deferred modes, with the normals stored there; `Forward` keeps them:
+
+```cpp
+scorch.cleanEdges = true;                  // off by default: takes about 65 % more GPU time
+```
+
+It has no effect while an object whose material has a shader of its own reaches into the decal's box.
 
 The shader takes 21 fragment cycles on each pixel the box covers. camera_demo's first five decals (scorch
 marks around the sparks, a ring painted over a cube's edge) cost 0.03 ms (field) to 0.11 ms (fence)

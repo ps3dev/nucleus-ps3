@@ -14,6 +14,8 @@
 //   COLOR0     the tint, a: the opacity
 // NUCLEUS_RELIEF (nucleus_decal_relief.vcg): also the box's x and z axes in view space as
 // TEXCOORD6 (w: the relief's strength) and TEXCOORD7.
+// NUCLEUS_DECAL_NORMALS (nucleus_decal_normals.vcg): the box's y axis (TEXCOORD6, w: decalAxisY's) and box - camera
+// (TEXCOORD7), both in view space.
 void main(float3 position : POSITION,
 		  uniform float4x4 modelViewProj,
 		  uniform float4 decalSize,
@@ -27,6 +29,13 @@ void main(float3 position : POSITION,
 		  uniform float4 decalAxisZ,
 		  out float4 oAxisX : TEXCOORD6,
 		  out float3 oAxisZ : TEXCOORD7,
+#endif
+#ifdef NUCLEUS_DECAL_NORMALS
+		  uniform float4 decalAxisX,
+		  uniform float4 decalAxisY,
+		  uniform float4 decalAxisZ,
+		  out float4 oAxisY : TEXCOORD6,
+		  out float3 oViewRay : TEXCOORD7,
 #endif
 		  out float4 oPosition : POSITION,
 		  out float4 oColor : COLOR0,
@@ -49,5 +58,9 @@ void main(float3 position : POSITION,
 #ifdef NUCLEUS_RELIEF
 	oAxisX = decalAxisX;
 	oAxisZ = decalAxisZ.xyz;
+#endif
+#ifdef NUCLEUS_DECAL_NORMALS
+	oAxisY = decalAxisY;
+	oViewRay = decalAxisX.xyz * oRay.x + decalAxisY.xyz * oRay.y + decalAxisZ.xyz * oRay.z;
 #endif
 }

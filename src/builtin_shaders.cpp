@@ -6,6 +6,9 @@
 #include "nucleus_bloom_blur_fpo.h"
 #include "nucleus_decal_fpo.h"
 #include "nucleus_decal_vpo.h"
+#include "nucleus_decal_normals_fpo.h"
+#include "nucleus_decal_normals_packed_fpo.h"
+#include "nucleus_decal_normals_vpo.h"
 #include "nucleus_decal_relief_fpo.h"
 #include "nucleus_decal_relief_packed_fpo.h"
 #include "nucleus_decal_relief_vpo.h"
@@ -194,6 +197,10 @@ Result load(ShaderProgram &program, Id id)
 		return program.load("decal_relief", nucleus_decal_relief_vpo, nucleus_decal_relief_fpo);
 	case Id::DecalReliefPacked:
 		return program.load("decal_relief_packed", nucleus_decal_relief_vpo, nucleus_decal_relief_packed_fpo);
+	case Id::DecalNormals:
+		return program.load("decal_normals", nucleus_decal_normals_vpo, nucleus_decal_normals_fpo);
+	case Id::DecalNormalsPacked:
+		return program.load("decal_normals_packed", nucleus_decal_normals_vpo, nucleus_decal_normals_packed_fpo);
 	case Id::LitRelief:
 		return program.load("lit_relief", nucleus_lit_vpo, nucleus_lit_relief_fpo);
 	case Id::LitReliefSkinned:
