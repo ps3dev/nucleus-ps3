@@ -92,34 +92,50 @@ static inline void phys_plane_sphere(const PhysBody *plane, const PhysBody *sphe
 	phys_point(m, pv_madd(c, n, -(sphere->size[0] + 0.5f * s)), s, 0);
 }
 
-/* A capsule's line against something along the normal n, from that to the capsule: the points at
- * the line's places lo and hi (each if it is near enough), and at best unless one of these is as
- * deep. at: the separation at the line's middle, slope: its change along the line. */
-static inline void phys_capsule_points(PhysManifold *m, PhysV3 c, PhysV3 u, float radius, PhysV3 n, float at, float slope, float lo,
-									   float hi, float best)
+/* the middle axis of a unit quaternion's rotation: a capsule's line */
+static inline PhysF4 phys_axis_y(PhysF4 q)
 {
-	const float s[3] = { lo, hi, best };
-	float deepest = 1e30f;
-	uint32_t i;
+	PhysF4 r[3];
 
-	pv_store(m->normal, n);
-	for (i = 0; i < 3; i++) {
-		const float d = at + slope * s[i];
+	pf4_rotation(q, r);
+	return pf4_xyz(r[1]);
+}
 
-		if (d > PHYS_MARGIN || (i == 1 && hi - lo < 1e-3f) || (i == 2 && d > deepest - 0.001f))
-			continue;
-		deepest = pf_min(deepest, d);
-		phys_point(m, pv_madd(pv_madd(c, u, s[i]), n, -(radius + 0.5f * d)), d, i + 1);
+/* A capsule's line (its middle c, unit vector u) against something along the normal n, from that to
+ * the capsule: the points at the line's places lo and hi (each if it is near enough), and at best
+ * unless one of these is as deep. at: the separation at the line's middle, slope: its change along
+ * the line. Numbers are in all lanes. */
+static inline void phys_capsule_points(PhysManifold *m, PhysF4 c, PhysF4 u, PhysF4 radius, PhysF4 n, PhysF4 at, PhysF4 slope,
+									   PhysF4 lo, PhysF4 hi, PhysF4 best)
+{
+	const PhysF4 margin = pf4(PHYS_MARGIN), none = pf4(1e30f), half = pf4(0.5f);
+	const PhysF4 s[3] = { lo, hi, best };
+	const PhysF4 d0 = pf4_madd(slope, lo, at), d1 = pf4_madd(slope, hi, at), d2 = pf4_madd(slope, best, at);
+	const PhysF4 d[3] = { d0, d1, d2 };
+	const PhysI4 out0 = pf4_above(d0, margin), out1 = pf4_above(d1, margin) | pf4_above(pf4(1e-3f), hi - lo);
+	const PhysF4 deepest = pf4_min(pf4_select(d0, none, out0), pf4_select(d1, none, out1));
+	const PhysI4 out[3] = { out0, out1, pf4_above(d2, pf4_min(margin, deepest - pf4(0.001f))) };
+	uint32_t i, k = 0;
+
+	pf4_store(m->normal, n);
+	for (i = 0; i < 3; i++) {	/* written in any case, and over if it was none: no branches */
+		const PhysI4 id = { (int32_t)i + 1, 0, 0, 0 };
+
+		pf4_store(m->points[k].position, pf4_with(pf4_nmsub(n, pf4_madd(half, d[i], radius), pf4_madd(u, s[i], c)), d[i]));
+		pf4_store((float *)&m->points[k].id, (PhysF4)id);
+		k += ~phys_bits(out[i]) & 1;
 	}
+	m->count = k;
 }
 
 static inline void phys_plane_capsule(const PhysBody *plane, const PhysBody *capsule, PhysManifold *m)
 {
-	const PhysV3 n = pv_load(plane->size), c = pv_load(capsule->position), u = pm_from_quat(capsule->rotation).c[1];
-	const float slope = pv_dot(n, u), h = capsule->size[1];
+	const PhysF4 plane_at = pf4_load(plane->size), n = pf4_xyz(plane_at), size = pf4_load(capsule->size);
+	const PhysF4 c = pf4_load(capsule->position), u = phys_axis_y(pf4_load(capsule->rotation));
+	const PhysF4 slope = pf4_dot(n, u), radius = pf4_lane(size, 0), h = pf4_lane(size, 1), low = pf4(0.0f) - h;
 
-	phys_capsule_points(m, c, u, capsule->size[0], n, pv_dot(n, c) - plane->size_w - capsule->size[0], slope, -h, h,
-						slope > 0.0f ? -h : h);
+	phys_capsule_points(m, c, u, radius, n, pf4_dot(n, c) - pf4_lane(plane_at, 3) - radius, slope, low, h,
+						pf4_select(h, low, pf4_above(slope, pf4(0.0f))));
 }
 
 static inline void phys_capsule_sphere(const PhysBody *capsule, const PhysBody *sphere, PhysManifold *m)
@@ -139,191 +155,212 @@ static inline void phys_capsule_sphere(const PhysBody *capsule, const PhysBody *
 	phys_point(m, pv_madd(a, n, capsule->size[0] + 0.5f * (dist - r)), dist - r, 0);
 }
 
-static inline void phys_capsule_capsule(const PhysBody *a, const PhysBody *b, PhysManifold *m)
+/* the normal where a's line and b's meet: square to both */
+static PHYS_APART PhysF4 phys_lines_meet(PhysF4 u, PhysF4 v, PhysF4 d, PhysF4 apart)
 {
-	const PhysV3 ca = pv_load(a->position), cb = pv_load(b->position), d = pv_sub(ca, cb);
-	const PhysV3 u = pm_from_quat(a->rotation).c[1], v = pm_from_quat(b->rotation).c[1];
-	const float ha = a->size[1], hb = b->size[1], r = a->size[0] + b->size[0];
-	const float uv = pv_dot(u, v), du = pv_dot(d, u), dv = pv_dot(d, v), apart = 1.0f - uv * uv;
-	float s, t, dist, lo, hi;
-	PhysV3 e, n, x;
+	const PhysF4 zero = pf4(0.0f);
+	PhysF4 n, x;
 
-	/* the lines' places nearest to each other: s on b's, t on a's */
-	s = apart > 1e-6f ? pf_clamp((dv - uv * du) / apart, -hb, hb) : 0.0f;
-	t = pf_clamp(uv * s - du, -ha, ha);
-	s = pf_clamp(uv * t + dv, -hb, hb);
-	e = pv_sub(pv_madd(cb, v, s), pv_madd(ca, u, t));
-	dist = sqrtf(pv_dot(e, e));
-	if (dist > r + PHYS_MARGIN)
-		return;
-	if (dist > 1e-6f) {
-		n = pv_scale(e, 1.0f / dist);
-	} else if (apart > 1e-6f) {	/* the lines cross */
-		n = pv_scale(pv_cross(u, v), 1.0f / sqrtf(apart));
-		if (pv_dot(n, d) > 0.0f)
-			n = pv_neg(n);
-	} else {
-		pv_basis(u, &n, &x);
+	if (phys_bits(pf4_above(apart, pf4(1e-6f)))) {
+		n = pf4_cross(u, v) * pf4_rsqrt(apart);
+		return pf4_xyz(pf4_select(n, zero - n, pf4_above(pf4_dot(n, d), zero)));
 	}
-	/* side by side: the stretch of b's line beside a's */
-	lo = hi = s;
-	if (apart < 0.002f) {
-		lo = pf_max(dv - ha, -hb);
-		hi = pf_min(dv + ha, hb);
-		if (lo > hi)
-			lo = hi = s;
-	}
-	if (lo == hi)
-		phys_capsule_points(m, cb, v, b->size[0], n, dist - r, 0.0f, s, s, s);
-	else	/* the separation along n of the points side by side */
-		phys_capsule_points(m, cb, v, b->size[0], n, du * pv_dot(n, u) - pv_dot(n, d) - r, pv_dot(n, v) - uv * pv_dot(n, u), lo, hi, s);
+	pf4_basis(u, &n, &x);
+	return n;
 }
 
-/* how fast the distance from a box to a line's place s changes there, times that distance */
-static inline float phys_line_box_slope(const float *c, const float *u, const float *half, float s)
+static inline void phys_capsule_capsule(const PhysBody *a, const PhysBody *b, PhysManifold *m)
 {
-	float sum = 0.0f;
+	const PhysF4 zero = pf4(0.0f), one = pf4(1.0f), tiny = pf4(1e-6f);
+	const PhysF4 ca = pf4_load(a->position), cb = pf4_load(b->position), d = ca - cb;
+	const PhysF4 u = phys_axis_y(pf4_load(a->rotation)), v = phys_axis_y(pf4_load(b->rotation));
+	const PhysF4 size_a = pf4_load(a->size), size_b = pf4_load(b->size), radius = pf4_lane(size_b, 0);
+	const PhysF4 ha = pf4_lane(size_a, 1), hb = pf4_lane(size_b, 1), r = pf4_lane(size_a, 0) + radius, reach = r + pf4(PHYS_MARGIN);
+	const PhysF4 dots = pf4_sums4(u * v, d * u, d * v, zero);
+	const PhysF4 uv = pf4_lane(dots, 0), du = pf4_lane(dots, 1), dv = pf4_lane(dots, 2), apart = pf4_nmsub(uv, uv, one);
+	PhysF4 s, t, e, ee, inv, n, dist, lo, hi, along;
+	PhysI4 beside;
+
+	/* the lines' places nearest to each other: s on b's, t on a's */
+	s = pf4_nmsub(uv, du, dv) * pf4_rcp(pf4_max(apart, tiny));
+	s = pf4_select(zero, pf4_max(pf4_min(s, hb), zero - hb), pf4_above(apart, tiny));
+	t = pf4_max(pf4_min(pf4_madd(uv, s, zero - du), ha), zero - ha);
+	s = pf4_max(pf4_min(pf4_madd(uv, t, dv), hb), zero - hb);
+	e = pf4_madd(v, s, cb) - pf4_madd(u, t, ca);
+	ee = pf4_dot(e, e);
+	if (phys_bits(pf4_above(ee, reach * reach)))
+		return;
+	inv = pf4_rsqrt(pf4_max(ee, pf4(1e-12f)));
+	dist = ee * inv;
+	n = pf4_xyz(e * inv);
+	if (__builtin_expect(phys_bits(pf4_above(tiny, dist)), 0))
+		n = phys_lines_meet(u, v, d, apart);
+	/* side by side: the stretch of b's line beside a's, and the separation along n there */
+	lo = pf4_max(dv - ha, zero - hb);
+	hi = pf4_min(dv + ha, hb);
+	beside = pf4_above(pf4(0.002f), apart) & pf4_above(hi, lo);
+	along = pf4_sums4(n * u, n * v, n * d, zero);
+	phys_capsule_points(m, cb, v, radius, n, pf4_select(dist, pf4_madd(du, pf4_lane(along, 0), zero - pf4_lane(along, 2)), beside) - r,
+						pf4_select(zero, pf4_nmsub(uv, pf4_lane(along, 0), pf4_lane(along, 1)), beside), pf4_select(s, lo, beside),
+						pf4_select(s, hi, beside), s);
+}
+
+/* The line c + s u, s from -h to h, runs through the box: the normal out the shortest way, through a
+ * face or over an edge; there best becomes the line's place nearest to that edge. */
+static PHYS_APART PhysF4 phys_line_out(PhysF4 centre, PhysF4 axis, PhysF4 box, float h, PhysF4 *best)
+{
+	const float *c = (const float *)&centre, *u = (const float *)&axis, *half = (const float *)&box;
+	PhysF4 out = pf4(0.0f);
+	float *n = (float *)&out, most = -1e30f;
 	int i;
 
 	for (i = 0; i < 3; i++) {
-		const float p = c[i] + s * u[i];
+		const float s = pf_abs(c[i]) - half[i] - h * pf_abs(u[i]);
 
-		sum += u[i] * (p - pf_clamp(p, -half[i], half[i]));
+		if (s > most) {
+			most = s;
+			n[0] = n[1] = n[2] = 0.0f;
+			n[i] = c[i] < 0.0f ? -1.0f : 1.0f;
+		}
 	}
-	return sum;
+	for (i = 0; i < 3; i++) {
+		const int j = i == 2 ? 0 : i + 1, k = i == 0 ? 2 : i - 1;
+		const float ll = u[j] * u[j] + u[k] * u[k];
+
+		if (ll > 1e-3f) {
+			/* the line x the box's axis i */
+			const float inv = 1.0f / sqrtf(ll), nj = u[k] * inv, nk = -u[j] * inv, d = c[j] * nj + c[k] * nk;
+			const float s = pf_abs(d) - half[j] * pf_abs(nj) - half[k] * pf_abs(nk);
+
+			if (s > most + PHYS_EDGE_TOLERANCE) {
+				most = s;
+				n[i] = 0.0f;
+				n[j] = d < 0.0f ? -nj : nj;
+				n[k] = d < 0.0f ? -nk : nk;
+				/* the line's place nearest to that edge, along i */
+				*best = pf4(pf_clamp(((n[j] < 0.0f ? -half[j] : half[j]) - c[j]) * u[j] / ll +
+										 ((n[k] < 0.0f ? -half[k] : half[k]) - c[k]) * u[k] / ll, -h, h));
+			}
+		}
+	}
+	return out;
 }
 
 static inline void phys_box_capsule(const PhysBody *box, const PhysBody *capsule, PhysManifold *m)
 {
-	const PhysM3 r = pm_from_quat(box->rotation);
-	const PhysV3 centre = pv_load(capsule->position), axis = pm_from_quat(capsule->rotation).c[1];
-	const PhysV3 cl = pm_tmul(&r, pv_sub(centre, pv_load(box->position))), ul = pm_tmul(&r, axis);
-	const float c[3] = { cl.x, cl.y, cl.z }, u[3] = { ul.x, ul.y, ul.z };
-	const float *half = box->size;
-	const float radius = capsule->size[0], h = capsule->size[1];
-	float n[3], lo = -h, hi = h, glo, ghi, best, dd = 0.0f, dist = 1e30f, at, slope;
-	int i, face = 0, along = -1;
+	const PhysF4 zero = pf4(0.0f), one = pf4(1.0f), tiny = pf4(1e-6f), far = pf4(1e30f), low = zero - far;
+	const PhysF4 centre = pf4_load(capsule->position), axis = phys_axis_y(pf4_load(capsule->rotation));
+	const PhysF4 size = pf4_load(capsule->size), half = pf4_load(box->size);
+	const PhysF4 radius = pf4_lane(size, 0), h = pf4_lane(size, 1), reach = radius + pf4(PHYS_MARGIN);
+	PhysF4 r[3], rows[3], c, u, size_u, inv, s[2], g[2], n, most, dist, dd, best, lo, hi, below, above, ends[2], sums, at, slope;
+	PhysF4 face, face_at, face_slope, face_lo, face_hi, face_low;
+	PhysI4 flat, is_face, along, on, some;
+	uint32_t i;
 
-	/* The line's place nearest to the box: the distance only falls, then only rises along the line,
-	 * and between the box's planes its square is a parabola. */
-	for (i = 0; i < 6; i++) {
-		const float d = u[i >> 1];
+	/* the line in the box's axes */
+	pf4_rotation(pf4_load(box->rotation), r);
+	pf4_transpose3(r, rows);
+	c = pf4_mul(rows, centre - pf4_load(box->position));
+	u = pf4_mul(rows, axis);
+	size_u = pf4_abs(u);
 
-		if (pf_abs(d) > 1e-6f) {
-			const float s = ((i & 1 ? half[i >> 1] : -half[i >> 1]) - c[i >> 1]) / d;
+	/* The line's place nearest to the box. g: half the change of the distance's square along the line;
+	 * it only grows, and is straight between the box's planes. So it is taken at all of these
+	 * (s: x y z) and at the line's ends (the fourth lane), and 0 lies between the last place where it
+	 * is below and the first where it is above. */
+	flat = pf4_above(tiny, size_u);
+	inv = pf4_rcp(pf4_select(u, tiny, flat));
+	s[0] = (zero - half - c) * inv;
+	s[1] = (half - c) * inv;
+	ends[0] = pf4_min(s[0], s[1]);
+	ends[1] = pf4_max(s[0], s[1]);
+	below = pf4_with(s[0], zero - h);
+	above = pf4_with(s[1], h);
+	s[0] = pf4_max(pf4_min(below, h), zero - h);
+	s[1] = pf4_max(pf4_min(above, h), zero - h);
+	{
+		const PhysF4 cx = pf4_lane(c, 0), cy = pf4_lane(c, 1), cz = pf4_lane(c, 2);
+		const PhysF4 ux = pf4_lane(u, 0), uy = pf4_lane(u, 1), uz = pf4_lane(u, 2);
+		const PhysF4 hx = pf4_lane(half, 0), hy = pf4_lane(half, 1), hz = pf4_lane(half, 2);
 
-			if (s > lo && s < hi) {
-				const float g = phys_line_box_slope(c, u, half, s);
+		for (i = 0; i < 2; i++) {
+			const PhysF4 x = pf4_madd(s[i], ux, cx), y = pf4_madd(s[i], uy, cy), z = pf4_madd(s[i], uz, cz);
 
-				if (g < 0.0f)
-					lo = s;
-				else if (g > 0.0f)
-					hi = s;
-				else
-					lo = hi = s;
-			}
+			g[i] = pf4_madd(ux, x - pf4_max(pf4_min(x, hx), zero - hx),
+							pf4_madd(uy, y - pf4_max(pf4_min(y, hy), zero - hy), uz * (z - pf4_max(pf4_min(z, hz), zero - hz))));
 		}
 	}
-	glo = phys_line_box_slope(c, u, half, lo);
-	ghi = phys_line_box_slope(c, u, half, hi);
-	if (glo >= 0.0f && ghi <= 0.0f)
-		best = 0.5f * (lo + hi);	/* as near everywhere between */
-	else
-		best = glo >= 0.0f ? lo : ghi <= 0.0f ? hi : lo - (hi - lo) * glo / (ghi - glo);
+	{
+		/* where it is 0 counts as both: in the box, or as near all along */
+		const PhysI4 b0 = ~pf4_above(g[0], zero), b1 = ~pf4_above(g[1], zero), a0 = ~pf4_above(zero, g[0]), a1 = ~pf4_above(zero, g[1]);
+		const PhysF4 none = pf4(-1e30f);
+		/* the greatest of: the places below, minus those above, g below, minus g above */
+		const PhysF4 sb = pf4_max(pf4_select(none, s[0], b0), pf4_select(none, s[1], b1));
+		const PhysF4 sa = pf4_max(pf4_select(none, zero - s[0], a0), pf4_select(none, zero - s[1], a1));
+		const PhysF4 gb = pf4_max(pf4_select(none, g[0], b0), pf4_select(none, g[1], b1));
+		const PhysF4 ga = pf4_max(pf4_select(none, zero - g[0], a0), pf4_select(none, zero - g[1], a1));
+		PhysF4 t[4], v, no_b, no_a;
 
-	for (i = 0; i < 3; i++) {
-		const float p = c[i] + best * u[i];
-
-		n[i] = p - pf_clamp(p, -half[i], half[i]);
-		dd += n[i] * n[i];
+		pf4_transpose4(sb, sa, gb, ga, t);
+		v = pf4_max(pf4_max(t[0], t[1]), pf4_max(t[2], t[3]));
+		no_b = pf4_lane(v, 2);
+		no_a = zero - pf4_lane(v, 3);
+		/* none below: g only rises from the line's start; none above: it is nearest at its end */
+		below = pf4_max(pf4_lane(v, 0), zero - h);
+		above = pf4_min(zero - pf4_lane(v, 1), h);
+		no_b = pf4_select(no_b, zero, pf4_above(pf4(-1e29f), no_b));
+		no_a = pf4_select(no_a, zero, pf4_above(no_a, pf4(1e29f)));
+		/* both 0: the middle of where it is */
+		some = pf4_above(no_a - no_b, pf4(1e-20f));
+		best = pf4_select(pf4(0.5f) * (below + above),
+						  pf4_nmsub((above - below) * no_b, pf4_rcp(pf4_select(one, no_a - no_b, some)), below), some);
 	}
-	if (dd > (radius + PHYS_MARGIN) * (radius + PHYS_MARGIN))
+
+	n = pf4_madd(best, u, c);
+	n = n - pf4_max(pf4_min(n, half), zero - half);
+	dd = pf4_dot(n, n);
+	if (phys_bits(pf4_above(dd, reach * reach)))
 		return;
-	if (dd > 1e-10f) {
-		dist = sqrtf(dd);
-		for (i = 0; i < 3; i++)
-			n[i] /= dist;
+	if (__builtin_expect(phys_bits(pf4_above(dd, pf4(1e-10f))), 1)) {
+		const PhysF4 over = pf4_rsqrt(dd);
+
+		dist = dd * over;
+		n = n * over;
 	} else {
-		/* the line runs through the box: out the shortest way, through a face or over an edge */
-		float most = -1e30f;
-
-		for (i = 0; i < 3; i++) {
-			const float s = pf_abs(c[i]) - half[i] - h * pf_abs(u[i]);
-
-			if (s > most) {
-				most = s;
-				n[0] = n[1] = n[2] = 0.0f;
-				n[i] = c[i] < 0.0f ? -1.0f : 1.0f;
-			}
-		}
-		for (i = 0; i < 3; i++) {
-			const int j = i == 2 ? 0 : i + 1, k = i == 0 ? 2 : i - 1;
-			const float ll = u[j] * u[j] + u[k] * u[k];
-
-			if (ll > 1e-3f) {
-				/* the line x the box's axis i */
-				const float inv = 1.0f / sqrtf(ll), nj = u[k] * inv, nk = -u[j] * inv, d = c[j] * nj + c[k] * nk;
-				const float s = pf_abs(d) - half[j] * pf_abs(nj) - half[k] * pf_abs(nk);
-
-				if (s > most + PHYS_EDGE_TOLERANCE) {
-					most = s;
-					n[i] = 0.0f;
-					n[j] = d < 0.0f ? -nj : nj;
-					n[k] = d < 0.0f ? -nk : nk;
-					/* the line's place nearest to that edge, along i */
-					best = pf_clamp(((n[j] < 0.0f ? -half[j] : half[j]) - c[j]) * u[j] / ll +
-										((n[k] < 0.0f ? -half[k] : half[k]) - c[k]) * u[k] / ll, -h, h);
-				}
-			}
-		}
+		dist = far;
+		n = phys_line_out(c, u, half, capsule->size[1], &best);
 	}
+	most = pf4_most3(pf4_abs(n));
 
-	for (i = 1; i < 3; i++)
-		if (pf_abs(n[i]) > pf_abs(n[face]))
-			face = i;
-	lo = -h;
-	hi = h;
-	if (pf_abs(n[face]) > 0.996f) {
-		/* (nearly) square to a face: the stretch of the line over it */
-		for (i = 0; i < 3; i++) {
-			if (i == face)
-				continue;
-			if (pf_abs(u[i]) > 1e-6f) {
-				const float s = c[i] / u[i], w = half[i] / pf_abs(u[i]);
+	/* (nearly) square to a face: the stretch of the line over it, unless what is nearest lies beside it */
+	is_face = ~pf4_above(most, pf4_abs(n));
+	face = pf4_select(zero, pf4_select(one, pf4(-1.0f), pf4_above(zero, n)), is_face);
+	ends[0] = pf4_select(ends[0], pf4_select(low, far, pf4_above(pf4_abs(c), half)), flat);
+	ends[1] = pf4_select(ends[1], far, flat);
+	face_lo = pf4_max(pf4_most3(pf4_select(ends[0], low, is_face)), zero - h);
+	face_hi = pf4_min(zero - pf4_most3(pf4_select(zero - ends[1], low, is_face)), h);
+	sums = pf4_sums4(face * c, face * u, pf4_abs(face) * half, zero);
+	face_at = pf4_lane(sums, 0) - pf4_lane(sums, 2);
+	face_slope = pf4_lane(sums, 1);
+	face_low = pf4_select(face_hi, face_lo, pf4_above(face_slope, zero));
+	on = pf4_above(most, pf4(0.996f)) & ~pf4_above(face_lo, face_hi) &
+		 pf4_above(dist + pf4(0.002f), pf4_madd(face_low, face_slope, face_at));
 
-				lo = pf_max(lo, -s - w);
-				hi = pf_min(hi, -s + w);
-			} else if (pf_abs(c[i]) > half[i]) {
-				hi = lo - 1.0f;
-			}
-		}
-		if (lo <= hi) {
-			const float side = n[face] < 0.0f ? -1.0f : 1.0f, low = side * u[face] > 0.0f ? lo : hi;
-
-			/* not when what is nearest lies beside the face */
-			if (side * (c[face] + low * u[face]) - half[face] < dist + 0.002f) {
-				n[face] = side;
-				n[face == 2 ? 0 : face + 1] = n[face == 0 ? 2 : face - 1] = 0.0f;
-				best = low;
-				along = face;
-			}
-		}
-	}
-	if (along < 0) {
-		/* over an edge: the stretch along it, if the line goes the same way; else a point */
-		for (i = 0; i < 3; i++)
-			if (pf_abs(n[i]) < 1e-3f && pf_abs(u[i]) > 0.999f) {
-				along = i;
-				lo = pf_max(-h, -c[i] * u[i] - half[i]);
-				hi = pf_min(h, -c[i] * u[i] + half[i]);
-			}
-		if (along < 0 || lo > hi)
-			lo = hi = best;
-	}
-	at = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - radius -
-		 (half[0] * pf_abs(n[0]) + half[1] * pf_abs(n[1]) + half[2] * pf_abs(n[2]));
-	slope = n[0] * u[0] + n[1] * u[1] + n[2] * u[2];
-	phys_capsule_points(m, centre, axis, radius, pm_mul(&r, pv3(n[0], n[1], n[2])), at, slope, lo, hi, best);
+	/* else over an edge: the stretch along it, if the line goes the same way; or a point */
+	along = pf4_above(pf4(1e-3f), pf4_abs(n)) & pf4_above(size_u, pf4(0.999f));
+	lo = pf4_most3(pf4_select(low, zero - pf4_madd(c, u, half), along));
+	hi = zero - pf4_most3(pf4_select(low, pf4_madd(c, u, zero - half), along));
+	some = pf4_above(lo, pf4(-1e29f));
+	lo = pf4_max(lo, zero - h);
+	hi = pf4_min(hi, h);
+	some = some & ~pf4_above(lo, hi);
+	sums = pf4_sums4(n * c, n * u, pf4_abs(n) * half, zero);
+	at = pf4_select(pf4_lane(sums, 0) - pf4_lane(sums, 2), face_at, on);
+	slope = pf4_select(pf4_lane(sums, 1), face_slope, on);
+	lo = pf4_select(pf4_select(best, lo, some), face_lo, on);
+	hi = pf4_select(pf4_select(best, hi, some), face_hi, on);
+	n = pf4_select(n, face, on);
+	phys_capsule_points(m, centre, axis, radius, pf4_xyz(pf4_mul(r, n)), at - radius, slope, lo, hi, pf4_select(best, face_low, on));
 }
 
 /* up to 12 points of a face, some of them not there, in the face's axes */
