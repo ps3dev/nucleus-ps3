@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 
+#include <nucleus/material.hpp>
 #include <nucleus/model.hpp>
 #include <nucleus/physics/character.hpp>
 #include <nucleus/scene.hpp>
@@ -12,6 +13,15 @@ namespace {
 
 constexpr f32 kTurn = 12.0f;		// radians per second at most
 constexpr f32 kStanding = 0.25f;	// m/s: slower is no walk
+
+void replace(SceneNode *n, const ShaderProgram *shader, const Material *by)
+{
+	for (; n; n = n->nextSibling()) {
+		if (n->mesh() && n->material()->shader == shader)
+			n->setRenderable(n->mesh(), by);
+		replace(n->firstChild(), shader, by);
+	}
+}
 
 } // namespace
 
@@ -40,6 +50,8 @@ Result Robot::init(const Model &model, Scene &scene, SceneNode *body, f32 middle
 	return Result::Ok;
 }
 
+void Robot::setGlow(const ShaderProgram *unlit, Material *glow) { replace(root_->firstChild(), unlit, glow); }
+
 void Robot::setVisible(bool visible) { root_->setVisible(visible); }
 
 void Robot::face(const Vector3 &direction)
@@ -62,10 +74,10 @@ void Robot::change(State state, f32 fade)
 
 void Robot::update(const PhysicsCharacter &character, const Vector3 &velocity, f32 dt)
 {
-	const f32 wanted = length(velocity);
-	if (wanted > 0.1f) {
+	const Vector3 way = length(velocity) > 0.1f ? velocity : look_;
+	if (length(way) > 0.1f) {
 		const f32 most = kTurn * dt;
-		const f32 turn = remainderf(atan2f(velocity.getX(), velocity.getZ()) - heading_, 2.0f * kPi);
+		const f32 turn = remainderf(atan2f(way.getX(), way.getZ()) - heading_, 2.0f * kPi);
 		heading_ += turn > most ? most : turn < -most ? -most : turn;
 		root_->setRotation(Quat::rotationY(heading_));
 	}

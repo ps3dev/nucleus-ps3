@@ -161,6 +161,23 @@ Result createStep(Sound &sound)	// metal on stone
 	});
 }
 
+Result createAlarm(Sound &sound)	// two rising chirps
+{
+	return record(sound, 0.36f, [](f32 t) {
+		const f32 u = t < 0.18f ? t : t - 0.18f;
+		const f32 hz = t < 0.18f ? 620.0f : 830.0f;
+		return expf(-9.0f * u) * fminf(u * 200.0f, 1.0f) * (0.35f * tone(hz, t) + 0.16f * tone(2.0f * hz, t) + 0.1f * tone(3.01f * hz, t));
+	});
+}
+
+Result createCaught(Sound &sound)	// a clank, and a falling tone
+{
+	return record(sound, 0.9f, [](f32 t) {
+		return expf(-14.0f * t) * (0.35f * tone(310.0f, t) + 0.25f * tone(743.0f, t) + 0.3f * hiss(2500.0f, t)) +
+			   0.3f * expf(-3.5f * t) * tone(330.0f - 110.0f * t, t);
+	});
+}
+
 Result createLanding(Sound &sound)
 {
 	return record(sound, 0.3f, [](f32 t) {

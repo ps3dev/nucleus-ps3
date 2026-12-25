@@ -79,6 +79,10 @@ public:
 	const Mesh *mesh() const { return mesh_; }
 	/*! \brief Returns the material the node draws with. */
 	const Material *material() const { return material_; }
+	/*! \brief Returns its first child, or nullptr: with nextSibling() all of them, in no set order. */
+	SceneNode *firstChild() const { return firstChild_; }
+	/*! \brief Returns the next child of its parent, or nullptr after the last. */
+	SceneNode *nextSibling() const { return nextSibling_; }
 
 	/*! \brief Sets the nodes the joints of the node's mesh refer to (skinning).
 

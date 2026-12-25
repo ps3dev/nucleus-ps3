@@ -1,4 +1,5 @@
-// lamplighter — a small third-person game: a robot walks through a village at dusk and lights its lamps.
+// lamplighter — a small third-person game: a robot walks through a village at dusk and lights its
+// lamps, and keeps away from the three guards.
 //
 //   Left stick: walk, run    Right stick: turn the camera
 //   Cross: jump              Triangle: begin anew           Start: quit
@@ -10,7 +11,8 @@
 //   <a number>: seconds after which the demo ends at the latest
 //   <dir>: where to, with a trailing slash (default /host_root/tmp/)
 //
-// village.cpp has the layout, village_view.cpp its meshes, robot.cpp the robots' animations,
+// village.cpp has the layout, village_view.cpp its meshes, guards.cpp what the guards do and paths.cpp
+// how they find their way (both tested on the PC, tests/), robot.cpp the robots' animations,
 // content.cpp the textures and sounds, models/make_robot.py makes the robots.
 
 #include <math.h>
@@ -19,10 +21,13 @@
 #include <string.h>
 
 #include <sys/process.h>
+#include <sys/systime.h>
 
 #include <nucleus/nucleus.hpp>
 
 #include "content.hpp"
+#include "guard_nmdl.h"
+#include "guards.hpp"
 #include "player_nmdl.h"
 #include "png.hpp"
 #include "robot.hpp"
@@ -101,10 +106,33 @@ protected:
 		if (demo_)
 			demoStep();
 		velocity_ = controls_.way * kRunSpeed;
+		if (held_ > 0.0f) {		// caught: nobody moves for a moment, then the player starts over
+			velocity_ = Vector3(0.0f);
+			controls_.jump = false;
+			if ((held_ -= dt) <= 0.0f)
+				begin();
+		}
 		player_.move(velocity_, controls_.jump, dt);
+		if (held_ <= 0.0f)
+			stepGuards(dt);
+		else
+			for (u32 i = 0; i < kGuards; ++i)
+				guards_.stand(i, dt);
 		controls_.jump = false;		// once a press, however many steps the frame has
 		if (player_.landed() > 2.0f)
 			play(landing_, fminf(0.12f * player_.landed(), 1.0f), player_.feet());
+		if (held_ <= 0.0f && guards_.noticed() >= 0) {
+			const u32 who = static_cast<u32>(guards_.noticed());
+			play(alarm_, 1.0f, guards_.body(who).feet());
+			printf("lamplighter: guard %u has seen the player\n", who);
+			picture_ = demo_;
+		}
+		if (held_ <= 0.0f && guards_.caught() >= 0) {
+			play(caught_, 1.0f, player_.feet());
+			printf("lamplighter: caught by guard %d\n", guards_.caught());
+			held_ = 1.5f;
+			picture_ = demo_;
+		}
 		world_.step(dt);
 	}
 
@@ -138,6 +166,16 @@ protected:
 		robot_.update(player_, velocity_, dt);
 		if (robot_.stepped())
 			play(step_, 0.12f + 0.25f * length(controls_.way), player_.feet());
+		for (u32 i = 0; i < kGuards; ++i) {
+			Robot &r = guardRobots_[i];
+			r.look(guards_.looking(i));
+			r.update(guards_.body(i), guards_.velocity(i), dt);
+			if (r.stepped())
+				play(step_, guards_.mood(i) == Guards::Mood::Chase ? 0.5f : 0.3f, guards_.body(i).feet(), 0.8f);
+			// Yellow eyes on its round, redder the surer it is.
+			const f32 red = guards_.mood(i) == Guards::Mood::Chase ? 1.0f : guards_.suspicion(i);
+			guardGlow_[i].diffuse = Color(2.2f, 1.5f * (1.0f - red) + 0.1f, 0.25f * (1.0f - red) + 0.05f);
+		}
 		if (audio_.ready())
 			audio_.update(camera_);
 	}
@@ -161,8 +199,9 @@ protected:
 	void onShutdown() override
 	{
 		audio_.release();	// stops the voices: then the sounds may go
-		step_.release();
-		landing_.release();
+		for (Sound *s : {&step_, &landing_, &alarm_, &caught_})
+			s->release();
+		guards_.release();
 		player_.release();
 		world_.release();
 		physicsJobs_.release();
@@ -170,6 +209,7 @@ protected:
 		jobs_.release();
 		post_.release();
 		view_.release();
+		guardModel_.release();
 		playerModel_.release();
 		cube_.release();
 		for (Texture *t : {&sky_, &fogSky_, &wood_, &tiles_, &plaster_, &blocks_, &cobbles_})
@@ -207,7 +247,7 @@ private:
 			return r;
 
 		lampOn_.shader = &unlit_;
-		lampOn_.diffuse = Color(2.6f, 1.35f, 0.45f);	// beyond 1: it glows
+		lampOn_.diffuse = Color(2.0f, 0.85f, 0.3f);	// beyond 1: it glows
 		lampOn_.castShadows = false;
 		for (u32 i = 0; i < kLamps; ++i) {
 			SceneNode *n = scene_.createNode();
@@ -226,6 +266,11 @@ private:
 		options.skinnedLightShader = &litPointSkinned_;
 		options.skinnedUnlitShader = &unlitSkinned_;
 		r = playerModel_.load(player_nmdl, player_nmdl_size, options);
+		if (ok(r)) r = guardModel_.load(guard_nmdl, guard_nmdl_size, options);
+		for (Material &m : guardGlow_) {
+			m.shader = &unlitSkinned_;
+			m.castShadows = false;
+		}
 		for (u32 i = 0; ok(r) && i < playerModel_.materialCount(); ++i)
 			if (playerModel_.material(i).shader == &unlitSkinned_)
 				playerModel_.material(i).diffuse = Color(1.8f, 1.8f, 1.8f);		// its eyes
@@ -326,6 +371,18 @@ private:
 		who.node = playerNode_;
 		r = player_.init(world_, who, village_.start());
 		if (ok(r)) r = robot_.init(playerModel_, scene_, playerNode_, player_.centreHeight());
+		SceneNode *nodes[kGuards] = {};
+		for (SceneNode *&n : nodes) {
+			n = scene_.createNode();
+			if (!n)
+				return Result::ErrOutOfMemory;
+		}
+		if (ok(r)) r = guards_.init(world_, village_, who, nodes);
+		for (u32 i = 0; i < kGuards && ok(r); ++i) {
+			r = guardRobots_[i].init(guardModel_, scene_, nodes[i], player_.centreHeight());
+			if (ok(r))
+				guardRobots_[i].setGlow(&unlitSkinned_, &guardGlow_[i]);
+		}
 		return r;
 	}
 
@@ -335,6 +392,8 @@ private:
 		Result r = audio_.init();
 		if (ok(r)) r = createStep(step_);
 		if (ok(r)) r = createLanding(landing_);
+		if (ok(r)) r = createAlarm(alarm_);
+		if (ok(r)) r = createCaught(caught_);
 		if (!ok(r)) {
 			printf("lamplighter: no sound: %s\n", resultString(r));
 			audio_.release();
@@ -343,13 +402,13 @@ private:
 		}
 	}
 
-	void play(const Sound &sound, f32 volume, const Point3 &where)
+	void play(const Sound &sound, f32 volume, const Point3 &where, f32 pitch = 1.0f)
 	{
 		if (!audio_.ready())
 			return;
 		PlayParams p;
 		p.volume = volume;
-		p.pitch = random(0.92f, 1.08f);
+		p.pitch = pitch * random(0.92f, 1.08f);
 		p.positional = true;
 		p.position = Vector3(where);
 		p.nearDistance = 5.0f;
@@ -365,6 +424,10 @@ private:
 			world_.setAngularVelocity(crates_[i], Vector3(0.0f));
 		}
 		robot_.face(Vector3(0.0f, 0.0f, -1.0f));
+		guards_.begin();
+		for (u32 i = 0; i < kGuards; ++i)
+			guardRobots_[i].face(guards_.looking(i));
+		held_ = 0.0f;
 		follow_.reset(0.0f);
 		controls_ = Controls();
 		velocity_ = Vector3(0.0f);
@@ -375,6 +438,13 @@ private:
 	{
 		seed_ = seed_ * 1664525u + 1013904223u;
 		return from + (to - from) * static_cast<f32>(seed_ >> 8) / 16777216.0f;
+	}
+
+	void stepGuards(f32 dt)
+	{
+		const u64 before = sysGetSystemTime();
+		guards_.step(player_, crates_, kCrates, dt);
+		mostGuardsMs_ = fmaxf(mostGuardsMs_, 0.001f * static_cast<f32>(sysGetSystemTime() - before));
 	}
 
 	void demoStep()
@@ -392,14 +462,14 @@ private:
 			quit();
 		}
 		++demoSteps_;
-		if (demoSteps_ % 180 == 60)
+		if (demoSteps_ % 240 == 60)
 			picture_ = true;
 		if (demoSteps_ % 600 == 0) {
 			const PhysicsStats &p = world_.stats();
 			printf("lamplighter: %u s, at %.1f %.1f %.1f, leg %u; a frame at most CPU %.2f ms, the scene on the GPU %.2f, mean %.2f, its lights on the SPUs %.1f; physics: PPU %.2f ms, "
-				   "SPUs %.2f, contacts %u\n",
+				   "SPUs %.2f, contacts %u; guards at most %.2f ms\n",
 				   demoSteps_ / 60, static_cast<f32>(feet.getX()), static_cast<f32>(feet.getY()), static_cast<f32>(feet.getZ()), demoLeg_, mostCpuMs_, mostGpuMs_, frames_ ? sumGpuMs_ / static_cast<f32>(frames_) : 0.0f,
-				   mostSpuMs_, p.ppuMs, p.spuMs, p.contacts);
+				   mostSpuMs_, p.ppuMs, p.spuMs, p.contacts, mostGuardsMs_);
 		}
 		if (demoSteps_ == lastStep_)
 			quit();
@@ -431,17 +501,19 @@ private:
 	PostProcess post_;
 	Camera camera_;
 	FollowCamera follow_;
-	Robot robot_;
+	Robot robot_, guardRobots_[kGuards];
+	Guards guards_;
+	f32 held_ = 0.0f;		// seconds the player is still held
 	Controls controls_;
 	Vector3 velocity_ = Vector3(0.0f);
 	ShaderProgram lit_, litPoint_, unlit_, litSkinned_, litPointSkinned_, unlitSkinned_;
 	Texture cobbles_, blocks_, plaster_, tiles_, wood_, sky_, fogSky_;
 	Mesh cube_;
-	Model playerModel_;
-	Material surfaces_[VillageView::kSurfaces], lampOn_;
+	Model playerModel_, guardModel_;
+	Material surfaces_[VillageView::kSurfaces], lampOn_, guardGlow_[kGuards];
 	SceneNode *playerNode_ = nullptr;
 	Audio audio_;
-	Sound step_, landing_;
+	Sound step_, landing_, alarm_, caught_;
 	f32 frameTime_ = 0.0f;
 	u32 seed_ = 1;
 
@@ -449,7 +521,7 @@ private:
 	bool picture_ = false;
 	u32 timed_ = 0;
 	const char *dir_ = "/host_root/tmp/";
-	f32 mostCpuMs_ = 0.0f, mostGpuMs_ = 0.0f, mostSpuMs_ = 0.0f, sumGpuMs_ = 0.0f;
+	f32 mostCpuMs_ = 0.0f, mostGpuMs_ = 0.0f, mostSpuMs_ = 0.0f, mostGuardsMs_ = 0.0f, sumGpuMs_ = 0.0f;
 	u32 frames_ = 0;
 	u32 lastStep_ = 0;			// 0: once around
 	u32 demoSteps_ = 0, demoLeg_ = 1, pictures_ = 0;

@@ -12,7 +12,9 @@ namespace nucleus {
 class Model;
 class PhysicsCharacter;
 class Scene;
+class ShaderProgram;
 class SceneNode;
+struct Material;
 } // namespace nucleus
 
 namespace lamplighter {
@@ -33,6 +35,11 @@ public:
 
 	// Looks along a direction at once.
 	void face(const Vector3 &direction);
+	// Turns towards it, while it stands: call it before update().
+	void look(const Vector3 &direction) { look_ = direction; }
+
+	// Its eyes and antenna, which the model draws without light, get a material of their own.
+	void setGlow(const ShaderProgram *unlit, Material *glow);
 
 	void setVisible(bool visible);
 	bool stepped() const { return stepped_; }	// a foot touched the ground in the last update
@@ -49,6 +56,7 @@ private:
 	AnimationPlayer player_;
 	u32 idle_ = 0, walk_ = 0, run_ = 0, jump_ = 0, fall_ = 0, land_ = 0;
 	State state_ = State::Idle;
+	Vector3 look_ = Vector3(0.0f);
 	f32 heading_ = 0.0f;
 	f32 speed_ = 0.0f;		// over the ground, smoothed
 	f32 inAir_ = 0.0f;		// seconds
