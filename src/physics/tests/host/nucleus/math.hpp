@@ -52,6 +52,12 @@ private:
 	float x = 0, y = 0, z = 0, w = 0;
 };
 
+// Only so that mesh.hpp compiles (src/terrain/tests).
+class Matrix4 {
+public:
+	static Matrix4 identity() { return Matrix4(); }
+};
+
 inline Vector3 normalize(const Vector3 &v)
 {
 	const float s = 1.0f / sqrtf(v.getX() * v.getX() + v.getY() * v.getY() + v.getZ() * v.getZ());

@@ -67,6 +67,9 @@ jobs:
       - name: Test the physics
         run: make -j$(nproc) -C src/physics/tests
 
+      - name: Test the terrain
+        run: make -C src/terrain/tests
+
       # Both builds, since NUCLEUS_DEBUG changes what is compiled. The release one last: it is
       # what the artifact holds.
       - name: Build nucleus-ps3 (DEBUG=1)

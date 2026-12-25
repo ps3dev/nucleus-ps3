@@ -72,6 +72,12 @@ Crates to knock over, and a ray that finds what the camera looks at.
 See \ref nucleus::PhysicsWorld "PhysicsWorld", \ref nucleus::PhysicsBody "PhysicsBody".
 */
 
+/*! \example terrain.cpp
+Hills from a grid of heights, with columns standing on them.
+
+See \ref nucleus::HeightField "HeightField", \ref nucleus::Terrain "Terrain".
+*/
+
 /*! \example audio.cpp
 A sound that moves around the listener, effects, and music from a file.
 

@@ -121,6 +121,8 @@ Short programs, one per topic, in <tt>examples/</tt>:
 #include <nucleus/material.hpp>
 #include <nucleus/decal.hpp>
 #include <nucleus/scene.hpp>
+#include <nucleus/height_field.hpp>
+#include <nucleus/terrain.hpp>
 #include <nucleus/particles.hpp>
 #include <nucleus/post_process.hpp>
 #include <nucleus/debug_text.hpp>

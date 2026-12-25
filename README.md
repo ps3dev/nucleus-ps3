@@ -28,6 +28,8 @@ src/                    engine sources
 src/physics/            rigid body physics (include/nucleus/physics): PhysicsWorld over a core in
                         plain C, its SPU jobs (spu/), and tests of all of it for the PC (make -j -C
                         src/physics/tests)
+src/terrain/            landscapes: HeightField and Terrain, with tests for the PC (make -C
+                        src/terrain/tests)
 shaders/                built-in Cg shaders, compiled offline and linked in
 spu/                    built-in SPU jobs (one MARS job per .c), built with spu-gcc and linked in
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
@@ -152,6 +154,7 @@ code as possible, with comments on the why. The samples are larger and combine m
 | [`particles`](examples/particles.cpp) | A fountain of sparks and a column of smoke, simulated on the SPUs |
 | [`model_animation`](examples/model_animation.cpp) | A glTF model with its animations, and a skinned one |
 | [`physics`](examples/physics.cpp) | Crates to knock over, and a ray that finds what the camera looks at |
+| [`terrain`](examples/terrain.cpp) | Hills from a grid of heights, with columns standing on them |
 | [`audio`](examples/audio.cpp) | A sound that moves around the listener, effects, and music from a file |
 | [`custom_shader`](examples/custom_shader.cpp) | A Cg shader of your own, compiled when the program starts |
 | [`spu_job`](examples/spu_job.cpp) | An SPU program of your own, run on the job queue |
