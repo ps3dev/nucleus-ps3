@@ -84,8 +84,12 @@ typedef struct PhysResult {
 #define PHYS_CHANGE_CHUNK	64		/* 3 KB */
 #define PHYS_PAIRS_FLUSH	4096	/* 16 KB */
 #define PHYS_PAIRS_CHUNK	512		/* 2 KB */
-#define PHYS_OLD_CHUNK		64		/* 10 KB */
-#define PHYS_OUT_CHUNK		32		/* 5 KB and 10 KB */
+#define PHYS_OLD_CHUNK		32		/* 5 KB */
+#define PHYS_OUT_CHUNK		24		/* 4 KB and 8 KB */
+#define PHYS_GROUND_SLOTS	4		/* 7 KB: the heights under so many bodies */
+/* a row of them as it is loaded, whole 16 bytes, and up to 3 more so that every row begins alike */
+#define PHYS_GROUND_PITCH	(PHYS_GROUND_SIDE + 11)
+#define PHYS_GROUND_BYTES	(PHYS_GROUND_SIDE * PHYS_GROUND_PITCH * sizeof(float))
 #define PHYS_SOLVE_CHUNK	16		/* 5 KB: 4 PhysBatches */
 #define PHYS_SOLVE_BUFFERS	3
 
@@ -100,7 +104,7 @@ typedef struct PhysResult {
 #define PHYS_CONTACTS_SCRATCH(bodies)													\
 	((bodies) * sizeof(PhysBody) + PHYS_OLD_CHUNK * sizeof(PhysManifold) +				\
 	 2 * PHYS_OUT_CHUNK * (sizeof(PhysManifold) + sizeof(PhysConstraint)) +				\
-	 (PHYS_PAIRS_CHUNK + 4) * sizeof(PhysPair))
+	 (PHYS_PAIRS_CHUNK + 4) * sizeof(PhysPair) + PHYS_GROUND_SLOTS * PHYS_GROUND_BYTES)
 #define PHYS_SOLVE_SCRATCH(bodies)														\
 	((bodies) * sizeof(PhysSolverBody) +												\
 	 PHYS_SOLVE_BUFFERS * PHYS_SOLVE_CHUNK * (sizeof(PhysConstraint) + sizeof(PhysManifold)) +	\

@@ -6,6 +6,7 @@
 #include "physics_dma.h"
 
 #define TAG_OUT		(TAG + 1)	/* and the one after it */
+#define TAG_GROUND	(TAG + 3)	/* one a slot */
 
 /* the last step's contacts, read along with the pairs: both are in the same order */
 typedef struct Old {
@@ -82,6 +83,82 @@ static void flush(const PhysFrame *f, Out *o)
 	phys_wait(1u << (TAG_OUT + o->which));
 }
 
+/* The heights under the bodies of the pairs to come, which are looked for ahead: with the ground's
+ * pairs in a row, as they mostly are, those of a few are on their way while one is worked on. */
+typedef struct Grounds {
+	float *heights;					/* [PHYS_GROUND_SLOTS][PHYS_GROUND_BYTES] */
+	PhysGround g[PHYS_GROUND_SLOTS];
+	uint32_t asked, used;			/* in all: slots go round */
+	uint32_t next;					/* the pair to look at next */
+} Grounds;
+
+static void ground_get(const PhysBody *field, const PhysBody *b, PhysGround *g, float *to, uint32_t tag)
+{
+	const uint32_t row = field->points & 0xffff;
+	uint64_t from;
+	int32_t i, k;
+
+	g->at = 0;
+	if (!phys_ground_under(field, b, g))
+		return;
+	from = field->heights + ((uint64_t)g->iz * row + g->ix) * sizeof(float);
+	if (g->step == 1) {
+		/* a row begins anywhere in 16 bytes, here as there: as the rows' length moves it on */
+		const uint32_t in = (uint32_t)from & 15, pitch = PHYS_GROUND_PITCH - 3 + (row & 3);
+
+		for (k = 0; k < g->nz; k++) {
+			const uint64_t ea = from + (uint64_t)k * row * sizeof(float);
+			const uint32_t skip = (uint32_t)ea & 15;
+
+			phys_get((uint8_t *)to + in + k * pitch * sizeof(float) - skip, ea - skip,
+					 (skip + g->nx * sizeof(float) + 15) & ~15u, tag);
+		}
+		g->at = to + in / sizeof(float);
+		g->pitch = pitch;
+	} else {
+		/* a large body: point by point. Seldom */
+		float some[PHYS_GROUND_SIDE][4] __attribute__((aligned(16)));
+
+		for (k = 0; k < g->nz; k++) {
+			const uint64_t ea = from + (uint64_t)k * g->step * row * sizeof(float);
+
+			for (i = 0; i < g->nx; i++)
+				phys_get(some[i], (ea + i * g->step * sizeof(float)) & ~15ull, 16, tag);
+			phys_wait(1u << tag);
+			for (i = 0; i < g->nx; i++)
+				to[k * PHYS_GROUND_SIDE + i] = some[i][(ea + i * g->step * sizeof(float)) / sizeof(float) & 3];
+		}
+		g->at = to;
+		g->pitch = PHYS_GROUND_SIDE;
+	}
+	g->stride = 1;
+}
+
+/* asks for those of the pairs up to end, as many as there is room for */
+static PHYS_APART void ground_ahead(Grounds *o, const PhysBody *bodies, const PhysPair *pairs, uint32_t end)
+{
+	for (; o->next < end && o->asked - o->used < PHYS_GROUND_SLOTS; o->next++) {
+		const PhysBody *a = &bodies[pairs[o->next].a], *b = &bodies[pairs[o->next].b];
+		const int which = phys_ground_which(a, b);
+
+		if (which >= 0 && !phys_pair_asleep(a, b)) {
+			const uint32_t slot = o->asked++ % PHYS_GROUND_SLOTS;
+
+			ground_get(which ? b : a, which ? a : b, &o->g[slot], o->heights + slot * (PHYS_GROUND_BYTES / sizeof(float)),
+					   TAG_GROUND + slot);
+		}
+	}
+}
+
+/* what was asked for first, once it is there; 0: no ground under that body */
+static const PhysGround *ground_take(const Grounds *o)
+{
+	const uint32_t slot = o->used % PHYS_GROUND_SLOTS;
+
+	phys_wait(1u << (TAG_GROUND + slot));
+	return o->g[slot].at ? &o->g[slot] : 0;
+}
+
 void marsJobMain(const marsJobEnv *env, const marsJob *job)
 {
 	const PhysFrame *f = env->in;
@@ -93,6 +170,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	Old old = { f->old_ea, 0, 0, 0, 0, manifolds };
 	Out out = { manifolds + PHYS_OLD_CHUNK, (PhysConstraint *)(manifolds + PHYS_OLD_CHUNK + 2 * PHYS_OUT_CHUNK), 0, 0, 0, 0, 0 };
 	PhysPair *pairs = (PhysPair *)(out.constraints + 2 * PHYS_OUT_CHUNK);
+	Grounds grounds = { (float *)(pairs + PHYS_PAIRS_CHUNK + 4), { { 0 } }, 0, 0, 0 };
 	PhysCount counts[PHYS_JOBS_MAX] __attribute__((aligned(16)));
 	PhysCount count __attribute__((aligned(16))) = { 0, 0, 0, 0 };
 	const PhysSoft soft = phys_soft(&f->step);
@@ -128,6 +206,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 			phys_get(pairs, f->pairs_ea + ((uint64_t)i * f->max_pairs + at - skip) * sizeof(PhysPair),
 					 ((skip + some) * sizeof(PhysPair) + 15) & ~15u, TAG);
 			phys_wait(1u << TAG);
+			grounds.next = skip;
 			for (k = skip; k < skip + some; k++) {
 				const uint16_t a = pairs[k].a, b = pairs[k].b;
 				const uint32_t key = (uint32_t)a << 16 | b;
@@ -144,7 +223,15 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 					if (!m->count)
 						continue;
 				} else {
-					phys_collide(&bodies[a], &bodies[b], a, b, last_one, 0, m);
+					const PhysGround *ground = 0;
+					const int with_ground = bodies[a].shape == PHYS_GROUND || bodies[b].shape == PHYS_GROUND;
+
+					if (__builtin_expect(with_ground, 0)) {
+						ground_ahead(&grounds, bodies, pairs, skip + some);
+						ground = ground_take(&grounds);
+					}
+					phys_collide(&bodies[a], &bodies[b], a, b, last_one, ground, m);
+					grounds.used += with_ground;
 					if (!m->count)
 						continue;
 					if (a != last_a)

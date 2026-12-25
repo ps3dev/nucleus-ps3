@@ -291,9 +291,10 @@ template <class T> bool same(const T &a, const T &b) { return !memcmp(&a, &b, si
 
 // The jobs' steps are the PPU's to the last bit, whichever one the world shows: a pit filled with
 // bodies that come, go, are pushed and put elsewhere while steps are queued. maxPairs too small for
-// a while: the same pairs go.
-void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps)
+// a while: the same pairs go. hills: not a flat floor, but a landscape of so many points a side.
+void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps, u32 hills = 0)
 {
+	HeightField field;		// before the worlds: outlives the steps queued
 	PhysicsWorld ppu, spu;
 	PhysicsWorld *const worlds[2] = {&ppu, &spu};
 	PhysicsConfig config;
@@ -312,7 +313,19 @@ void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps)
 		CHECK(spu.add(b) == id && id != kNoBody);
 		return id;
 	};
-	add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	if (hills) {
+		static f32 heights[65 * 65];
+		const f32 spacing = 16.0f / static_cast<f32>(hills - 1);
+		for (u32 k = 0; k < hills * hills; ++k)
+			heights[k] = 0.4f * sinf(1.1f * spacing * static_cast<f32>(k % hills)) + 0.4f * cosf(1.3f * spacing * static_cast<f32>(k / hills));
+		CHECK(ok(field.create(heights, hills, hills, spacing)));
+		add(PhysicsBody::ground(field));
+		PhysicsBody slab = PhysicsBody::box(Vector3(2.5f, 0.2f, 2.2f), 20.0f);	// spans more squares than are looked at
+		slab.position = Point3(0.0f, 2.0f, 0.0f);
+		add(slab);
+	} else {
+		add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	}
 	add(PhysicsBody::plane(Vector3(1, 0, 0), Point3(-7, 0, 0)));
 	add(PhysicsBody::plane(Vector3(-1, 0, 0), Point3(7, 0, 0)));
 	add(PhysicsBody::plane(Vector3(0, 0, 1), Point3(0, 0, -7)));
@@ -437,6 +450,10 @@ void testSame()
 	compare(oneSpu, 640, 6144, 599, 300);
 	compare(jobs, 1024, 16384, 1000, 100);
 	compare(jobs, 640, 1002, 600, 100);
+	compare(jobs, 640, 6144, 200, 600, 17);
+	compare(oneSpu, 640, 6144, 200, 150, 34);
+	compare(jobs, 640, 6144, 300, 150, 63);
+	compare(jobs, 640, 6144, 100, 150, 64);
 }
 
 void testSameLate()
@@ -676,10 +693,6 @@ void testGround()
 	CHECK(w.add(PhysicsBody::ground(field)) == kNoBody);	// has no heights yet
 	CHECK(ok(field.create(heights, kPoints, kPoints, 1.0f, Point3(100, 7, -50))));
 	const BodyId ground = w.add(PhysicsBody::ground(field));
-	if (useJobs) {
-		CHECK(ground == kNoBody);
-		return;
-	}
 	CHECK(ground != kNoBody);
 	w.setTransform(ground, Point3(0, 90, 0), Quat::identity());	// stays
 	w.setVelocity(ground, Vector3(0, 9, 0));

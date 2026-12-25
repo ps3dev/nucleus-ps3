@@ -110,7 +110,8 @@ struct PhysicsBody {
 	theirs. Bodies much smaller than its squares or up to 15 squares wide touch it exactly; under
 	wider ones only every second point counts, or every fourth. It stays where the HeightField is:
 	PhysicsWorld::setTransform does nothing to it.
-	\param heights The landscape, the same that Terrain draws. Must outlive the body.
+	\param heights The landscape, the same that Terrain draws. Must outlive the body; on the SPUs also
+	the steps queued: after PhysicsWorld::remove call PhysicsWorld::finish before it is released.
 	\return The body, to be added.
 	*/
 	static PhysicsBody ground(const HeightField &heights);
@@ -241,8 +242,7 @@ public:
 
 	\param body Its shape, place and properties, copied.
 	\return The body; kNoBody when the world is full or the body makes no sense (a size of 0, a
-	moving plane, a landscape without heights). So far also for a landscape with
-	PhysicsConfig::jobs.
+	moving plane, a landscape without heights).
 	*/
 	BodyId add(const PhysicsBody &body);
 

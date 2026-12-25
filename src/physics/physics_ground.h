@@ -20,17 +20,19 @@
 
 /* the heights under a body */
 typedef struct PhysGround {
-	const float *at;		/* point (i, k): at[k * pitch + i * step] */
-	uint32_t pitch, step;
+	const float *at;		/* point (i, k): at[k * pitch + i * stride] */
+	uint32_t pitch, stride;
+	uint32_t step;			/* from one to the next, in the field's points */
 	uint32_t ix, iz;		/* the first point, in the field */
 	int32_t nx, nz;			/* points, 2 to PHYS_GROUND_SIDE */
 	float x, y, z;			/* where the first one is; the heights count from y */
 	float spacing, inv;		/* between these points; 1 / spacing */
+	float top;				/* the highest of them, once phys_ground_body() looked */
 } PhysGround;
 
-/* The part of field under the body, without at and pitch: whoever has the heights at hand sets
+/* The part of field under the body, without at, pitch and stride: whoever has the heights at hand sets
  * them. 0: none of it is. */
-static inline int phys_ground_under(const PhysBody *field, const PhysBody *b, PhysGround *g)
+static PHYS_APART int phys_ground_under(const PhysBody *field, const PhysBody *b, PhysGround *g)
 {
 	const float inv = 1.0f / field->size[0];
 	const int32_t w = (int32_t)(field->points & 0xffff) - 1, d = (int32_t)(field->points >> 16) - 1;	/* squares */
@@ -58,7 +60,7 @@ static inline int phys_ground_under(const PhysBody *field, const PhysBody *b, Ph
 	if (g->nx < 2 || g->nz < 2)		/* long and thin, and much larger than the squares */
 		return 0;
 	g->at = 0;
-	g->pitch = 0;
+	g->pitch = g->stride = 0;
 	g->step = (uint32_t)step;
 	g->ix = (uint32_t)ix;
 	g->iz = (uint32_t)iz;
@@ -68,6 +70,12 @@ static inline int phys_ground_under(const PhysBody *field, const PhysBody *b, Ph
 	g->spacing = field->size[0] * (float)step;
 	g->inv = 1.0f / g->spacing;
 	return 1;
+}
+
+/* which of the two is the ground: 0: a, 1: b, -1: neither */
+static inline int phys_ground_which(const PhysBody *a, const PhysBody *b)
+{
+	return a->shape == PHYS_GROUND ? 0 : b->shape == PHYS_GROUND ? 1 : -1;
 }
 
 /* where the field's heights can be read in place */
@@ -84,12 +92,13 @@ static inline int phys_ground_here(const PhysBody *field, const PhysBody *b, Phy
 		return 0;
 	g->at = phys_ground_heights(field) + g->iz * row + g->ix;
 	g->pitch = row * g->step;
+	g->stride = g->step;
 	return 1;
 }
 
 static inline float phys_ground_at(const PhysGround *g, int32_t i, int32_t k)
 {
-	return g->y + g->at[(uint32_t)k * g->pitch + (uint32_t)i * g->step];
+	return g->y + g->at[(uint32_t)k * g->pitch + (uint32_t)i * g->stride];
 }
 
 static inline PhysV3 phys_ground_point(const PhysGround *g, int32_t i, int32_t k)
@@ -99,7 +108,7 @@ static inline PhysV3 phys_ground_point(const PhysGround *g, int32_t i, int32_t k
 
 /* the triangle of the square (i, k) that u, v (0 to 1 in the square) lies in: its unit normal, and
  * the ground's height there */
-static inline PhysV3 phys_ground_face(const PhysGround *g, int32_t i, int32_t k, int first, float u, float v, float *height)
+static PHYS_APART PhysV3 phys_ground_face(const PhysGround *g, int32_t i, int32_t k, int first, float u, float v, float *height)
 {
 	const float a = phys_ground_at(g, i, k), b = phys_ground_at(g, i + 1, k);
 	const float c = phys_ground_at(g, i, k + 1), d = phys_ground_at(g, i + 1, k + 1);
@@ -149,7 +158,7 @@ typedef struct PhysTouches {
 #define PHYS_ID_EDGE	0x20000000u		/* a body's edge across one of the grid's */
 
 /* full: the least deep makes room */
-static inline void phys_touch(PhysTouches *all, PhysV3 at, float distance, PhysV3 normal, uint32_t id)
+static PHYS_APART void phys_touch(PhysTouches *all, PhysV3 at, float distance, PhysV3 normal, uint32_t id)
 {
 	uint32_t i, k = all->count;
 
@@ -169,7 +178,7 @@ static inline void phys_touch(PhysTouches *all, PhysV3 at, float distance, PhysV
 }
 
 /* whether the grid's point i, k lies above p, looked at along n: then nothing comes to p that way */
-static inline int phys_ground_hidden(const PhysGround *g, PhysV3 p, PhysV3 n, int32_t i, int32_t k)
+static PHYS_APART int phys_ground_hidden(const PhysGround *g, PhysV3 p, PhysV3 n, int32_t i, int32_t k)
 {
 	if (i < 0 || k < 0 || i >= g->nx || k >= g->nz)
 		return 0;
@@ -177,7 +186,7 @@ static inline int phys_ground_hidden(const PhysGround *g, PhysV3 p, PhysV3 n, in
 }
 
 /* the same for a point of the grid and all its neighbours */
-static inline int phys_ground_point_hidden(const PhysGround *g, PhysV3 p, PhysV3 n, int32_t i, int32_t k)
+static PHYS_APART int phys_ground_point_hidden(const PhysGround *g, PhysV3 p, PhysV3 n, int32_t i, int32_t k)
 {
 	return phys_ground_hidden(g, p, n, i - 1, k) || phys_ground_hidden(g, p, n, i + 1, k) || phys_ground_hidden(g, p, n, i, k - 1) ||
 		   phys_ground_hidden(g, p, n, i, k + 1) || phys_ground_hidden(g, p, n, i + 1, k - 1) ||
@@ -195,7 +204,7 @@ typedef struct PhysCrossing {
 
 #define PHYS_CROSSINGS_MAX	(4 * PHYS_GROUND_SIDE)
 
-static inline uint32_t phys_ground_crossings(const PhysGround *g, PhysV3 p, PhysV3 q, PhysCrossing *out)
+static PHYS_APART uint32_t phys_ground_crossings(const PhysGround *g, PhysV3 p, PhysV3 q, PhysCrossing *out)
 {
 	const float px = (p.x - g->x) * g->inv, pz = (p.z - g->z) * g->inv, qx = (q.x - g->x) * g->inv, qz = (q.z - g->z) * g->inv;
 	const float from[3] = { px, pz, px + pz }, to[3] = { qx, qz, qx + qz };
@@ -204,14 +213,16 @@ static inline uint32_t phys_ground_crossings(const PhysGround *g, PhysV3 p, Phys
 	int kind;
 
 	for (kind = 0; kind < 3; kind++) {
-		const float lo = pf_min(from[kind], to[kind]), hi = pf_max(from[kind], to[kind]), d = to[kind] - from[kind];
+		const float lo = pf_min(from[kind], to[kind]), hi = pf_max(from[kind], to[kind]);
+		float inv;
 		int32_t i = lo > 0.0f ? (int32_t)lo + 1 : 0;
 
-		if (hi - lo < 1e-5f)
+		if (hi - lo < 1e-5f || (float)i >= hi)
 			continue;
+		inv = 1.0f / (to[kind] - from[kind]);
 		for (; i <= last[kind] && (float)i < hi && n < PHYS_CROSSINGS_MAX; i++) {
 			PhysCrossing *c = &out[n];
-			const float t = ((float)i - from[kind]) / d, x = px + t * (qx - px), z = pz + t * (qz - pz);
+			const float t = ((float)i - from[kind]) * inv, x = px + t * (qx - px), z = pz + t * (qz - pz);
 
 			if (!(x >= 0.0f && z >= 0.0f && x <= (float)last[0] && z <= (float)last[1]))
 				continue;
@@ -251,13 +262,16 @@ static inline uint32_t phys_ground_crossings(const PhysGround *g, PhysV3 p, Phys
 
 /* The line from p to q, the middle of something with this radius (0: an edge), against the grid's
  * edges. f, h: the normals of a box's faces beside its edge, or 0. */
-static inline void phys_ground_line(const PhysGround *g, PhysV3 p, PhysV3 q, float radius, const PhysV3 *f, const PhysV3 *h,
+static PHYS_APART void phys_ground_line(const PhysGround *g, PhysV3 p, PhysV3 q, float radius, const PhysV3 *f, const PhysV3 *h,
 									uint32_t number, PhysTouches *all)
 {
 	PhysCrossing c[PHYS_CROSSINGS_MAX];
-	const uint32_t n = phys_ground_crossings(g, p, q, c);
 	const PhysV3 along = pv_sub(q, p);
-	uint32_t i;
+	uint32_t i, n;
+
+	if (pf_min(p.y, q.y) - radius - PHYS_MARGIN > g->top)
+		return;
+	n = phys_ground_crossings(g, p, q, c);
 
 	for (i = 0; i < n; i++) {
 		const PhysV3 a = phys_ground_point(g, c[i].i, c[i].k), b = phys_ground_point(g, c[i].i + c[i].di, c[i].k + c[i].dk);
@@ -305,7 +319,7 @@ static inline void phys_ground_line(const PhysGround *g, PhysV3 p, PhysV3 q, flo
 /*---------------------------------------------------------------------------------------------*/
 
 /* the normals of all touches, mixed. 0: nothing touches */
-static inline int phys_touches_mix(const PhysTouches *all, PhysV3 *normal)
+static PHYS_APART int phys_touches_mix(const PhysTouches *all, PhysV3 *normal)
 {
 	PhysV3 n = pv3(0.0f, 0.0f, 0.0f);
 	uint32_t i;
@@ -320,7 +334,7 @@ static inline int phys_touches_mix(const PhysTouches *all, PhysV3 *normal)
 
 /* A ball on the ground: adds where it touches. It lies on faces, or else on what is nearest: an edge
  * or a point. */
-static inline void phys_ground_ball(const PhysGround *g, PhysV3 c, float radius, uint32_t id, PhysTouches *out)
+static PHYS_APART void phys_ground_ball(const PhysGround *g, PhysV3 c, float radius, uint32_t id, PhysTouches *out)
 {
 	const float reach = radius + PHYS_MARGIN;
 	const float x = (c.x - g->x) * g->inv, z = (c.z - g->z) * g->inv, r = reach * g->inv;
@@ -408,7 +422,7 @@ static inline void phys_ground_ball(const PhysGround *g, PhysV3 c, float radius,
 		phys_touch(out, all.t[i].at, all.t[i].distance, all.t[i].normal, all.t[i].id);
 }
 
-static inline void phys_put_touch(PhysManifold *m, const PhysTouch *t, PhysV3 n)
+static PHYS_APART void phys_put_touch(PhysManifold *m, const PhysTouch *t, PhysV3 n)
 {
 	PhysPoint *p = &m->points[m->count++];
 
@@ -430,7 +444,7 @@ static inline float phys_touch_weight(const PhysTouch *t)
 
 /* the contact: of the touches the deepest, the farthest from it, and the farthest on either side of
  * the line between these */
-static inline void phys_ground_contact(PhysTouches *all, PhysManifold *m)
+static PHYS_APART void phys_ground_contact(PhysTouches *all, PhysManifold *m)
 {
 	const uint32_t count = all->count;
 	uint32_t i, pick[4] = { 0, 0, 0, 0 };
@@ -490,7 +504,7 @@ static inline uint32_t phys_ground_id(const PhysGround *g, int32_t i, int32_t k)
 	return PHYS_ID_GRID | (g->iz + (uint32_t)k * g->step) << 11 | (g->ix + (uint32_t)i * g->step);
 }
 
-static inline void phys_ground_capsule(const PhysGround *g, const PhysBody *b, PhysManifold *m)
+static PHYS_APART void phys_ground_capsule(const PhysGround *g, const PhysBody *b, PhysManifold *m)
 {
 	const PhysV3 c = pv_load(b->position), half = phys_capsule_half(b), p = pv_sub(c, half), q = pv_add(c, half);
 	const PhysV3 along = pv_sub(q, p);
@@ -524,7 +538,7 @@ static inline void phys_ground_capsule(const PhysGround *g, const PhysBody *b, P
 	phys_ground_contact(&all, m);
 }
 
-static inline void phys_ground_box(const PhysGround *g, const PhysBody *b, PhysManifold *m)
+static PHYS_APART void phys_ground_box(const PhysGround *g, const PhysBody *b, PhysManifold *m)
 {
 	const PhysM3 r = pm_from_quat(b->rotation);
 	const PhysV3 c = pv_load(b->position), half[3] = { pv_scale(r.c[0], b->size[0]), pv_scale(r.c[1], b->size[1]),
@@ -597,8 +611,10 @@ static inline void phys_ground_box(const PhysGround *g, const PhysBody *b, PhysM
 }
 
 /* the contact of a body with the ground under it, the normal from the ground to the body */
-static PHYS_APART void phys_ground_body(const PhysGround *g, const PhysBody *b, PhysManifold *m)
+static PHYS_APART void phys_ground_body(const PhysGround *ground, const PhysBody *b, PhysManifold *m)
 {
+	PhysGround here = *ground;
+	const PhysGround *const g = &here;
 	PhysTouches all;
 	PhysBounds bounds;
 	float top = -1e30f;
@@ -610,6 +626,7 @@ static PHYS_APART void phys_ground_body(const PhysGround *g, const PhysBody *b, 
 			top = pf_max(top, phys_ground_at(g, i, k));
 	if (bounds.min[1] > top)
 		return;
+	here.top = top;
 	if (b->shape == PHYS_BOX) {
 		phys_ground_box(g, b, m);
 	} else if (b->shape == PHYS_CAPSULE) {

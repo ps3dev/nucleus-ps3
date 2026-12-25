@@ -54,8 +54,9 @@ uint64_t fences;
 
 void run(const marsJob *job)
 {
-	// On the console 28 KB are for the program and 8 KB for the stack.
-	check(job->in_bytes + job->scratch_bytes + 36 * 1024 <= MARS_JOB_LS_MAX, "the job does not fit");
+	// On the console 28 KB are for the program, 56 KB for the contacts', and 8 KB for the stack.
+	const uint32_t program = reinterpret_cast<JobMain>(job->program) == job_contacts ? 56 * 1024 : 28 * 1024;
+	check(job->in_bytes + job->scratch_bytes + program + 8 * 1024 <= MARS_JOB_LS_MAX, "the job does not fit");
 	marsJobEnv env;
 	check(!posix_memalign(&env.in, 128, job->in_bytes) && !posix_memalign(&env.scratch, 128, job->scratch_bytes), "memory");
 	memcpy(env.in, reinterpret_cast<const void *>(job->in), job->in_bytes);

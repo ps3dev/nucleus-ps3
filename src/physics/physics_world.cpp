@@ -266,7 +266,7 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	const bool ground = body.shape == PhysicsShape::Ground;
 	f32 size[3];
 	store(size, body.size);
-	if (ground && (!body.heights || !body.heights->valid() || jobs_))
+	if (ground && (!body.heights || !body.heights->valid()))
 		return kNoBody;
 	if (body.mass < 0.0f || ((plane || ground) && body.mass != 0.0f) ||
 		(!plane && !ground && size[0] <= 0.0f) || (box && (size[1] <= 0.0f || size[2] <= 0.0f)) || (capsule && size[1] < 0.0f))
