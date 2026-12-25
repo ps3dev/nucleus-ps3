@@ -128,10 +128,10 @@ void Village::addLamp(const Point3 &foot)
 {
 	const auto at = [&foot](f32 y) { return foot + Vector3(0.0f, y, 0.0f); };
 	add(at(0.12f), Vector3(0.18f, 0.12f, 0.18f), Surface::Blocks);
-	add(at(1.2f), Vector3(0.06f, 1.2f, 0.06f), Surface::Wood);
-	add(at(2.38f), Vector3(0.14f, 0.03f, 0.14f), Surface::Wood, false);
-	add(at(2.74f), Vector3(0.18f, 0.03f, 0.18f), Surface::Wood, false);
-	add(at(2.80f), Vector3(0.10f, 0.04f, 0.10f), Surface::Wood, false);
+	add(at(1.2f), Vector3(0.06f, 1.2f, 0.06f), Surface::Iron);
+	add(at(2.38f), Vector3(0.14f, 0.03f, 0.14f), Surface::Iron, false);
+	add(at(2.74f), Vector3(0.18f, 0.03f, 0.18f), Surface::Iron, false);
+	add(at(2.80f), Vector3(0.10f, 0.04f, 0.10f), Surface::Iron, false);
 }
 
 void Village::build()

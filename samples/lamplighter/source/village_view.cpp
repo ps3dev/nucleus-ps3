@@ -13,7 +13,7 @@ namespace lamplighter {
 namespace {
 
 // How many metres a surface's texture covers.
-constexpr f32 kMetres[VillageView::kSurfaces] = {3.0f, 2.0f, 3.0f, 1.6f, 1.2f, 2.0f, 1.0f};
+constexpr f32 kMetres[VillageView::kSurfaces] = {3.0f, 2.0f, 3.0f, 1.6f, 1.2f, 2.0f, 1.0f, 1.0f};
 
 struct Builder {
 	Vertex *vertices = nullptr;

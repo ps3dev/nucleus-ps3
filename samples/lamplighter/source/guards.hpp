@@ -24,6 +24,8 @@ public:
 	// Before each PhysicsWorld::step. crates: what to walk around.
 	void step(const PhysicsCharacter &player, const BodyId *crates, u32 crateCount, f32 dt);
 
+	void pause(u32 i, f32 seconds) { guards_[i].wait = seconds; }	// on its round
+	void put(u32 i, const Point3 &feet) { guards_[i].body.place(feet); }
 	void stand(u32 i, f32 dt);	// instead of step(): the guard only stands
 
 	const PhysicsCharacter &body(u32 i) const { return guards_[i].body; }

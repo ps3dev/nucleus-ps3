@@ -17,7 +17,7 @@ constexpr u32 kLamps = 24;
 constexpr u32 kCrates = 10;
 constexpr f32 kCrateHalf = 0.4f;
 
-enum class Surface : u8 { Cobbles, Blocks, Plaster, Roof, Wood, Water, Window, Count };
+enum class Surface : u8 { Cobbles, Blocks, Plaster, Roof, Wood, Water, Window, Iron, Count };
 
 // A box; it may be tilted about one of the level axes, as roofs are.
 struct Box {

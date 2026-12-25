@@ -9,7 +9,7 @@ namespace lamplighter {
 namespace {
 
 constexpr f32 kPatrolSpeed = 1.4f, kChaseSpeed = 3.8f, kSearchSpeed = 2.2f;	// the player runs 4.5
-constexpr f32 kSight = 13.0f;
+constexpr f32 kSight = 11.0f;
 constexpr f32 kWide = 0.5f;			// cosine of half the angle it sees
 constexpr f32 kHears = 2.2f;		// so near it notices whoever moves, behind it too
 constexpr f32 kReach = 0.85f;
@@ -159,8 +159,8 @@ void Guards::step(const PhysicsCharacter &player, const BodyId *crates, u32 crat
 			g.lastSeen = player.feet();
 
 		if (g.mood != Mood::Chase) {
-			// The nearer, the sooner it is sure: half a second to three.
-			const f32 sure = 0.4f + 2.4f * far / kSight;
+			// The nearer, the sooner it is sure: one second to four.
+			const f32 sure = 0.8f + 3.6f * far / kSight;
 			g.suspicion += seen ? dt / (g.mood == Mood::Search ? 0.5f * sure : sure) : -0.4f * dt;
 			g.suspicion = fminf(fmaxf(g.suspicion, 0.0f), 1.0f);
 			if (g.suspicion == 1.0f) {

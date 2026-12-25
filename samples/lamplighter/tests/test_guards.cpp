@@ -10,6 +10,8 @@
 
 #include "guards.hpp"
 #include "paths.hpp"
+#include "pilot.hpp"
+#include "round.hpp"
 #include "village.hpp"
 
 using namespace lamplighter;
@@ -310,6 +312,56 @@ void testHidden()
 	g.release();
 }
 
+// The autopilot plays: lamps are lit and put out, games are won, and nothing gets stuck.
+void testGames()
+{
+	static Game g;
+	static Round round;
+	static Pilot pilot;
+	CHECK(g.init(village.start()));
+	round.init(village, g.player, g.guards);
+	pilot.init(village);
+	u32 won = 0, lost = 0, caught = 0, out = 0, lit = 0;
+	f32 longest = 0.0f, wins = 0.0f;
+	for (u32 n = 0; n < 12; ++n) {
+		round.begin();
+		pilot.begin();
+		for (u32 i = 0; i < kCrates; ++i)
+			g.world.setTransform(g.crates[i], village.crate(i), Quat::identity());
+		for (u32 k = 0; k < 60 * n; ++k) {		// each game another start
+			g.guards.step(g.player, g.crates, kCrates, kDt);
+			g.world.step(kDt);
+		}
+		while (round.phase() != Round::Phase::Won && round.phase() != Round::Phase::Lost && round.time() < 600.0f) {
+			round.step(pilot.step(round, g.player, g.guards, kDt), g.crates, kCrates, kDt);
+			g.world.step(kDt);
+			const Round::Events &e = round.events();
+			lit += e.lit >= 0;
+			out += e.out >= 0;
+			caught += e.caught >= 0;
+			if (e.caught >= 0)
+				pilot.begin();
+			u32 count = 0;
+			for (u32 i = 0; i < kLamps; ++i)
+				count += round.lit(i);
+			CHECK(count == round.litCount());
+		}
+		won += round.phase() == Round::Phase::Won;
+		lost += round.phase() == Round::Phase::Lost;
+		if (round.phase() == Round::Phase::Won)
+			wins += round.time();
+		longest = fmaxf(longest, round.time());
+		printf("  game %u: %s after %.0f s, %u lit, %u tries left\n", n, round.phase() == Round::Phase::Won ? "won" : round.phase() == Round::Phase::Lost ? "lost" : "OPEN",
+			   round.time(), round.litCount(), round.tries());
+	}
+	printf("  %u won in %.0f s each, %u lost; caught %u times, %u lamps lit, %u put out\n", won, won ? wins / static_cast<f32>(won) : 0.0f, lost, caught, lit,
+		   out);
+	CHECK(won + lost == 12 && won > 0);
+	CHECK(lit > 24 * won && out > 0);
+	CHECK(longest < 500.0f);
+	g.release();
+}
+
 } // namespace
 
 int main()
@@ -319,7 +371,7 @@ int main()
 	const struct {
 		const char *name;
 		void (*run)();
-	} tests[] = {{"ways to the lamps", testLamps}, {"shortest ways", testShortest}, {"rounds", testRounds}, {"caught", testCaught}, {"lost", testLost}, {"fountain", testFountain}, {"hidden", testHidden}};
+	} tests[] = {{"ways to the lamps", testLamps}, {"shortest ways", testShortest}, {"rounds", testRounds}, {"caught", testCaught}, {"lost", testLost}, {"fountain", testFountain}, {"hidden", testHidden}, {"whole games", testGames}};
 	int failures = 0;
 	for (const auto &t : tests) {
 		failed = 0;

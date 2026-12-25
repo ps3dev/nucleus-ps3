@@ -17,5 +17,9 @@ Result createStep(Sound &sound);
 Result createLanding(Sound &sound);
 Result createAlarm(Sound &sound);	// a guard has seen the player
 Result createCaught(Sound &sound);
+Result createLight(Sound &sound);	// a lamp catches fire
+Result createPuff(Sound &sound);	// ... and is put out
+Result createWon(Sound &sound);
+Result createLost(Sound &sound);
 
 } // namespace lamplighter

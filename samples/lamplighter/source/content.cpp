@@ -178,6 +178,50 @@ Result createCaught(Sound &sound)	// a clank, and a falling tone
 	});
 }
 
+Result createLight(Sound &sound)	// a soft whoosh with a bell in it
+{
+	return record(sound, 1.0f, [](f32 t) {
+		const f32 rise = fminf(t * 14.0f, 1.0f);
+		return rise * expf(-7.0f * t) * 0.5f * hiss(500.0f + 900.0f * rise, t) +
+			   expf(-4.5f * t) * fminf(t * 300.0f, 1.0f) * (0.16f * tone(784.0f, t) + 0.1f * tone(1174.7f, t) + 0.05f * tone(2349.0f, t));
+	});
+}
+
+Result createPuff(Sound &sound)
+{
+	return record(sound, 0.5f, [](f32 t) {
+		return fminf(t * 80.0f, 1.0f) * expf(-9.0f * t) * 0.6f * hiss(2600.0f, t) + 0.25f * expf(-16.0f * t) * tone(150.0f - 120.0f * t, t);
+	});
+}
+
+// Notes one after the other, each ringing on.
+static f32 tune(const f32 *hz, u32 count, f32 each, f32 t)
+{
+	f32 sum = 0.0f;
+	for (u32 i = 0; i < count; ++i) {
+		const f32 u = t - each * static_cast<f32>(i);
+		if (u > 0.0f)
+			sum += expf(-3.5f * u) * fminf(u * 200.0f, 1.0f) * (0.2f * tone(hz[i], u) + 0.07f * tone(2.0f * hz[i], u) + 0.03f * tone(3.0f * hz[i], u));
+	}
+	return sum;
+}
+
+Result createWon(Sound &sound)
+{
+	return record(sound, 2.2f, [](f32 t) {
+		const f32 notes[] = {523.25f, 659.25f, 783.99f, 1046.5f, 1318.5f};
+		return tune(notes, 5, 0.16f, t);
+	});
+}
+
+Result createLost(Sound &sound)
+{
+	return record(sound, 2.0f, [](f32 t) {
+		const f32 notes[] = {392.0f, 349.23f, 311.13f, 261.63f};
+		return tune(notes, 4, 0.26f, t);
+	});
+}
+
 Result createLanding(Sound &sound)
 {
 	return record(sound, 0.3f, [](f32 t) {
