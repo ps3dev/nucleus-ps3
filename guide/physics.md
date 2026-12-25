@@ -2,8 +2,8 @@
 
 Reference: [PhysicsWorld](@ref nucleus::PhysicsWorld), [PhysicsBody](@ref nucleus::PhysicsBody), [PhysicsConfig](@ref nucleus::PhysicsConfig).
 
-`PhysicsWorld` moves rigid bodies: spheres, capsules, boxes and planes that fall, collide, slide, stack and
-come to rest, up to 1024 of them.
+`PhysicsWorld` moves rigid bodies: spheres, capsules and boxes that fall, collide, slide, stack and
+come to rest, on planes, each other and landscapes, up to 1024 of them.
 
 ```cpp
 SpuJobs jobs, physicsJobs;    jobs.init();  physicsJobs.init(jobs, SpuJobsConfig());
@@ -42,6 +42,11 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 - `rayCast()` is answered at once, by the PPU, for where `position()` says the bodies are. A body
   that the line starts in is not hit, and none is woken. A line across the scene takes the PPU
   0.015 ms with 512 bodies and 0.026 ms with 1000.
+- `PhysicsBody::ground(field)` is a landscape, solid from its surface down: the `HeightField` that
+  `Terrain` draws ([landscapes](@ref guide_terrain)). It is not copied. Keep it until the body is
+  removed and, on the SPUs, `finish()` was called. A body touches it in one direction at a time, so a
+  large box across a sharp ridge may wobble; bodies wider than 15 of its squares touch only every second
+  point, or every fourth.
 - A body of mass 0 is fixed; with a velocity it moves and carries what stands on it.
 - A body slower than `PhysicsConfig::sleepSpeed` for half a second sleeps: it stays where it is
   and costs little. Whatever comes near wakes it before it is hit, and so do changes to it or to
@@ -59,12 +64,27 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 
   Rain and storm fall asleep only towards the end or after it, and differ a little from build to
   build in when: compare the longest. With the jobs a step takes the PPU 0.1 to 0.3 ms on average.
+- On hills more bodies stay awake than on a plane, as they roll into the hollows. A step with boxes,
+  balls and capsules falling onto them (mean over 12 s, longest):
+
+  | Bodies | Contacts | SPUs | PPU beside them | on the PPU instead |
+  |---|---|---|---|---|
+  | 100 | 213 | 0.8 ms (1.0) | 0.1 ms | 2.3 to 2.7 ms (3.1) |
+  | 300 | 727 | 2.6 ms (3.3) | 0.1 ms | 8.3 to 8.6 ms (9.5) |
+  | 1000 | 2711 | 10.4 ms (12.2) | 0.3 to 0.5 ms | not measured |
+
+  A ray to the ground takes the PPU 0.024 to 0.042 ms among them.
 - Beside `DeferredSpu` one SPU for the world's queue is enough (`SpuJobsConfig::spuCount`): five
   brought nothing in camera_demo's close view, its heaviest. With one, that keeps 60 Hz with 512
   boxes tumbling (at most 3.9 ms of SPU time a step, 1.7 at rest) and with 24 crates drawn;
   few steps are late, and the PPU spends 0.2 ms a step. More than one needs PSL1GHT a9b007e or
   later: before it, a step queued behind an unfinished one could get stuck until the lights were
   done. `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
-- Not there: triangle meshes, joints, a character controller (steps, slopes). A body moving more
-  than its own size in a step can pass through another.
+- A character is an upright capsule without friction whose velocity the game sets each step.
+  `samples/crate_game/source/round.cpp` has one that walks up and down hills, stands still on slopes
+  and jumps: a ray finds the ground below, and the velocity goes along it.
+- Not there: triangle meshes, joints, a ready character controller. Every body meets every other: a ball
+  must start clear of who throws it. Nothing but `angularDamping` slows a rolling ball. A body
+  moving more than its own size in a step can pass through another: crate_game throws balls 0.5 m
+  wide at 27 m/s at most, 0.45 m a step.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

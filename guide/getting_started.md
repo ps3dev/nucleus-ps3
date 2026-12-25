@@ -82,6 +82,9 @@ int main(int, const char **)
 }
 ```
 
+`samples/crate_game` is a whole game to read next: walking, physics, sounds, score and rounds in about
+1400 lines, with its rules apart from picture and sound.
+
 ## The build
 
 Copy `samples/camera_demo/Makefile` for the build. It finds the engine through `NUCLEUS` (by

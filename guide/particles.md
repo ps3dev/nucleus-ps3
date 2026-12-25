@@ -40,6 +40,9 @@ sparks.update(dt);   // each update; the scene steps them by the time gathered w
 - Jobs of 512 particles; new ones (`rate * dt`, the remainder carried over) are shared among
   them and take free slots. The random numbers are seeded per frame, so a fixed step gives the
   same particles every run (camera_demo's bench steps by 1/60 s).
+- A system has one emitter. For bursts in several places at once, such as dust where things land,
+  take a few small systems in turn: place the next one's emitter, set its `rate` for a twentieth of a
+  second, then 0 (`samples/crate_game/source/main.cpp`).
 - Soft particles: with `BuiltinShaders::UnlitSoft` as the material's shader, a particle fades
   out where the scene behind it comes closer than `setSoftness(distance)` (0.3 units unless set;
   0: hard), so large ones lying in the floor or against a wall show no straight cut. Scene binds

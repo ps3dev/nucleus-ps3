@@ -40,6 +40,7 @@ How each part works, how to use it and what it costs:
  - \subpage guide_models "Models": converting glTF files, animation
  - \subpage guide_spu "SPU jobs": jobs of your own, synchronizing with the GPU, a second queue
  - \subpage guide_physics "Physics": bodies, ray casts, sleeping, and times on the SPUs and the PPU
+ - \subpage guide_terrain "Landscapes": hills from a grid of heights, a ground of four textures, and what they cost
  - \subpage guide_audio "Audio": voices, 3D sound, reverb and music
 
 \section main_examples Examples

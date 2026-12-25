@@ -14,7 +14,9 @@ A small C++ 3D engine library for the PlayStation 3, built on
 - particle systems simulated on the SPUs, drawn as camera-facing quads, colliding with planes
   and, in the deferred-on-the-SPUs mode, with what the camera sees;
 - decals, with relief in the deferred modes;
-- rigid body physics on the SPUs: spheres, capsules, boxes and planes, up to 1024 bodies, and ray casts;
+- landscapes from a grid of heights, their ground mixed from four textures;
+- rigid body physics on the SPUs: spheres, capsules, boxes, planes and landscapes, up to 1024 bodies, and
+  ray casts;
 - post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
@@ -47,6 +49,8 @@ samples/audio_demo/     audio: 3D sounds circling the camera, effects, reverb, s
                         (WAV and VAG)
 samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 and 1000 falling boxes,
                         balls and capsules, on the SPUs or the PPU
+samples/crate_game/     a small game: walk over hills and knock stacks of crates off their
+                        platforms with balls; shadows, dust, impact marks, sounds
 examples/               short programs to learn from, one per topic (see Examples)
 guide/                  the guide pages of the documentation
 ```
@@ -110,6 +114,7 @@ API reference and a guide to each part of the engine, with how it works and what
 - [Models](https://ps3dev.github.io/nucleus-ps3/guide_models.html): converting glTF files, animation
 - [SPU jobs](https://ps3dev.github.io/nucleus-ps3/guide_spu.html): jobs of your own, synchronizing with the GPU, a second queue
 - [Physics](https://ps3dev.github.io/nucleus-ps3/guide_physics.html): bodies, ray casts, sleeping, and times on the SPUs and the PPU
+- [Landscapes](https://ps3dev.github.io/nucleus-ps3/guide_terrain.html): hills from a grid of heights, a ground of four textures, and what they cost
 - [Audio](https://ps3dev.github.io/nucleus-ps3/guide_audio.html): voices, 3D sound, reverb and music
 
 CI builds it from the Doxygen comments in `include/nucleus`, the pages in `guide/` and the examples,
@@ -183,4 +188,5 @@ boxes and balls take the SPUs 6 ms a step ([physics guide](https://ps3dev.github
 ## Notes
 
 - The PS3 must run a program to its end: quit with Start or the XMB before loading the next one.
-- Not done yet: morph targets, point light shadows.
+- Not done yet: morph targets, point light shadows, levels of detail (meshes and landscapes),
+  a character controller, triangle meshes and joints in the physics.
