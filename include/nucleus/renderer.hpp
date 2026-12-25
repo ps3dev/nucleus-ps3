@@ -104,6 +104,20 @@ public:
 	*/
 	static s32 acquireTile();
 
+	/*! \brief Sets up and binds a tile region that acquireTile() returned.
+
+	\param tile The region.
+	\param offset Where the surface starts in RSX memory: on a 64 KiB boundary.
+	\param size Its size: whole 64 KiB blocks.
+	\param pitch Its pitch, one that the tile unit supports.
+	\param bank Its memory bank, 0 to 3.
+	\param depth Whether it is a depth buffer. The RSX then keeps it compressed as long as its
+	compression memory lasts, which saves much of the memory traffic of clearing, drawing and
+	reading it. The CPU should not read it then.
+	\return Whether the region is bound.
+	*/
+	static bool bindTile(s32 tile, u32 offset, u32 size, u32 pitch, u8 bank, bool depth);
+
 	/*! \brief Gives a tile region back; unbinding it is the caller's job.
 
 	\param tile What acquireTile() returned.

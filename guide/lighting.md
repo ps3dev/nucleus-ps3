@@ -107,7 +107,8 @@ then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
   for objects that cannot shadow anything, such as a flat floor.
 - Receivers: shaders that declare `shadowMap` (built-in `Lit`, `LitNormalMap` and their skinned
   variants). The shadow darkens the directional light, not ambient or point lights.
-- One depth texture with the cascades side by side: 12 MB for 3 at 1024.
+- One depth texture with the cascades side by side: 12 MB for 3 at 1024. The RSX keeps it compressed, as it does the
+  frame's depth: without that, clearing and filling it took twice as long.
 
 ## Spot light shadows
 
@@ -126,7 +127,7 @@ camera_demo `--bench` (debug builds) tours five views with every light on (112 p
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the
-scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 5438399; post-processing (bloom,
+scene per frame, shaders compiled with the rsx-cgc of PSL1GHT 3770b4d; post-processing (bloom,
 tone mapping and fog) adds 2.55 ms in every view (the time shown for it is longer when the frame has
 time to spare: it then includes the wait for a free back buffer). With ambient occlusion in DeferredSpu (Forward
 and Deferred read its white texture) and camera_demo's particles (sparks, colliding with the
@@ -135,13 +136,14 @@ mode):
 
 | View | Forward | Deferred | DeferredSpu | of it particles |
 |---|---|---|---|---|
-| field (43 lights in view) | 13.7 ms | 9.2 ms | 8.0 ms | 0.9 ms |
-| row (the start view) | 17.2 ms | 13.3 ms | 9.5 ms | 1.1 ms |
-| fence (low, under the spots) | 18.3 ms | 16.9 ms | 10.8 ms | 1.1 ms |
-| overview (from high above) | 11.4 ms | 9.9 ms | 8.0 ms | 0.2 ms |
-| close (low over the floor, in the cones) | 24.3 ms | 21.7 ms | 12.8 ms | 0.3 ms |
+| field (43 lights in view) | 13.3 ms | 8.9 ms | 7.6 ms | 0.9 ms |
+| row (the start view) | 16.8 ms | 13.0 ms | 9.1 ms | 1.1 ms |
+| fence (low, under the spots) | 17.8 ms | 16.5 ms | 10.2 ms | 1.1 ms |
+| overview (from high above) | 11.0 ms | 9.5 ms | 7.5 ms | 0.2 ms |
+| close (low over the floor, in the cones) | 23.7 ms | 21.0 ms | 12.1 ms | 0.3 ms |
 
-Without the particles (`--no-particles`) the scene took field 13.3 / 8.5 / 7.1, row 16.2 /
+The figures from here on were measured before the shadow maps were compressed, which takes another
+0.2–0.6 ms off all of them. Without the particles (`--no-particles`) the scene took field 13.3 / 8.5 / 7.1, row 16.2 /
 12.2 / 8.4, fence 17.2 / 15.8 / 9.6, overview 11.2 / 9.6 / 7.7 and close 24.1 / 21.4 / 12.5 ms.
 The decals, with relief in the deferred modes, are in all of these: drawing them takes 0.02 ms
 (overview) to 0.6 ms (close).
@@ -149,7 +151,7 @@ The decals, with relief in the deferred modes, are in all of these: drawing them
 DeferredSpu holds 60 Hz in every view, post-processing included, and takes 1.7–2.0 ms of CPU time
 per frame. In the field view, Deferred is G-buffer 1.1 + lights 4.5 + shading 3.6 ms, and DeferredSpu G-buffer and copy 2.7 (the copy
 1.4) + shading 5.3 ms, with the lights on 5 SPUs; shading includes the particles and the
-shadow maps (directional 0.8 ms, spots 0.4 ms) and, in DeferredSpu, the shadowed
+shadow maps (directional 0.8 ms, spots 0.4 ms; compressed 0.4 and 0.2 ms) and, in DeferredSpu, the shadowed
 spots' passes.
 
 The four spot lights with their shadows cost this much GPU time, and the shadows (maps, passes and

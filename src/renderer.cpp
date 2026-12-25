@@ -52,6 +52,12 @@ void graphicsHandler(const u32 value)
 	g_gfxExceptionValue = value;
 	g_gfxExceptions = g_gfxExceptions + 1;
 }
+// The part of the RSX's compression memory each tile region uses: one tag per 64 KiB.
+constexpr u32 kCompressionTags = 0x800;
+struct TileTags {
+	u32 first, count;
+};
+TileTags g_tileTags[kTileCount] = {};
 u32 g_tilesInUse = (1u << kColorTile) | (1u << kDepthTile);	// bit t: tile region t is taken
 constexpr u8 kZcull = 0;
 
@@ -209,16 +215,13 @@ Result Renderer::allocSurfaces()
 		gcmSetDisplayBuffer(static_cast<u8>(i), colorOffset_[i], colorPitch_, width_, height_);
 	}
 
-	// Depth: its own tile with Z compression (tag memory from 0: colour is not compressed), on
-	// another memory bank than colour; Zcull on top.
+	// Depth: its own compressed tile, on another memory bank than colour; Zcull on top.
 	const u32 depthSize = alignUp(depthPitch_ * paddedHeight, GCM_TILE_ALIGN_OFFSET);
 	depthRegion_ = rsxMemalign(GCM_TILE_ALIGN_OFFSET, depthSize);
 	if (!depthRegion_)
 		return Result::ErrRsxAlloc;
 	rsxAddressToOffset(depthRegion_, &depthOffset_);
-	if (tileable && gcmSetTileInfo(kDepthTile, GCM_LOCATION_RSX, depthOffset_, depthSize, depthPitch_,
-								   GCM_COMPMODE_Z32_SEPSTENCIL_REGULAR, 0, 2) == 0)
-		depthTiled_ = gcmBindTile(kDepthTile) == 0;
+	depthTiled_ = tileable && bindTile(kDepthTile, depthOffset_, depthSize, depthPitch_, 2, true);
 	if (depthTiled_)
 		zcullBound_ = gcmBindZcull(kZcull, depthOffset_, alignUp(width_, GCM_ZCULL_ALIGN_WIDTH), paddedHeight, 0,
 								   GCM_ZCULL_Z24S8, GCM_SURFACE_CENTER_1, GCM_ZCULL_LESS, GCM_ZCULL_LONES,
@@ -961,10 +964,45 @@ s32 Renderer::acquireTile()
 	return -1;
 }
 
+bool Renderer::bindTile(s32 tile, u32 offset, u32 size, u32 pitch, u8 bank, bool depth)
+{
+	if (tile < 0 || static_cast<u32>(tile) >= kTileCount)
+		return false;
+	const u8 index = static_cast<u8>(tile);
+	TileTags &tags = g_tileTags[tile];
+	tags = {};
+	if (depth) {
+		// The first gap between the other regions' tags that is large enough.
+		const u32 count = size / GCM_TILE_ALIGN_OFFSET;
+		u32 first = 0;
+		for (u32 t = 0; t < kTileCount;) {
+			const TileTags &other = g_tileTags[t];
+			if (first < other.first + other.count && other.first < first + count) {
+				first = other.first + other.count;
+				t = 0;
+			} else {
+				++t;
+			}
+		}
+		if (first + count <= kCompressionTags &&
+			gcmSetTileInfo(index, GCM_LOCATION_RSX, offset, size, pitch, GCM_COMPMODE_Z32_SEPSTENCIL_REGULAR,
+						   static_cast<u16>(first), bank) == 0) {
+			tags = { first, count };
+			if (gcmBindTile(index) == 0)
+				return true;
+			tags = {};
+		}
+	}
+	return gcmSetTileInfo(index, GCM_LOCATION_RSX, offset, size, pitch, GCM_COMPMODE_DISABLED, 0, bank) == 0 &&
+		   gcmBindTile(index) == 0;
+}
+
 void Renderer::releaseTile(s32 tile)
 {
-	if (tile > kDepthTile && static_cast<u32>(tile) < kTileCount)
+	if (tile > kDepthTile && static_cast<u32>(tile) < kTileCount) {
 		g_tilesInUse &= ~(1u << tile);
+		g_tileTags[tile] = {};
+	}
 }
 
 void Renderer::gpuMark(u32 mark)

@@ -429,6 +429,9 @@ load the shaders it needs.
 	/*! \brief Debugging: writes the last frame's shadow map (initShadows()) to files. Outside a
 	frame.
 
+	The CPU reads the map, which the RSX keeps compressed (Renderer::bindTile): not tested since it
+	does, the depths may be wrong.
+
 	The files, each named prefix and:
 
 	 - shadow.z24: (size * cascades) x size u32 (big-endian), depth in the top 24 bits, rows top

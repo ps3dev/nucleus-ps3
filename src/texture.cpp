@@ -707,9 +707,7 @@ Result Texture::createRenderTarget(u32 width, u32 height, u32 pitch, bool tiled,
 	}
 	memset(data_, 0, size);	// all zero, not whatever the memory held
 	if (tile >= 0) {
-		if (gcmSetTileInfo(static_cast<u8>(tile), GCM_LOCATION_RSX, offset_, size, pitch, GCM_COMPMODE_DISABLED, 0,
-						   bank) == 0 &&
-			gcmBindTile(static_cast<u8>(tile)) == 0) {
+		if (Renderer::bindTile(tile, offset_, size, pitch, bank, format == TextureFormat::Depth24)) {
 			tile_ = static_cast<s8>(tile);
 		} else {
 			Renderer::releaseTile(tile);	// stays linear
