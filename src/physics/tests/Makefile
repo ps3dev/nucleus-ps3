@@ -28,7 +28,7 @@ $(JOBS): $(OUT)/job_%.o: ../spu/physics_%.c $(HEADERS) Makefile
 	@echo $(notdir $<)
 	@$(HOSTCC) -std=gnu11 $(FLAGS) -DmarsJobMain=job_$* -Ihost -I../.. $(SANITIZE) -c $< -o $@
 
-$(OUT)/test_world: test_world.cpp ../physics_world.cpp host/fake_jobs.cpp $(JOBS) $(HEADERS) Makefile
+$(OUT)/test_world: test_world.cpp ../physics_world.cpp ../../terrain/height_field.cpp host/fake_jobs.cpp $(JOBS) $(HEADERS) Makefile
 	@mkdir -p $(OUT)
 	@echo $(notdir $<)
 	@$(HOSTCXX) -std=gnu++17 -fno-exceptions -fno-rtti $(FLAGS) -Ihost -I../../../include $(SANITIZE) \

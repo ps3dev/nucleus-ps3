@@ -37,6 +37,14 @@ static inline void phys_bounds(const PhysBody *body, PhysBounds *out)
 		pv_store(out->max, pv3(n.x > 0.9999f ? d : 1e30f, n.y > 0.9999f ? d : 1e30f, n.z > 0.9999f ? d : 1e30f));
 		return;
 	}
+	if (body->shape == PHYS_GROUND) {
+		const float s = body->size[0];
+
+		pv_store(out->min, pv3(p.x, -1e30f, p.z));
+		pv_store(out->max, pv3(p.x + s * (float)((body->points & 0xffff) - 1), body->size[1] + PHYS_MARGIN,
+							   p.z + s * (float)((body->points >> 16) - 1)));
+		return;
+	}
 	if (body->shape == PHYS_SPHERE) {
 		e = pv3(body->size[0], body->size[0], body->size[0]);
 	} else if (body->shape == PHYS_CAPSULE) {

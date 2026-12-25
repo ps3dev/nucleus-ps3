@@ -19,6 +19,8 @@ extern "C" {
 #define PHYS_CAPSULE	1	/* size[0]: radius, size[1]: half the length between its round ends, along y */
 #define PHYS_BOX		2	/* size: half extents */
 #define PHYS_PLANE		3	/* size: unit normal, size_w: offset; solid where normal . p < offset. Fixed */
+#define PHYS_GROUND		4	/* a grid of heights, solid below. position: its first point; size[0]: from point to
+							 * point, size[1]: the highest point's y; points, heights. Fixed */
 
 #define PHYS_POINTS_MAX	4
 #define PHYS_SUBSTEPS	4
@@ -45,7 +47,8 @@ typedef struct PhysBody {
 	float gravity_scale;
 	float friction;
 	float still;			/* for how long, in seconds */
-	uint32_t pad[3];
+	uint32_t points;		/* PHYS_GROUND: along x, and along z << 16 */
+	uint64_t heights;		/* PHYS_GROUND: where they are in main memory: floats, along x first */
 } __attribute__((aligned(16))) PhysBody;
 
 /* the first half of a PhysBody: what a step changes, and the PPU reads */

@@ -22,6 +22,7 @@ struct PhysWork;
 
 namespace nucleus {
 
+class HeightField;
 class SceneNode;
 
 /*! \brief A body in a PhysicsWorld.
@@ -36,7 +37,8 @@ enum class PhysicsShape : u8 {
 	Sphere,		/*!< \brief A ball. */
 	Box,		/*!< \brief A box. */
 	Plane,		/*!< \brief A plane without end, solid on one side; fixed. */
-	Capsule		/*!< \brief A cylinder with round ends, along its y axis. */
+	Capsule,	/*!< \brief A cylinder with round ends, along its y axis. */
+	Ground		/*!< \brief A landscape (HeightField), solid from its surface down; fixed. */
 };
 
 /*! \brief What a body starts as (PhysicsWorld::add). */
@@ -46,9 +48,10 @@ struct PhysicsBody {
 	/*! \brief The shape's size.
 
 	Box: half extents. Sphere: x is the radius. Plane: its normal. Capsule: x is the radius, y half
-	its length without the round ends.
+	its length without the round ends. Ground: not used.
 	*/
 	Vector3 size = Vector3(0.5f);
+	const HeightField *heights = nullptr;	/*!< \brief Ground: the landscape; not owned. */
 
 	/*! \brief Kilograms; 0: fixed. It moves by its own velocity only, and nothing stops it. */
 	f32 mass = 1.0f;
@@ -100,6 +103,17 @@ struct PhysicsBody {
 	\return The body, to be added.
 	*/
 	static PhysicsBody plane(const Vector3 &normal, const Point3 &point);
+
+	/*! \brief Describes a landscape, solid from its surface down however deep; beside it is nothing.
+
+	A body touches it in one direction at a time: between two slopes that is up, the middle of
+	theirs. Bodies much smaller than its squares or up to 15 squares wide touch it exactly; under
+	wider ones only every second point counts, or every fourth. It stays where the HeightField is:
+	PhysicsWorld::setTransform does nothing to it.
+	\param heights The landscape, the same that Terrain draws. Must outlive the body.
+	\return The body, to be added.
+	*/
+	static PhysicsBody ground(const HeightField &heights);
 };
 
 /*! \brief Two bodies that met in a step (they did not touch the step before): for sounds, damage. */
@@ -159,8 +173,8 @@ struct PhysicsStats {
 	f32 solveMs = -1.0f;	/*!< \brief Of it: solving them, one job. */
 };
 
-/*! \brief Rigid bodies that fall, collide, stack and come to rest: spheres, capsules, boxes and
-planes.
+/*! \brief Rigid bodies that fall, collide, stack and come to rest: spheres, capsules, boxes,
+planes and landscapes.
 
 \code
 PhysicsWorld world;
@@ -227,7 +241,8 @@ public:
 
 	\param body Its shape, place and properties, copied.
 	\return The body; kNoBody when the world is full or the body makes no sense (a size of 0, a
-	moving plane).
+	moving plane, a landscape without heights). So far also for a landscape with
+	PhysicsConfig::jobs.
 	*/
 	BodyId add(const PhysicsBody &body);
 
@@ -390,7 +405,7 @@ private:
 		void *user;
 		u16 generation;		// of its BodyId
 		bool used;
-		bool plane;
+		bool still;			// a plane or a landscape: has no place of its own
 		bool asleep;
 		u32 placedStep;		// the step that knows its place: earlier ones' results do not replace it
 		u32 addedStep;		// ... that knows the body

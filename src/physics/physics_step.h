@@ -105,12 +105,15 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	for (i = 0, n = 0, awake = 0; i < work->pair_count; i++) {
 		const uint16_t a = work->pairs[i].a, b = work->pairs[i].b;
 		const PhysManifold *old = phys_carry(&bodies[a], &bodies[b], phys_find_old(work->old, old_count, a, b));
+		const PhysBody *field = bodies[a].shape == PHYS_GROUND ? &bodies[a] : bodies[b].shape == PHYS_GROUND ? &bodies[b] : 0;
 		PhysManifold *m = &work->manifolds[n];
+		PhysGround ground;
 
 		if (phys_pair_asleep(&bodies[a], &bodies[b])) {
 			phys_keep(old, m);
 		} else {
-			phys_collide(&bodies[a], &bodies[b], a, b, old, m);
+			phys_collide(&bodies[a], &bodies[b], a, b, old,
+						 field && phys_ground_here(field, field == &bodies[a] ? &bodies[b] : &bodies[a], &ground) ? &ground : 0, m);
 			if (m->count)
 				phys_constraint(m, n, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(bodies[a].position),
 								pf4_load(bodies[b].position), &soft, &work->constraints[awake++]);

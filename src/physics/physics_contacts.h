@@ -10,6 +10,7 @@
  * and where it lies along that, at the two ends of the stretch they share.
  */
 
+#include "physics_ground.h"
 #include "physics_math.h"
 #include "physics_types.h"
 #include "physics_vec.h"
@@ -721,9 +722,10 @@ static inline void phys_finish_contact(const PhysBody *a, const PhysBody *b, uin
 /*
  * The contact of bodies ia and ib (a, b): fills in m, whose count is 0 when they do not touch.
  * old: the pair's contact of the last step, or 0: its impulses start the solver near the answer.
+ * ground: when one is a PHYS_GROUND, the part of it under the other (0: none is).
  */
 static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t ia, uint16_t ib, const PhysManifold *old,
-								PhysManifold *m)
+								const PhysGround *ground, PhysManifold *m)
 {
 	const PhysBody *p = a, *q = b;
 	int flip = 0;
@@ -736,7 +738,10 @@ static inline void phys_collide(const PhysBody *a, const PhysBody *b, uint16_t i
 		q = a;
 		flip = 1;
 	}
-	if (p->shape == PHYS_PLANE) {
+	if (p->shape == PHYS_GROUND) {
+		if (ground && q->shape < PHYS_PLANE)
+			phys_ground_body(ground, q, m);
+	} else if (p->shape == PHYS_PLANE) {
 		if (q->shape == PHYS_SPHERE)
 			phys_plane_sphere(p, q, m);
 		else if (q->shape == PHYS_BOX)

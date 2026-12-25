@@ -10,6 +10,7 @@
 #include <nucleus/builtin_jobs.hpp>
 #include <nucleus/clock.hpp>
 #include <nucleus/debug.hpp>
+#include <nucleus/height_field.hpp>
 #include <nucleus/scene.hpp>
 
 #include "physics_jobs.h"
@@ -81,6 +82,15 @@ PhysicsBody PhysicsBody::plane(const Vector3 &normal, const Point3 &point)
 	b.size = normalize(normal);
 	b.mass = 0.0f;
 	b.position = point;
+	return b;
+}
+
+PhysicsBody PhysicsBody::ground(const HeightField &heights)
+{
+	PhysicsBody b;
+	b.shape = PhysicsShape::Ground;
+	b.heights = &heights;
+	b.mass = 0.0f;
 	return b;
 }
 
@@ -253,10 +263,13 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 		return kNoBody;
 	const bool plane = body.shape == PhysicsShape::Plane, sphere = body.shape == PhysicsShape::Sphere;
 	const bool capsule = body.shape == PhysicsShape::Capsule, box = body.shape == PhysicsShape::Box;
+	const bool ground = body.shape == PhysicsShape::Ground;
 	f32 size[3];
 	store(size, body.size);
-	if (body.mass < 0.0f || (plane && body.mass != 0.0f) ||
-		(!plane && size[0] <= 0.0f) || (box && (size[1] <= 0.0f || size[2] <= 0.0f)) || (capsule && size[1] < 0.0f))
+	if (ground && (!body.heights || !body.heights->valid() || jobs_))
+		return kNoBody;
+	if (body.mass < 0.0f || ((plane || ground) && body.mass != 0.0f) ||
+		(!plane && !ground && size[0] <= 0.0f) || (box && (size[1] <= 0.0f || size[2] <= 0.0f)) || (capsule && size[1] < 0.0f))
 		return kNoBody;
 
 	u32 index = 0;
@@ -266,7 +279,7 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 		return kNoBody;
 	Slot &s = slots_[index];
 	s.used = true;
-	s.plane = plane;
+	s.still = plane || ground;
 	s.asleep = false;
 	s.placedStep = s.addedStep = step_ + 1;
 	if (index == end_)
@@ -274,7 +287,7 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 
 	PhysBody &b = added_[index];
 	memset(&b, 0, sizeof(b));
-	b.shape = plane ? PHYS_PLANE : sphere ? PHYS_SPHERE : capsule ? PHYS_CAPSULE : PHYS_BOX;
+	b.shape = ground ? PHYS_GROUND : plane ? PHYS_PLANE : sphere ? PHYS_SPHERE : capsule ? PHYS_CAPSULE : PHYS_BOX;
 	b.flags = PHYS_BODY_ACTIVE | PHYS_BODY_FRESH;
 	memcpy(b.size, size, sizeof(size));
 	store(b.rotation, normalize(body.rotation));
@@ -292,6 +305,16 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 		memset(b.position, 0, sizeof(b.position));
 		memset(b.velocity, 0, sizeof(b.velocity));
 		memset(b.angular, 0, sizeof(b.angular));
+	} else if (ground) {
+		const HeightField &h = *body.heights;
+		store(b.position, Vector3(h.origin()));
+		store(b.rotation, Quat::identity());
+		memset(b.velocity, 0, sizeof(b.velocity));
+		memset(b.angular, 0, sizeof(b.angular));
+		b.size[0] = h.spacing();
+		b.size[1] = b.position[1] + h.highest();
+		b.points = h.pointsX() | h.pointsZ() << 16;
+		b.heights = ea(h.heights());
 	} else if (body.mass > 0.0f) {
 		b.inv_mass = 1.0f / body.mass;
 		if (body.upright) {
@@ -307,7 +330,10 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 			b.inv_inertia[2] = 3.0f / (body.mass * (xx + yy));
 		}
 	}
-	store(s.now.position, Vector3(body.position));
+	if (ground)
+		memcpy(s.now.position, b.position, sizeof(b.position));
+	else
+		store(s.now.position, Vector3(body.position));
 	memcpy(s.now.rotation, b.rotation, sizeof(b.rotation));
 	s.last = s.now;
 	memcpy(s.velocity, b.velocity, sizeof(b.velocity));
@@ -342,6 +368,9 @@ void PhysicsWorld::remove(BodyId id)
 
 void PhysicsWorld::setTransform(BodyId id, const Point3 &position, const Quat &rotation)
 {
+	const s32 index = find(id);
+	if (index < 0 || added_[index].shape == PHYS_GROUND)
+		return;
 	PhysChange *c = change(id, PHYS_PLACE);
 	if (!c)
 		return;
@@ -503,7 +532,7 @@ void PhysicsWorld::publish(u32 step, const void *poses, u32 stride, u32 count, c
 {
 	for (u32 i = 0; i < end_ && i < count; ++i) {
 		Slot &s = slots_[i];
-		if (!s.used || s.plane || static_cast<s32>(s.placedStep - step) > 0)
+		if (!s.used || s.still || static_cast<s32>(s.placedStep - step) > 0)
 			continue;
 		const PhysPose &p = *reinterpret_cast<const PhysPose *>(static_cast<const u8 *>(poses) + i * stride);
 		memcpy(s.now.position, p.position, sizeof(p.position));

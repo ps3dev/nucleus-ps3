@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "physics_changes.h"
 #include "physics_rays.h"
@@ -529,7 +530,7 @@ static int test_box_box(void)
 		} else if (n % 8) {
 			turn(b, pv3(0, 1, 0), 6.28f * rnd());	/* lying on each other */
 		}
-		phys_collide(a, b, 0, 1, 0, &m);
+		phys_collide(a, b, 0, 1, 0, 0, &m);
 		best = widest_gap(a, b);
 		if (!m.count) {
 			CHECK(best > 0.0f, "case %d: no contact, but they overlap by %f", n, -best);
@@ -550,7 +551,7 @@ static int test_box_box(void)
 			CHECK(outside(a, pv_madd(p, nm, -half)) < 2e-3f && outside(b, pv_madd(p, nm, half)) < 2e-3f,
 				  "case %d: point off a box: %f %f", n, outside(a, pv_madd(p, nm, -half)), outside(b, pv_madd(p, nm, half)));
 		}
-		phys_collide(b, a, 0, 1, 0, &w);
+		phys_collide(b, a, 0, 1, 0, 0, &w);
 		CHECK(w.count > 0 && (pv_dot(nm, pv_load(w.normal)) < -0.99f || fabsf(gap(b, a, pv_load(w.normal)) - s) < 0.01f),
 			  "case %d: swapped: %u points, normals' cosine %f", n, w.count, pv_dot(nm, pv_load(w.normal)));
 	}
@@ -574,7 +575,7 @@ static int test_box_sphere(void)
 		a = add_box(pv3(0, 0, 0), pv3(0.5f, 0.8f, 0.3f), 1.0f);
 		turn_random(a);
 		b = add_sphere(pv3(1.2f * rnd2(), 1.2f * rnd2(), 1.2f * rnd2()), 0.1f + 0.4f * rnd(), 1.0f);
-		phys_collide(a, b, 0, 1, 0, &m);
+		phys_collide(a, b, 0, 1, 0, 0, &m);
 		if (!m.count) {
 			const PhysM3 r = pm_from_quat(a->rotation);
 			const PhysV3 l = pm_tmul(&r, pv_load(b->position));
@@ -909,7 +910,7 @@ static int test_capsule_contacts(void)
 		for (i = 0; i <= 200; i++)
 			nearest = pf_min(nearest, beyond(a, pv_madd(c, r.c[1], b->size[1] * (0.01f * (float)i - 1.0f))));
 		nearest -= b->size[0];
-		phys_collide(a, b, 0, 1, 0, &m);
+		phys_collide(a, b, 0, 1, 0, 0, &m);
 		if (!m.count) {
 			CHECK(nearest > PHYS_MARGIN - 1e-3f, "%s %d: missed at %f", names[with], n, nearest);
 			continue;
@@ -944,7 +945,7 @@ static int test_capsule_contacts(void)
 				after = pf_min(after, beyond(a, pv_madd(pv_madd(c, nm, -least), r.c[1], b->size[1] * (0.01f * (float)i - 1.0f))));
 			CHECK(fabsf(after - b->size[0]) < 0.02f, "%s %d: %f apart after moving out by %f", names[with], n, after - b->size[0], -least);
 		}
-		phys_collide(b, a, 0, 1, 0, &w);
+		phys_collide(b, a, 0, 1, 0, 0, &w);
 		if (with != 1)
 			CHECK(w.count == m.count && pv_dot(nm, pv_load(w.normal)) < -0.999f, "%s %d: swapped", names[with], n);
 	}
@@ -1273,6 +1274,442 @@ static int test_slab(void)
 	return failed;
 }
 
+/*---------------------------------------------------------------------------------------------*/
+
+/* a landscape of 40 x 40 squares around the origin */
+#define FIELD	41
+static float field_heights[FIELD * FIELD];
+
+static PhysBody *add_ground(float spacing)
+{
+	PhysBody *b = add(PHYS_GROUND, pv3(-20.0f * spacing, 0, -20.0f * spacing), pv3(spacing, 0, 0), 0.0f);
+	float top = -1e30f;
+	int i;
+
+	for (i = 0; i < FIELD * FIELD; i++)
+		top = pf_max(top, field_heights[i]);
+	b->size[1] = top;
+	b->points = FIELD | FIELD << 16;
+	b->heights = (uint64_t)(uintptr_t)field_heights;
+	return b;
+}
+
+/* heights that make the plane n . p = 0 */
+static void tilt_field(PhysV3 n, float spacing)
+{
+	int i, k;
+
+	for (k = 0; k < FIELD; k++)
+		for (i = 0; i < FIELD; i++)
+			field_heights[k * FIELD + i] = -((float)(i - 20) * n.x + (float)(k - 20) * n.z) * spacing / n.y;
+}
+
+static float field_height(const PhysBody *g, float x, float z)
+{
+	const float fx = pf_clamp((x - g->position[0]) / g->size[0], 0, FIELD - 1.001f);
+	const float fz = pf_clamp((z - g->position[2]) / g->size[0], 0, FIELD - 1.001f);
+	const int i = (int)fx, k = (int)fz;
+	const float u = fx - (float)i, v = fz - (float)k, *h = &field_heights[k * FIELD + i];
+
+	return u + v <= 1.0f ? h[0] + u * (h[1] - h[0]) + v * (h[FIELD] - h[0])
+						 : h[FIELD + 1] - (1 - u) * (h[FIELD + 1] - h[FIELD]) - (1 - v) * (h[FIELD + 1] - h[1]);
+}
+
+/* hills, and some noise */
+static void rough_field(float hills, float noise)
+{
+	int i, k;
+
+	for (k = 0; k < FIELD; k++)
+		for (i = 0; i < FIELD; i++)
+			field_heights[k * FIELD + i] = hills * (sinf(0.35f * (float)i) + cosf(0.3f * (float)k)) + noise * rnd2();
+}
+
+static void collide_ground(const PhysBody *g, const PhysBody *b, PhysManifold *m)
+{
+	PhysGround under;
+
+	phys_collide(g, b, 0, 1, 0, phys_ground_here(g, b, &under) ? &under : 0, m);
+}
+
+static PhysBody *add_any(int kind, PhysV3 at, float size, float mass)
+{
+	return kind == 0 ? add_sphere(at, size, mass)
+		 : kind == 1 ? add_capsule(at, 0.5f * size, size * (0.2f + 1.3f * rnd()), mass)
+					 : add_box(at, pv3(size * (0.4f + rnd()), size * (0.4f + rnd()), size * (0.4f + rnd())), mass);
+}
+
+/* a landscape that is a tilted plane touches as the plane does, whatever the size of its squares */
+static int test_ground_plane(void)
+{
+	int failed = 0, k, touched[3] = { 0, 0, 0 };
+	float worst = 0.0f, turned = 0.0f;
+
+	srand(31);
+	for (k = 0; k < 60000; k++) {
+		const int kind = k % 3;
+		const float spacing = 0.3f + 2.0f * rnd();
+		PhysV3 n = pv3(rnd2(), 0.7f + rnd(), rnd2());
+		PhysManifold m, p;
+		PhysBody *ground, *plane, *b;
+		float deep = 1e30f, deep_plane = 1e30f, most = 0.0f, most_plane = 0.0f;
+		uint32_t i, j;
+
+		n = pv_scale(n, 1.0f / sqrtf(pv_dot(n, n)));
+		reset();
+		tilt_field(n, spacing);
+		ground = add_ground(spacing);
+		plane = add_plane(n, 0.0f);
+		b = add_any(kind, pv3(3.0f * rnd2(), 0, 3.0f * rnd2()), 0.2f + rnd(), 1.0f);
+		turn_random(b);
+		if (k % 5 == 0)		/* flat on it */
+			turn(b, pv3(n.z, 0, -n.x + 1e-6f), acosf(n.y));
+		b->position[1] = -(b->position[0] * n.x + b->position[2] * n.z) / n.y;
+		phys_collide(plane, b, 0, 1, 0, 0, &p);
+		/* until it just touches, more or less */
+		for (i = 0; i < p.count; i++)
+			deep_plane = pf_min(deep_plane, p.points[i].separation);
+		pv_store(b->position, pv_madd(pv_load(b->position), n, -deep_plane - 0.03f + 0.06f * rnd()));
+		phys_collide(plane, b, 0, 1, 0, 0, &p);
+		collide_ground(ground, b, &m);
+		for (i = 0, deep_plane = 1e30f; i < p.count; i++) {
+			deep_plane = pf_min(deep_plane, p.points[i].separation);
+			for (j = 0; j < i; j++) {
+				const PhysV3 d = pv_sub(pv_load(p.points[i].position), pv_load(p.points[j].position));
+
+				/* of those in the air the farthest need not be the same */
+				if (pf_max(p.points[i].separation, p.points[j].separation) < 0.001f)
+					most_plane = pf_max(most_plane, sqrtf(pv_dot(d, d)));
+			}
+		}
+		for (i = 0; i < m.count; i++) {
+			deep = pf_min(deep, m.points[i].separation);
+			for (j = 0; j < i; j++) {
+				const PhysV3 d = pv_sub(pv_load(m.points[i].position), pv_load(m.points[j].position));
+				most = pf_max(most, sqrtf(pv_dot(d, d)));
+			}
+		}
+		if (!p.count || !m.count) {
+			CHECK(p.count == m.count || (p.count ? deep_plane : deep) > PHYS_MARGIN - 2e-4f, "%d: kind %d, %u and %u points, %f %f", k,
+				  kind, m.count, p.count, deep, deep_plane);
+			continue;
+		}
+		touched[kind]++;
+		worst = pf_max(worst, pf_abs(deep - deep_plane));
+		turned = pf_max(turned, 1.0f - pv_dot(pv_load(m.normal), n));
+		CHECK(pf_abs(deep - deep_plane) < 3e-4f && 1.0f - pv_dot(pv_load(m.normal), n) < 1e-4f, "%d: kind %d, spacing %f: %f, plane %f; %f off",
+			  k, kind, spacing, deep, deep_plane, 1.0f - pv_dot(pv_load(m.normal), n));
+		CHECK(most > most_plane - 0.05f || most_plane < 0.1f, "%d: kind %d: %u points %f apart, the plane's %u: %f", k, kind, m.count,
+			  most, p.count, most_plane);
+		if (failed)
+			break;
+	}
+	INFO("%d balls, %d capsules, %d boxes; at most %f m and %f of the normal off", touched[0], touched[1], touched[2], worst, turned);
+	CHECK(touched[0] > 5000 && touched[1] > 5000 && touched[2] > 5000, "too few");
+	return failed;
+}
+
+/* the least height of a body's points over the ground, straight up from it, by trying many */
+static float gap_over(const PhysBody *g, const PhysBody *b)
+{
+	PhysBounds e;
+	float least = 1e30f, x0, z0, wide, deep, at_x = 0, at_z = 0;
+	int i, k, round;
+	const int steps = 40;
+
+	phys_bounds(b, &e);
+	x0 = e.min[0];
+	z0 = e.min[2];
+	wide = e.max[0] - x0;
+	deep = e.max[2] - z0;
+	/* then closer around the least so far */
+	for (round = 0; round < 4; round++, wide *= 0.15f, deep *= 0.15f, x0 = at_x - 0.5f * wide, z0 = at_z - 0.5f * deep)
+	for (k = 0; k <= steps; k++)
+		for (i = 0; i <= steps; i++) {
+			const float x = x0 + wide * (float)i / (float)steps;
+			const float z = z0 + deep * (float)k / (float)steps;
+			PhysRay ray;
+			PhysV3 n;
+			float t, over;
+
+			phys_ray(&ray, pv3(x, e.min[1] - 1.0f, z), pv3(x, e.max[1] + 1.0f, z));
+			if (!phys_ray_body(&ray, b, b->position, b->rotation, 1.0f, &t, &n))
+				continue;
+			over = ray.from.y + t * ray.along.y - field_height(g, x, z);
+			if (over < least) {
+				least = over;
+				at_x = x;
+				at_z = z;
+			}
+		}
+	return least;
+}
+
+/* on rough ground: whatever is in it has a contact, whatever is well above it has none */
+static int test_ground_rough(void)
+{
+	int failed = 0, k, in = 0, over = 0, near = 0, points = 0;
+	float deepest = 0.0f;
+
+	srand(32);
+	for (k = 0; k < 4000; k++) {
+		PhysManifold m;
+		PhysBody *ground, *b;
+		float gap, least = 1e30f;
+		uint32_t i;
+
+		if (k % 50 == 0)
+			rough_field(1.5f * rnd(), 0.6f * rnd());
+		reset();
+		ground = add_ground(0.5f + rnd());
+		b = add_any(k % 3, pv3(6.0f * rnd2(), 0, 6.0f * rnd2()), 0.2f + rnd(), 1.0f);
+		turn_random(b);
+		b->position[1] = 10.0f;
+		gap = gap_over(ground, b);
+		b->position[1] += -gap - 0.1f + 0.2f * rnd();
+		gap = gap_over(ground, b);
+		collide_ground(ground, b, &m);
+		for (i = 0; i < m.count; i++)
+			least = pf_min(least, m.points[i].separation);
+		points += (int)m.count;
+		if (gap < -0.002f) {
+			in++;
+			CHECK(m.count && least < 0.0f, "%d: kind %d, %f in the ground: %u points, %f", k, k % 3, -gap, m.count, least);
+			CHECK(!m.count || least > 1.5f * gap - 0.01f, "%d: kind %d, %f in the ground, not %f", k, k % 3, -gap, -least);
+			deepest = pf_min(deepest, least);
+		} else if (gap > 0.01f) {
+			over++;
+			CHECK(!m.count || least > -0.002f, "%d: kind %d, %f over the ground: %f", k, k % 3, gap, least);
+		} else {
+			near++;
+			CHECK(m.count && least < PHYS_MARGIN, "%d: kind %d, %f over the ground: %u points", k, k % 3, gap, m.count);
+		}
+		CHECK(!m.count || m.normal[1] > 0.0f, "a normal down: %f", m.normal[1]);
+		CHECK(!m.count || pf_abs(pv_dot(pv_load(m.normal), pv_load(m.normal)) - 1.0f) < 1e-4f, "not a unit normal");
+	}
+	INFO("%d in the ground, %d over it, %d near; %.1f points each", in, over, near, (double)points / k);
+	return failed;
+}
+
+/* a slope as wide as the field: balls and capsules roll as on a plane, boxes rest or slide */
+static int test_ground_slope(void)
+{
+	static const float angles[3] = { 0.2f, 0.4f, 0.6f };
+	int failed = 0, k;
+
+	for (k = 0; k < 3; k++) {
+		const float a = angles[k], g = 10.0f * sinf(a);
+		const PhysV3 n = pv3(sinf(a), cosf(a), 0);
+		PhysBody *ball, *roller, *box;
+
+		reset();
+		tilt_field(n, 1.0f);
+		add_ground(1.0f);
+		ball = add_sphere(pv3(-10 + n.x * 0.5f, 0, 5.3f), 0.5f, 2.0f);
+		ball->position[1] = (0.5f - n.x * ball->position[0]) / n.y;
+		roller = add_capsule(pv3(-10, 0, 0.2f), 0.3f, 0.7f, 2.0f);
+		roller->position[1] = (0.3f - n.x * roller->position[0]) / n.y;
+		turn(roller, pv3(1, 0, 0), 1.57079633f);
+		box = add_box(pv3(-10, 0, -5.4f), pv3(0.4f, 0.3f, 0.5f), 2.0f);
+		box->position[1] = (0.3f - n.x * box->position[0]) / n.y;
+		turn(box, pv3(0, 0, 1), -a);
+		run(1.5f);
+		{
+			const float vb = ball->velocity[0] / cosf(a), vr = roller->velocity[0] / cosf(a), vs = box->velocity[0] / cosf(a);
+			/* 5/7 for a ball; for this capsule somewhat less than a cylinder's 2/3 and a ball's */
+			const float want = 1.5f * g * 5.0f / 7.0f, slide = 1.5f * pf_max(g - 0.5f * 10.0f * cosf(a), 0.0f);
+
+			INFO("slope %.1f: ball %.3f (%.3f), capsule %.3f, box %.3f (%.3f)", a, vb, want, vr, vs, slide);
+			CHECK(pf_abs(vb - want) < 0.03f * want, "ball: %f, not %f", vb, want);
+			CHECK(vr > 0.9f * want && vr < 1.03f * want, "capsule: %f of %f", vr, want);
+			CHECK(pf_abs(vs - slide) < 0.05f, "box: %f, not %f", vs, slide);
+			CHECK(pf_abs(ball->position[2] - 5.3f) < 0.02f && pf_abs(roller->position[2] - 0.2f) < 0.02f &&
+					  pf_abs(box->position[2] + 5.4f) < 0.02f, "off to the side: %f %f %f", ball->position[2], roller->position[2],
+				  box->position[2]);
+		}
+	}
+	return failed;
+}
+
+/* in a valley, on a ridge, over a cliff's edge: they come to rest, and stay */
+static int test_ground_rest(void)
+{
+	int failed = 0, i, k, form;
+
+	for (form = 0; form < 3; form++) {
+		static const char *const names[3] = { "valley", "ridge", "cliff" };
+		PhysV3 at[3];
+		float before[3];
+
+		reset();
+		for (k = 0; k < FIELD; k++)
+			for (i = 0; i < FIELD; i++) {
+				const float x = (float)(i - 20);
+
+				field_heights[k * FIELD + i] = form == 0 ? 0.6f * pf_abs(x) : form == 1 ? -0.3f * pf_abs(x) : x <= 0 ? 0.0f : -5.0f;
+			}
+		add_ground(1.0f);
+		/* on the ridge only what does not roll; at the cliff their middle over firm ground */
+		add_sphere(pv3(form == 0 ? 1.3f : -0.7f, 2.0f, 6.2f), 0.4f, 1.0f);
+		add_box(pv3(form == 0 ? 0.8f : form == 1 ? 0.04f : -0.2f, form == 0 ? 1.5f : 0.45f, 0.3f), pv3(0.5f, 0.4f, 0.5f), 5.0f);
+		turn(add_capsule(pv3(form == 0 ? 0.5f : form == 1 ? 0.02f : -0.25f, form == 0 ? 1.5f : 0.3f, -6.3f), 0.25f, 0.6f, 3.0f), pv3(0, 0, 1),
+			 1.57079633f);
+		if (form == 1)
+			bodies[1].flags = 0;	/* the ball rolls off */
+		run(6.0f);
+		for (i = 0; i < 3; i++) {
+			at[i] = pv_load(bodies[i + 1].position);
+			before[i] = speed(&bodies[i + 1]);
+		}
+		run(4.0f);
+		for (i = 0; i < 3; i++) {
+			const PhysV3 d = pv_sub(pv_load(bodies[i + 1].position), at[i]);
+
+			if (!(bodies[i + 1].flags & PHYS_BODY_ACTIVE))
+				continue;
+			INFO("%s %d: at %.3f %.3f %.3f, speed %.4f and %.4f, moved %.4f", names[form], i, at[i].x, at[i].y, at[i].z, before[i],
+				 speed(&bodies[i + 1]), sqrtf(pv_dot(d, d)));
+			CHECK(speed(&bodies[i + 1]) < 0.05f && pv_dot(d, d) < 0.02f * 0.02f, "%s: body %d does not rest: %f m/s, %f m", names[form], i,
+				  speed(&bodies[i + 1]), sqrtf(pv_dot(d, d)));
+			CHECK(at[i].y > -1.0f && at[i].y < 2.0f, "%s: body %d is at %f", names[form], i, at[i].y);
+		}
+	}
+	return failed;
+}
+
+/* 300 of all kinds rain on rough hills: none falls through, and in the end nearly all sleep */
+static int test_ground_rain(void)
+{
+	int failed = 0, k, asleep = 0, slow = 0;
+	float worst = -1e30f, last = -1e30f;
+	uint32_t i;
+
+	reset();
+	srand(33);
+	step.still_speed = 0.1f;
+	rough_field(1.5f, 0.25f);
+	add_ground(1.0f);
+	for (i = 0; i < 300; i++) {
+		PhysBody *b = add_any((int)(i % 3), pv3(12.0f * rnd2(), 5.0f + 15.0f * rnd(), 12.0f * rnd2()), 0.2f + 0.3f * rnd(), 1.0f + rnd());
+
+		turn_random(b);
+		b->velocity[1] = -20.0f * rnd();
+		b->angular_damping = 0.5f;
+	}
+	for (k = 0; k < 1500; k++) {
+		run(1.0f / 60.0f);
+		for (i = 1; i < body_count; i++) {
+			const float in = field_height(&bodies[0], bodies[i].position[0], bodies[i].position[2]) - bodies[i].position[1];
+
+			worst = pf_max(worst, in);
+			if (k > 200)
+				last = pf_max(last, in);
+		}
+	}
+	for (i = 1; i < body_count; i++) {
+		asleep += (bodies[i].flags & PHYS_BODY_ASLEEP) != 0;
+		slow += speed(&bodies[i]) < 0.2f;
+	}
+	INFO("a centre at most %.3f m in the ground, later %.3f; %d of 300 asleep, %d slow", worst, last, asleep, slow);
+	CHECK(worst < 0.4f && last < 0.0f, "%f m in the ground, later %f", worst, last);
+	CHECK(asleep > 270, "%d asleep, %d slow", asleep, slow);
+	return failed;
+}
+
+/* bodies much larger than the squares, and beside the field */
+static int test_ground_sizes(void)
+{
+	int failed = 0;
+	PhysManifold m;
+	PhysBody *g, *b;
+
+	reset();
+	tilt_field(pv3(0, 1, 0), 0.5f);
+	g = add_ground(0.5f);
+	b = add_box(pv3(0.1f, 0.99f, 0.2f), pv3(9, 1, 9), 1.0f);
+	collide_ground(g, b, &m);
+	CHECK(m.count == 4 && m.normal[1] > 0.9999f && pf_abs(m.points[0].separation + 0.01f) < 1e-3f, "%u points", m.count);
+	b = add_sphere(pv3(0, 6.99f, 0), 7.0f, 1.0f);
+	collide_ground(g, b, &m);
+	CHECK(m.count == 1 && m.normal[1] > 0.9999f && pf_abs(m.points[0].separation + 0.01f) < 1e-3f, "%u points", m.count);
+	b = add_sphere(pv3(10.5f, -1, 0), 0.4f, 1.0f);
+	collide_ground(g, b, &m);
+	CHECK(!m.count, "beside it");
+	b = add_box(pv3(10.2f, 0.29f, 0), pv3(0.3f, 0.3f, 0.3f), 1.0f);
+	collide_ground(g, b, &m);
+	CHECK(m.count >= 2 && m.normal[1] > 0.99f, "partly on it: %u", m.count);
+	b = add_sphere(pv3(3, -4, 3), 0.4f, 1.0f);
+	collide_ground(g, b, &m);
+	CHECK(m.count == 1 && m.normal[1] > 0.9999f && m.points[0].separation < -4.0f, "deep in it");
+	return failed;
+}
+
+/* lines at the ground, against walking along them in small steps */
+static int test_ray_ground(void)
+{
+	int failed = 0, k, hits = 0;
+	PhysV3 n;
+	float t;
+
+	reset();
+	tilt_field(pv3(0, 1, 0), 1.0f);
+	add_ground(1.0f);
+	CHECK(cast(pv3(0, 5, 0), pv3(0, -5, 0), &t, &n) == 0 && pf_abs(t - 0.5f) < 1e-6f && n.y > 0.9999f, "straight down: %f", t);
+	CHECK(cast(pv3(-19.5f, 5, 3), pv3(19.5f, -5, 3.5f), &t, &n) == 0 && pf_abs(t - 0.5f) < 1e-5f, "slanted: %f", t);
+	CHECK(cast(pv3(0, -1, 0), pv3(0, 5, 0), &t, &n) == -1, "from below");
+	CHECK(cast(pv3(0, 5, 0), pv3(0, 0.01f, 0), &t, &n) == -1, "ends above it");
+	CHECK(cast(pv3(30, 5, 0), pv3(30, -5, 0), &t, &n) == -1, "beside it");
+	CHECK(cast(pv3(0, 5, 0), pv3(9, 5, 3), &t, &n) == -1, "over it");
+	srand(34);
+	for (k = 0; k < 4000; k++) {
+		const PhysV3 from = pv3(25.0f * rnd2(), 6.0f * rnd() - 1.0f, 25.0f * rnd2());
+		const PhysV3 to = k % 4 ? pv3(25.0f * rnd2(), 8.0f * rnd() - 5.0f, 25.0f * rnd2())
+								: k % 8 ? pv3(from.x, from.y - 9.0f * rnd(), from.z) : pv3(roundf(from.x) + 9, 0, roundf(from.z));
+		const PhysBody *g;
+		float want = 2.0f, over = 0.0f, start = 1.0f;
+		int i, hit;
+		const int steps = 3000;
+
+		if (k % 100 == 0)
+			rough_field(1.2f, 0.4f * rnd());
+		reset();
+		g = add_ground(1.0f);
+		for (i = 0; i <= steps; i++) {
+			const float s = (float)i / (float)steps;
+			const PhysV3 p = pv_madd(from, pv_sub(to, from), s);
+			const float was = over;
+
+			if (pf_abs(p.x) > 20.0f || pf_abs(p.z) > 20.0f)
+				continue;
+			over = p.y - field_height(g, p.x, p.z);
+			if (start > 0.0f && was == 0.0f && over <= 0.0f)
+				break;		/* it comes from within */
+			start = 0.0f;
+			if (over <= 0.0f) {
+				want = s;
+				break;
+			}
+		}
+		hit = cast(from, to, &t, &n);
+		if (want > 1.0f) {
+			/* it may touch a crest between two steps */
+			CHECK(hit == -1 || pf_abs(from.y + t * (to.y - from.y) - field_height(g, from.x + t * (to.x - from.x), from.z + t * (to.z - from.z))) <
+								   2e-3f, "%d: hit at %f", k, t);
+			continue;
+		}
+		hits++;
+		CHECK(hit == 0 && t <= want + 1e-4f, "%d: %d at %f, not %f", k, hit, t, want);
+		if (hit == 0) {
+			const PhysV3 p = pv_madd(from, pv_sub(to, from), t);
+
+			CHECK(pf_abs(p.y - field_height(g, p.x, p.z)) < 2e-3f, "%d: %f over the ground", k, p.y - field_height(g, p.x, p.z));
+			CHECK(pv_dot(n, pv_sub(to, from)) < 1e-4f && pf_abs(pv_dot(n, n) - 1.0f) < 1e-4f, "%d: a wrong normal", k);
+		}
+	}
+	INFO("%d of %d hit", hits, k);
+	return failed;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct {
@@ -1302,13 +1739,22 @@ int main(int argc, char **argv)
 		{ "pile with capsules", test_capsule_pile },
 		{ "lines, known", test_ray_known },
 		{ "lines, random", test_ray_random },
+		{ "ground as a plane", test_ground_plane },
+		{ "rough ground", test_ground_rough },
+		{ "ground, sloping", test_ground_slope },
+		{ "ground, at rest", test_ground_rest },
+		{ "ground, rain on hills", test_ground_rain },
+		{ "ground, large bodies", test_ground_sizes },
+		{ "lines at the ground", test_ray_ground },
 	};
 	size_t i;
 
 	verbose = argc > 1 && !strcmp(argv[1], "--verbose");
 	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+		const clock_t start = clock();
 		const int f = tests[i].run();
 
+		INFO("%.2f s", (double)(clock() - start) / CLOCKS_PER_SEC);
 		printf("%-6s %s\n", f ? "FAILED" : "ok", tests[i].name);
 		failures += f;
 	}

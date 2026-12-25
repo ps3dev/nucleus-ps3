@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <nucleus/height_field.hpp>
 #include <nucleus/scene.hpp>
 
 using namespace nucleus;
@@ -662,6 +663,50 @@ void testRays()
 	}
 }
 
+// A landscape: things come down on it where HeightField says it is.
+void testGround()
+{
+	constexpr u32 kPoints = 33;
+	static f32 heights[kPoints * kPoints];
+	for (u32 i = 0; i < kPoints * kPoints; ++i)
+		heights[i] = 0.8f * sinf(0.4f * static_cast<f32>(i % kPoints)) + 0.6f * cosf(0.5f * static_cast<f32>(i / kPoints));
+	HeightField field;
+	PhysicsWorld w;
+	CHECK(ok(init(w)));
+	CHECK(w.add(PhysicsBody::ground(field)) == kNoBody);	// has no heights yet
+	CHECK(ok(field.create(heights, kPoints, kPoints, 1.0f, Point3(100, 7, -50))));
+	const BodyId ground = w.add(PhysicsBody::ground(field));
+	if (useJobs) {
+		CHECK(ground == kNoBody);
+		return;
+	}
+	CHECK(ground != kNoBody);
+	w.setTransform(ground, Point3(0, 90, 0), Quat::identity());	// stays
+	w.setVelocity(ground, Vector3(0, 9, 0));
+	BodyId ids[30];
+	for (int i = 0; i < 30; ++i) {
+		PhysicsBody b = i % 3 == 0 ? PhysicsBody::sphere(0.3f, 1.0f)
+					  : i % 3 == 1 ? PhysicsBody::box(Vector3(0.3f), 1.0f) : PhysicsBody::capsule(0.3f, 0.4f, 1.0f);
+		b.upright = i % 3 == 2;
+		b.position = Point3(100.0f + 2.0f * static_cast<f32>(i % 6 - 3), 12.0f, -50.0f + 2.0f * static_cast<f32>(i / 6 - 2));
+		ids[i] = w.add(b);
+	}
+	run(w, 300);
+	for (int i = 0; i < 30; ++i) {
+		const Point3 p = w.position(ids[i]);
+		const f32 over = p.getY() - field.height(p.getX(), p.getZ()), rest = i % 3 == 2 ? 0.7f : 0.3f;
+		CHECK(over > rest - 0.02f && over < 1.5f * rest + 0.35f);
+		PhysicsRayHit hit;
+		CHECK(w.rayCast(Point3(p.getX(), 20, p.getZ()), Point3(p.getX(), 0, p.getZ()), hit, ids[i]));
+		if (hit.body == ground)
+			CHECK(near(hit.position.getY(), field.height(p.getX(), p.getZ()), 2e-3f) && hit.normal.getY() > 0.5f);
+	}
+	CHECK(w.velocity(ground).getY() == 0.0f);
+	w.remove(ground);
+	run(w, 60);
+	CHECK(w.position(ids[0]).getY() < 5.0f);	// nothing holds it now
+}
+
 } // namespace
 
 int main()
@@ -674,7 +719,7 @@ int main()
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
 		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
-		{"lines", testRays}, {"upright", testUpright},
+		{"lines", testRays}, {"upright", testUpright}, {"ground", testGround},
 	};
 	int failures = 0, count = 0;
 	jobs.init();

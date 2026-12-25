@@ -56,11 +56,11 @@ static inline void phys_change(PhysBody *b, const PhysChange *c)
 		}
 		break;
 	case PHYS_VELOCITY:
-		if (b->shape != PHYS_PLANE)
+		if (b->shape < PHYS_PLANE)
 			pv_store(b->velocity, v);
 		break;
 	case PHYS_ANGULAR:
-		if (b->shape != PHYS_PLANE)
+		if (b->shape < PHYS_PLANE)
 			pv_store(b->angular, v);
 		break;
 	case PHYS_IMPULSE:

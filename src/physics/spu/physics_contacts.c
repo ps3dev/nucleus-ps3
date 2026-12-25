@@ -144,7 +144,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 					if (!m->count)
 						continue;
 				} else {
-					phys_collide(&bodies[a], &bodies[b], a, b, last_one, m);
+					phys_collide(&bodies[a], &bodies[b], a, b, last_one, 0, m);
 					if (!m->count)
 						continue;
 					if (a != last_a)
