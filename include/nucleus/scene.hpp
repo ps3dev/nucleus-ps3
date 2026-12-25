@@ -343,6 +343,21 @@ public:
 	static constexpr u32 kMaxSpotShadows = 8;	/*!< \brief Spot shadow maps at most. */
 	/*! \brief Returns whether initSpotShadows() succeeded. */
 	bool spotShadowsReady() const { return spotShadows_.ready; }
+
+	/*! \brief DeferredSpu: gives the SPUs copies of the spot shadow maps.
+
+	The maps are drawn before the G-buffer and copied into main memory. Takes, per map of
+	initSpotShadows(), size x size x 4 bytes more RSX memory and twice that in main memory; they are
+	kept when it is turned off again.
+
+	\param renderer The renderer.
+	\param on Off by default.
+	\return Result::Ok, ErrNotInitialized (initSpotShadows() and deferredSpuReady() come first), or
+	an error of the textures.
+	*/
+	Result setSpotShadowsOnSpus(Renderer &renderer, bool on);
+	/*! \brief Returns whether the SPUs get the spot shadow maps. */
+	bool spotShadowsOnSpus() const { return spotShadows_.onSpus; }
 	/*! \brief Returns whether initDeferred() prepared LightingMode::DeferredSpu too. */
 	bool deferredSpuReady() const { return deferred_.spuReady; }
 
@@ -589,6 +604,7 @@ private:
 	void releaseShadows();
 	void prepareSpotShadows(const Matrix4 &view, const class Frustum &frustum);
 	void drawSpotShadowMaps(Renderer &renderer);
+	const Texture &spotShadowMap(const Renderer &renderer) const;
 	void releaseSpotShadows();
 	bool spotCaster(const Point3 &centre, f32 radius) const;
 	static void skinBounds(const SceneNode *node, const Mesh &mesh, Point3 &centre, f32 &radius);
@@ -672,6 +688,10 @@ private:
 	// Spot light shadows (initSpotShadows): the maps side by side, this frame's shadowed spots.
 	struct SpotShadows {
 		Texture map;
+		Texture odd;		// setSpotShadowsOnSpus: odd frames' maps
+		Texture host[2];	// ... and the SPUs' copies in main memory, by frame index % 2
+		bool onSpus = false;
+		bool copied = false;		// this frame's maps are copied
 		ShaderProgram caster[2];	// + 1: skinned
 		u32 size = 0;
 		u32 maps = 0;

@@ -743,8 +743,9 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	// Deferred: the light pass reads the spot shadow maps, so they come first (their time counts
 	// into the G-buffer's). Otherwise only the forward passes read them, after the base pass
 	// (DeferredSpu: shadowed spots are forward passes; adding them into the SPUs' light buffer in
-	// main memory was slower).
-	const bool spotMapsFirst = deferredFrame_ && !spuFrame_ && spotShadows_.count;
+	// main memory was slower), unless the SPUs get copies.
+	spotShadows_.copied = spotShadows_.onSpus && spuFrame_ && !spuLightsOnGpu() && spotShadows_.count;
+	const bool spotMapsFirst = deferredFrame_ && spotShadows_.count && (!spuFrame_ || spotShadows_.copied);
 	if (spotMapsFirst)
 		drawSpotShadowMaps(renderer);
 	if (deferredFrame_) {
@@ -1489,7 +1490,7 @@ void Scene::drawDeferredLights(Renderer &renderer, const Camera &camera, const F
 					renderer.bindDepthTexture(static_cast<u32>(d.depthUnit));
 				}
 				if (pass == 2)
-					spotShadows_.map.bind(renderer, static_cast<u32>(d.spotShadowUnit));
+					spotShadowMap(renderer).bind(renderer, static_cast<u32>(d.spotShadowUnit));
 				bound = true;
 			}
 			if (pass == 2) {
@@ -1747,10 +1748,46 @@ Result Scene::initSpotShadows(Renderer &renderer, u32 size, u32 maps)
 void Scene::releaseSpotShadows()
 {
 	spotShadows_.map.release();
+	spotShadows_.odd.release();
+	for (Texture &t : spotShadows_.host)
+		t.release();
+	spotShadows_.onSpus = spotShadows_.copied = false;
 	for (ShaderProgram &s : spotShadows_.caster)
 		s.release();
 	spotShadows_.ready = false;
 	spotShadows_.count = 0;
+}
+
+Result Scene::setSpotShadowsOnSpus(Renderer &renderer, bool on)
+{
+	SpotShadows &s = spotShadows_;
+	if (!on) {
+		s.onSpus = false;
+		return Result::Ok;
+	}
+	if (!s.ready || !deferred_.spuReady)
+		return Result::ErrNotInitialized;
+	if (!s.odd.valid()) {
+		Result r = s.odd.createRenderTarget(s.map.width(), s.map.height(), s.map.pitch(), true, 2, TextureFormat::Depth24);
+		for (Texture &t : s.host)
+			if (ok(r)) r = t.createInHostMemory(renderer, s.map.width(), s.map.height());
+		if (!ok(r)) {
+			s.odd.release();
+			for (Texture &t : s.host)
+				t.release();
+			return r;
+		}
+		s.odd.sampler() = s.map.sampler();
+	}
+	s.onSpus = true;
+	return Result::Ok;
+}
+
+// Copied maps are drawn before the G-buffer: in a split frame the forward passes of the frame
+// before still read theirs then, so the frames take turns.
+const Texture &Scene::spotShadowMap(const Renderer &renderer) const
+{
+	return spotShadows_.copied && renderer.frameIndex() % 2 ? spotShadows_.odd : spotShadows_.map;
 }
 
 // Gives the shadow-casting spot lights in view that cover the most of the screen a map each
@@ -1841,7 +1878,8 @@ void Scene::drawSpotShadowMaps(Renderer &renderer)
 	gcmContextData *ctx = renderer.context();
 	const u64 frame = renderer.frameIndex();
 	SpotShadows &s = spotShadows_;
-	renderer.setDepthTarget(s.map);
+	const Texture &map = spotShadowMap(renderer);
+	renderer.setDepthTarget(map);
 	renderer.clearDepth();
 	rsxSetPolygonOffsetFillEnable(ctx, GCM_TRUE);
 	rsxSetPolygonOffset(ctx, kShadowSlope, kShadowUnits);
@@ -1875,6 +1913,13 @@ void Scene::drawSpotShadowMaps(Renderer &renderer)
 	rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
 	NUCLEUS_STAT(stats_.spotShadowCasters = drawn);
 	renderer.setMainTarget();
+	if (s.copied) {
+		// As the G-buffer's copy: the RSX's back end copies them once they are drawn.
+		const Texture &host = s.host[frame % 2];
+		for (u32 k = 0; k < s.count; ++k)
+			rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, host.offset() + k * s.size * 4, host.pitch(), 0, 0,
+								map.offset() + k * s.size * 4, map.pitch(), 0, 0, s.size, s.size, 4);
+	}
 	renderer.invalidateTextureCache();
 }
 
@@ -2611,7 +2656,7 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		static const f32 kNoShadow[4][4] = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 1 } };
 		const f32(*shadowRows)[4] = slot >= 0 ? spotShadows_.rows[slot] : kNoShadow;
 		const f32 *shadowParams = slot >= 0 ? spotShadows_.params[slot] : kNoShadow[0];
-		const Texture &shadowMap = slot >= 0 ? spotShadows_.map : white_;
+		const Texture &shadowMap = slot >= 0 ? spotShadowMap(renderer) : white_;
 
 		const ShaderProgram *boundShader = nullptr;
 		const Material *boundMaterial = nullptr;
