@@ -71,6 +71,16 @@ public:
 		*/
 		s32 normalMap = -1;
 
+		/*! \brief Texture units of sampler2D layerMap1, layerMap2 and layerMap3
+		(Material::layerMaps, white without them).
+		*/
+		s32 layerMap[3] = { -1, -1, -1 };
+
+		/*! \brief Texture unit of sampler2D weightMap (Material::weightMap; (1, 0, 0, 0) without
+		one).
+		*/
+		s32 weightMap = -1;
+
 		/*! \brief Vertex program, per point light pass (Material::lightShader). float4: xyz, w = 1
 		/ range^2.
 		*/

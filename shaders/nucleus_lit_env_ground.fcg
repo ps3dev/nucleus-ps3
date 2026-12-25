@@ -1,0 +1,4 @@
+// nucleus_lit_env.fcg with four diffuse maps, mixed (nucleus_ground.cgh).
+#define NUCLEUS_ENV
+#define NUCLEUS_GROUND
+#include "nucleus_lit.fcg"

@@ -88,6 +88,21 @@ public:
 	tangents; the scene's deferred passes follow the shader.
 	*/
 	const Texture *normalMap = nullptr;
+
+	/*! \brief Three more colour textures for the ground shaders (BuiltinShaders LitGround and its
+	twins), mixed with diffuseMap by weightMap; not owned. nullptr: white.
+
+	All four repeat with uvTransform. Other shaders do not read them.
+	*/
+	const Texture *layerMaps[3] = {};
+
+	/*! \brief How much of each texture the ground shaders mix; not owned. nullptr: diffuseMap alone.
+
+	Its r, g, b and a are the shares of diffuseMap and layerMaps[0] to [2]: they should add up to 1.
+	It lies on the mesh's own uvs, without uvTransform: once over a Terrain. Create it with clamped
+	wrap modes, or opposite edges mix.
+	*/
+	const Texture *weightMap = nullptr;
 	Color diffuse = Colors::White;	/*!< \brief The surface's colour and alpha. */
 	Color specular = Color(0.5f, 0.5f, 0.5f);	/*!< \brief The highlights' colour (its alpha is not used). */
 	f32 shininess = 32.0f;	/*!< \brief The highlights' exponent: larger is smaller and sharper. */

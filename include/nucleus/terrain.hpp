@@ -27,6 +27,9 @@ The texture coordinates run from (0, 0) at the lowest x and z to (1, 1) at the h
 the whole landscape: Material::uvTransform repeats a texture. There are no tangents, for
 normal-mapped shaders.
 
+One texture for the ground is a plain material. BuiltinShaders LitGround mixes four, such as grass,
+rock, sand and earth, by a weight map that lies once over the landscape (Material::weightMap).
+
 \code
 HeightField field;       // see there
 Terrain terrain;

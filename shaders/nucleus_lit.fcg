@@ -31,10 +31,15 @@
 // keeps the interpolated one (nucleus_normal_map.cgh).
 // NUCLEUS_GBUFFER_NORMAL (nucleus_lit_relief.fcg and its twins): the normal from the G-buffer
 // (nucleus_gbuffer_normal.cgh), again except for the shadow lookup.
+// NUCLEUS_GROUND (nucleus_lit_ground.fcg, nucleus_lit_env_ground.fcg): the diffuse map is a mix of
+// four (nucleus_ground.cgh).
 
 #include "nucleus_normal_map.cgh"
 #ifdef NUCLEUS_GBUFFER_NORMAL
 #include "nucleus_gbuffer_normal.cgh"
+#endif
+#ifdef NUCLEUS_GROUND
+#include "nucleus_ground.cgh"
 #endif
 
 void main(float3 viewPos : TEXCOORD0,
@@ -50,6 +55,13 @@ void main(float3 viewPos : TEXCOORD0,
 #endif
 #ifdef NUCLEUS_GBUFFER_NORMAL
 		  uniform sampler2D normalBuffer,
+#endif
+#ifdef NUCLEUS_GROUND
+		  float2 weightUv : TEXCOORD6,
+		  uniform sampler2D layerMap1,
+		  uniform sampler2D layerMap2,
+		  uniform sampler2D layerMap3,
+		  uniform sampler2D weightMap,
 #endif
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D lightBuffer,
@@ -107,7 +119,11 @@ void main(float3 viewPos : TEXCOORD0,
 	half2 ao = h4tex2Dproj(aoBuffer, screen).xy;
 	points *= ao.y;
 
+#ifdef NUCLEUS_GROUND
+	float4 albedo = materialDiffuse * nucleusGround(uv, weightUv, diffuseMap, layerMap1, layerMap2, layerMap3, weightMap);
+#else
 	float4 albedo = materialDiffuse * tex2D(diffuseMap, uv);
+#endif
 #ifdef NUCLEUS_ENV
 	float3 ambient = (ambientColor.rgb + dot(n, envY.xyz) * ambientUp.rgb) * ao.x;
 	float3 diffuse = points.rgb * 2.0f + ambient + k.y * dirLightColor.rgb;

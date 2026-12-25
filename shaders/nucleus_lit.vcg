@@ -20,6 +20,8 @@
 // view space to the map (projective; (0, 0, 0, 1) without a shadow), spotShadowParams.x is the
 // normal offset per unit of distance from the light. NUCLEUS_SPOT_SCREEN (nucleus_lit_spot_screen.vcg):
 // and the pixel's position (above) as TEXCOORD6.
+// NUCLEUS_GROUND (nucleus_lit_ground.vcg, nucleus_lit_spot_ground.vcg): the mesh's own uvs as
+// TEXCOORD6, for the weights of nucleus_ground.cgh.
 void main(float3 position : POSITION,
 		  float3 normal : NORMAL,
 		  float4 color : COLOR0,
@@ -50,6 +52,9 @@ void main(float3 position : POSITION,
 #endif
 #else
 		  out float3 oScreen : TEXCOORD2,
+#endif
+#ifdef NUCLEUS_GROUND
+		  out float2 oWeightUv : TEXCOORD6,
 #endif
 		  uniform float4 uvTransform,
 		  uniform float4 envLod,
@@ -82,6 +87,9 @@ void main(float3 position : POSITION,
 	float4 q = float4(oViewPos + normalize(oNormal) * (length(lightPosition.xyz - oViewPos) * spotShadowParams.x),
 					  1.0f);
 	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
+#endif
+#ifdef NUCLEUS_GROUND
+	oWeightUv = uv;
 #endif
 	oUv = float4(uv * uvTransform.xy + uvTransform.zw, materialSpecular.w, envLod.x);
 #if !defined(NUCLEUS_SPOT) || defined(NUCLEUS_SPOT_SCREEN)

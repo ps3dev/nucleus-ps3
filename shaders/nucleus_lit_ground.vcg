@@ -1,0 +1,3 @@
+// nucleus_lit.vcg for the ground shaders (nucleus_ground.cgh).
+#define NUCLEUS_GROUND
+#include "nucleus_lit.vcg"

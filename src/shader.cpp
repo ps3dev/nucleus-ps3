@@ -157,6 +157,10 @@ Result ShaderProgram::finishSetup()
 		standard_.joints = nullptr;
 	standard_.diffuseMap = textureUnit("diffuseMap");
 	standard_.normalMap = textureUnit("normalMap");
+	standard_.layerMap[0] = textureUnit("layerMap1");
+	standard_.layerMap[1] = textureUnit("layerMap2");
+	standard_.layerMap[2] = textureUnit("layerMap3");
+	standard_.weightMap = textureUnit("weightMap");
 	standard_.lightPosition = vertexConst("lightPosition");
 	standard_.lightColor = vertexConst("lightColor");
 	standard_.lightSpot = vertexConst("lightSpot");

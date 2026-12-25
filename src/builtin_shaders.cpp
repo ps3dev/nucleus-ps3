@@ -12,11 +12,17 @@
 #include "nucleus_decal_relief_fpo.h"
 #include "nucleus_decal_relief_packed_fpo.h"
 #include "nucleus_decal_relief_vpo.h"
+#include "nucleus_lit_env_ground_fpo.h"
 #include "nucleus_lit_env_relief_fpo.h"
 #include "nucleus_lit_env_relief_packed_fpo.h"
+#include "nucleus_lit_ground_fpo.h"
+#include "nucleus_lit_ground_vpo.h"
+#include "nucleus_lit_point_ground_fpo.h"
 #include "nucleus_lit_relief_fpo.h"
 #include "nucleus_lit_relief_packed_fpo.h"
 #include "nucleus_lit_skinned_spot_screen_vpo.h"
+#include "nucleus_lit_spot_ground_fpo.h"
+#include "nucleus_lit_spot_ground_vpo.h"
 #include "nucleus_lit_spot_relief_fpo.h"
 #include "nucleus_lit_spot_screen_vpo.h"
 #include "nucleus_unlit_soft_fpo.h"
@@ -117,6 +123,14 @@ Result load(ShaderProgram &program, Id id)
 		return program.load("lit_env_nm", nucleus_lit_nm_vpo, nucleus_lit_env_nm_fpo);
 	case Id::LitEnvNormalMapSkinned:
 		return program.load("lit_env_nm_skinned", nucleus_lit_skinned_nm_vpo, nucleus_lit_env_nm_fpo);
+	case Id::LitGround:
+		return program.load("lit_ground", nucleus_lit_ground_vpo, nucleus_lit_ground_fpo);
+	case Id::LitEnvGround:
+		return program.load("lit_env_ground", nucleus_lit_ground_vpo, nucleus_lit_env_ground_fpo);
+	case Id::LitPointGround:
+		return program.load("lit_point_ground", nucleus_lit_ground_vpo, nucleus_lit_point_ground_fpo);
+	case Id::LitSpotGround:
+		return program.load("lit_spot_ground", nucleus_lit_spot_ground_vpo, nucleus_lit_spot_ground_fpo);
 	case Id::GBuffer:
 		return program.load("gbuffer", nucleus_lit_vpo, nucleus_gbuffer_fpo);
 	case Id::GBufferAlpha:

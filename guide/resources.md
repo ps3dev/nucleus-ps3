@@ -14,7 +14,8 @@ Reference: [Mesh](@ref nucleus::Mesh), [Primitives](@ref nucleus::Primitives), [
     directional), `LitEnv` (+ sky ambient and the environment's reflection), `LitPoint` (one
     point light), `LitSpot` (one spot light), `LitNormalMap`, `LitPointNormalMap`,
     `LitSpotNormalMap` and `LitEnvNormalMap` (with a tangent-space normal map), and their
-    `*Skinned` variants.
+    `*Skinned` variants; `LitGround`, `LitEnvGround`, `LitPointGround` and `LitSpotGround` mix
+    four textures for the ground.
   - `load(name, vpo, fpo)` loads programs compiled with `rsx-cgc -bin`; `compile()` compiles Cg
     source on the console.
 - `Texture` is a 2D texture up to 4096x4096, with mip chains: swizzled for power-of-two sizes,
@@ -45,6 +46,8 @@ The scene fills these constants when a program declares them, matched by name:
 | `uvTransform` | vertex | per material: uv * xy + zw |
 | `diffuseMap` (`sampler2D`) | fragment | per material, else white |
 | `normalMap` (`sampler2D`) | fragment | per material, else flat; bound biased, reads -1..1 |
+| `layerMap1`-`layerMap3` (`sampler2D`) | fragment | per material, else white |
+| `weightMap` (`sampler2D`) | fragment | per material, else (1, 0, 0, 0) |
 | `lightPosition`, `lightColor` | vertex | per point light pass, view space; w = 1 / range² |
 | `lightSpot` | vertex | per spot light pass: the cone, xyz = direction · a, w = b |
 | `ambientColor`, `ambientUp`, `dirLightDirection`, `dirLightColor` | fragment | per frame, view space |

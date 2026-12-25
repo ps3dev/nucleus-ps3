@@ -319,11 +319,14 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 	whiteOptions.mipmaps = false;
 	const u32 black = 0;
 	const u32 flat = 0xff8080ffu;	// A8R8G8B8: normal (0, 0, 1)
+	const u32 red = 0x00ff0000u;	// weights (1, 0, 0, 0)
 	Result r = white_.create(&white, 1, 1, whiteOptions);
 	if (ok(r))
 		r = black_.create(&black, 1, 1, whiteOptions);
 	if (ok(r))
 		r = flat_.create(&flat, 1, 1, whiteOptions);
+	if (ok(r))
+		r = red_.create(&red, 1, 1, whiteOptions);
 	if (ok(r)) {
 		static const u32 blackFace[4 * 4] = {};
 		const u32 *const faces[6] = { blackFace, blackFace, blackFace, blackFace, blackFace, blackFace };
@@ -333,6 +336,7 @@ Result Scene::init(u32 maxNodes, u32 maxDraws, u32 maxSkinJoints)
 		white_.release();
 		black_.release();
 		flat_.release();
+		red_.release();
 		blackCube_.release();
 		free(nodes_);
 		free(draws_);
@@ -415,6 +419,7 @@ void Scene::release()
 	white_.release();
 	black_.release();
 	flat_.release();
+	red_.release();
 	blackCube_.release();
 	env_ = nullptr;
 	maskCone_.release();
@@ -1948,6 +1953,16 @@ void Scene::drawItem(gcmContextData *ctx, ShaderProgram &shader, const DrawItem 
 		if (p.normalMap >= 0) {
 			const Texture *map = mat->normalMap && mat->normalMap->valid() ? mat->normalMap : &flat_;
 			map->bind(renderer, static_cast<u32>(p.normalMap), true);
+		}
+		if (p.weightMap >= 0) {
+			const Texture *map = mat->weightMap && mat->weightMap->valid() ? mat->weightMap : &red_;
+			map->bind(renderer, static_cast<u32>(p.weightMap));
+		}
+		for (u32 i = 0; i < 3; ++i) {
+			if (p.layerMap[i] >= 0) {
+				const Texture *map = mat->layerMaps[i] && mat->layerMaps[i]->valid() ? mat->layerMaps[i] : &white_;
+				map->bind(renderer, static_cast<u32>(p.layerMap[i]));
+			}
 		}
 		if (p.shadowMap >= 0)
 			(shadowFrame_ ? shadows_.map : white_).bind(renderer, static_cast<u32>(p.shadowMap));

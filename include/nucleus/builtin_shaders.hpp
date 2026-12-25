@@ -101,6 +101,17 @@ enum class Id {
 	LitEnvNormalMap,		/*!< \brief LitEnv with a normal map. */
 	LitEnvNormalMapSkinned,	/*!< \brief LitEnv with a normal map, for skinned meshes. */
 
+	/*! \brief Lit with its colour from four repeating textures (Material::diffuseMap and layerMaps),
+	mixed by Material::weightMap: the ground of a Terrain.
+
+	5 more fragment cycles than Lit. A decal's relief shows on it only in the light of point and
+	spot lights, in the deferred modes. Uses what Lit does, and layerMap1 to layerMap3, weightMap.
+	*/
+	LitGround,
+	LitEnvGround,	/*!< \brief LitEnv with LitGround's colour (Material::envShader). */
+	LitPointGround,	/*!< \brief The point light pass for LitGround. */
+	LitSpotGround,	/*!< \brief The spot light pass for LitGround. */
+
 	/*! \brief Deferred lighting's G-buffer pass; used by the scene renderer itself
 	(Scene::initDeferred loads it).
 

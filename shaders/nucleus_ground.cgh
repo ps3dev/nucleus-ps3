@@ -1,0 +1,14 @@
+// NUCLEUS_GROUND (nucleus_lit_ground.fcg and its twins): the surface's colour from four repeating
+// textures, diffuseMap and layerMap1-3, mixed by weightMap's r, g, b and a, which add up to 1. The
+// textures repeat with the material's uvTransform; the weights lie once over the mesh's own uvs.
+
+float4 nucleusGround(float2 uv, float2 weightUv, uniform sampler2D diffuseMap, uniform sampler2D layerMap1,
+					 uniform sampler2D layerMap2, uniform sampler2D layerMap3, uniform sampler2D weightMap)
+{
+	half4 w = h4tex2D(weightMap, weightUv);
+	half4 c = h4tex2D(diffuseMap, uv) * w.x;
+	c += h4tex2D(layerMap1, uv) * w.y;
+	c += h4tex2D(layerMap2, uv) * w.z;
+	c += h4tex2D(layerMap3, uv) * w.w;
+	return c;
+}

@@ -703,6 +703,7 @@ private:
 	FrameLights frameLights_ = {};
 	Texture white_;		// 1 x 1, bound for materials without a diffuse map
 	Texture flat_;		// 1 x 1 flat normal, bound for normal-mapped shaders without a map
+	Texture red_;		// 1 x 1 (1, 0, 0, 0), bound for ground shaders without a weight map
 	Mesh maskCone_;				// spot masks: a closed cone, apex (0, 0.5, 0), base radius 1 at y = -0.5
 	ShaderProgram maskShader_;	// Unlit, drawn with colour writes off
 	// The scene target's background (Renderer::setSceneTarget): the renderer's clear colour on a
