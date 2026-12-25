@@ -119,7 +119,7 @@ most of the screen get the maps; the others light unshadowed. Casters are as abo
 the built-in `LitSpot` family, and Deferred's light pass (its own shader for shadowed spots).
 DeferredSpu draws a shadowed spot as forward passes, as Forward does every spot: 0.15–0.9 ms
 each in camera_demo, 1 to 2 ms for a lamp that lights most of the picture (`samples/lamplighter`,
-which gives only the two largest on the screen a map). Point lights cast no shadows.
+which gives only the three largest on the screen a map). Point lights cast no shadows.
 
 ## Measured times {#guide_lighting_times}
 

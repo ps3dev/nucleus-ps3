@@ -113,7 +113,7 @@ public:
 	\param bank Its memory bank, 0 to 3.
 	\param depth Whether it is a depth buffer. The RSX then keeps it compressed as long as its
 	compression memory lasts, which saves much of the memory traffic of clearing, drawing and
-	reading it. The CPU should not read it then.
+	reading it. The CPU still reads plain depths (slowly).
 	\return Whether the region is bound.
 	*/
 	static bool bindTile(s32 tile, u32 offset, u32 size, u32 pitch, u8 bank, bool depth);
