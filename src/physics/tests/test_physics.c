@@ -1296,6 +1296,82 @@ static int test_ray_random(void)
 	return failed;
 }
 
+/* balls through the same kind of crowd: each stops where it touches, and nothing is in its way before */
+static int test_ball_random(void)
+{
+	int failed = 0, set, i, k, hits = 0, edges = 0, balls = 0;
+
+	srand(22);
+	for (set = 0; set < 60; set++) {
+		reset();
+		if (set % 3 == 0)
+			add_plane(pv3(0, 1, 0), -3.0f);
+		while (body_count < 24) {
+			const PhysV3 at = pv3(5.0f * rnd2(), 3.0f * rnd2(), 5.0f * rnd2());
+			PhysBody *b;
+
+			if (body_count % 4 == 0)
+				b = add_sphere(at, 0.2f + rnd(), 1.0f);
+			else if (body_count % 4 == 1)
+				b = add_capsule(at, 0.1f + 0.5f * rnd(), 1.5f * rnd(), 1.0f);
+			else
+				b = add_box(at, pv3(0.05f + rnd(), 0.05f + rnd(), 0.05f + rnd()), 1.0f);
+			turn(b, pv3(rnd2(), rnd2(), rnd2() + 1.5f), set % 2 ? 6.0f * rnd() : 0.0f);
+		}
+		for (i = 0; i < 100; i++, balls++) {
+			const PhysV3 from = pv3(8.0f * rnd2(), 5.0f * rnd2(), 8.0f * rnd2()), to = pv3(8.0f * rnd2(), 5.0f * rnd2(), 8.0f * rnd2());
+			const PhysV3 d = pv_sub(to, from);
+			const float radius = 0.05f + 0.6f * rnd();
+			float t = 1.0f;
+			int hit = -1;
+			PhysV3 n = pv3(0, 0, 0);
+			PhysRay ray;
+
+			phys_ray(&ray, from, to);
+			for (k = 0; k < (int)body_count; k++) {
+				const PhysBody *b = &bodies[k];
+				PhysSpheres4 s = { pf4(b->position[0]), pf4(b->position[1]), pf4(b->position[2]), pf4(phys_ray_reach(b)) };
+				const float limit = t;
+				float at;
+				PhysV3 m;
+
+				if (!phys_ball_body(&ray, radius, b, b->position, b->rotation, limit, &at, &m))
+					continue;
+				CHECK(phys_ball_near(&s, &ray, radius, limit) == 15, "left out");
+				s.rr = pf4(-1.0f);
+				CHECK(phys_ball_near(&s, &ray, 3.0f, limit) == 0, "no body");
+				hit = k;
+				t = at;
+				n = m;
+			}
+			if (hit >= 0) {
+				const PhysV3 at = pv_madd(from, d, t);
+				const float out = beyond(&bodies[hit], at), up = beyond(&bodies[hit], pv_madd(at, n, 0.01f));
+
+				hits++;
+				edges += bodies[hit].shape == PHYS_BOX && pf_max(pf_abs(n.x), pf_max(pf_abs(n.y), pf_abs(n.z))) < 0.999f && set % 2 == 0;
+				CHECK(fabsf(out - radius) < 2e-4f && t >= 0.0f && t < 1.0f, "%f from the surface, radius %f, t %f", out, radius, t);
+				CHECK(fabsf(up - radius - 0.01f) < 3e-4f && pv_dot(n, d) < 0.0f && fabsf(pv_dot(n, n) - 1.0f) < 1e-4f, "normal: %f", up);
+			}
+			for (k = 0; k < (int)body_count; k++) {
+				int j;
+
+				if (beyond(&bodies[k], from) <= radius) {
+					CHECK(k != hit, "it starts inside");
+					continue;
+				}
+				for (j = 0; j < 400 && (float)j / 400.0f < t; j++)
+					if (beyond(&bodies[k], pv_madd(from, d, (float)j / 400.0f)) < radius - 2e-4f)
+						break;
+				CHECK(j == 400 || (float)j / 400.0f >= t, "body %d is in the way at %f, hit %d at %f", k, (float)j / 400.0f, hit, t);
+			}
+		}
+	}
+	INFO("%d of %d balls hit, %d of them an edge of a straight box", hits, balls, edges);
+	CHECK(hits > balls / 5 && hits < balls && edges > 50, "%d, %d", hits, edges);
+	return failed;
+}
+
 static float random_in(float lo, float hi)
 {
 	return lo + (hi - lo) * (float)rand() / (float)RAND_MAX;
@@ -1943,6 +2019,7 @@ int main(int argc, char **argv)
 		{ "pile with capsules", test_capsule_pile },
 		{ "lines, known", test_ray_known },
 		{ "lines, random", test_ray_random },
+		{ "balls, random", test_ball_random },
 		{ "ground as a plane", test_ground_plane },
 		{ "rough ground", test_ground_rough },
 		{ "ground, sloping", test_ground_slope },

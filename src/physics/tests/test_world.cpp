@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <nucleus/camera.hpp>
+#include <nucleus/follow_camera.hpp>
 #include <nucleus/height_field.hpp>
 #include <nucleus/scene.hpp>
 
@@ -686,6 +688,135 @@ void testRays()
 	}
 }
 
+// A ball between two points: beside a body it still touches it.
+void testBalls()
+{
+	PhysicsWorld w;
+	PhysicsRayHit hit;
+	const Point3 left(-5, 0, 0), right(5, 0, 0);
+	CHECK(!w.ballCast(left, right, 0.5f, hit) && ok(init(w)));
+	PhysicsBody b = PhysicsBody::box(Vector3(1.0f), 0.0f);
+	b.position = Point3(0, 1.3f, 0);	// its lower side 0.3 over the line
+	b.groups = 1;
+	const BodyId box = w.add(b);
+	CHECK(!w.rayCast(left, right, hit) && !w.ballCast(left, right, 0.29f, hit) && !w.ballCast(left, right, 0.0f, hit));
+	CHECK(w.ballCast(left, right, 0.5f, hit) && hit.body == box);
+	// against the edge: 0.4 before it, 0.3 below
+	CHECK(near(hit.fraction, 0.36f) && near(hit.position.getX(), -1) && near(hit.position.getY(), 0.3f) && near(hit.normal.getX(), -0.8f) &&
+		  near(hit.normal.getY(), -0.6f));
+	CHECK(!w.ballCast(left, right, 0.5f, hit, box) && !w.ballCast(left, right, 0.5f, hit, kNoBody, 1));
+	CHECK(!w.ballCast(Point3(0.0f), right, 0.5f, hit));	// it touches it already
+	w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0, -2, 0)));
+	CHECK(w.ballCast(Point3(4, 0, 0), Point3(4, -4, 0), 0.5f, hit) && near(hit.fraction, 0.375f) && near(hit.position.getY(), -2));
+	HeightField f;
+	const f32 heights[4] = {1, 1, 1, 1};
+	CHECK(ok(f.create(heights, 2, 2, 4.0f, Point3(10, 0, 0))));
+	w.add(PhysicsBody::ground(f));
+	CHECK(w.ballCast(Point3(9, 5, 1), Point3(9, 1, 1), 0.5f, hit) && near(hit.fraction, 0.875f) &&
+		  near(hit.position.getY(), 1));
+}
+
+// How far a point is from a box that stands straight.
+f32 toBox(const Point3 &p, const Point3 &centre, const Vector3 &half)
+{
+	const Vector3 d = p - centre;
+	const f32 x = fmaxf(fabsf(d.getX()) - half.getX(), 0), y = fmaxf(fabsf(d.getY()) - half.getY(), 0), z = fmaxf(fabsf(d.getZ()) - half.getZ(), 0);
+	return sqrtf(x * x + y * y + z * z);
+}
+
+void testFollow()
+{
+	PhysicsWorld w;
+	CHECK(ok(init(w)));
+	w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	FollowCamera f;
+	Camera camera;
+	Input input;
+	f.settings().ignoredGroups = 1;
+	// At once at its place, behind and above, looking along -z.
+	f.reset(0.0f, 0.5f);
+	f.update(&w, Point3(1, 0, 2), kDt, camera);
+	CHECK(near(camera.eye.getX(), 1) && near(camera.eye.getY(), 1.5f + 4 * sinf(0.5f)) && near(camera.eye.getZ(), 2 + 4 * cosf(0.5f)));
+	CHECK(near(f.distance(), 4) && camera.target.getZ() < camera.eye.getZ() && camera.target.getY() < camera.eye.getY());
+	// The stick: right looks right, up looks up; within the limits.
+	input.right.x = 1;
+	for (int i = 0; i < 36; ++i)	// 0.6 s at 150 degrees
+		f.update(input, &w, Point3(1, 0, 2), kDt, camera);
+	CHECK(near(f.yaw(), -0.5f * kPi, 1e-3f) && near(camera.eye.getX(), 1 - 4 * cosf(0.5f), 1e-3f));
+	Stick stick;
+	stick.y = 1;
+	Vector3 way = f.onGround(stick);
+	CHECK(near(way.getX(), 1, 1e-3f) && near(way.getZ(), 0, 1e-3f) && way.getY() == 0.0f);
+	stick.x = 1;
+	way = f.onGround(stick);
+	CHECK(near(length(way), 1) && way.getZ() > 0.7f);
+	input.right.x = 0;
+	input.right.y = -1;
+	for (int i = 0; i < 100; ++i)
+		f.update(input, &w, Point3(1, 0, 2), kDt, camera);
+	CHECK(near(f.pitch(), f.settings().highest));
+	input.right.y = 1;
+	for (int i = 0; i < 100; ++i)
+		f.update(input, &w, Point3(1, 0, 2), kDt, camera);
+	CHECK(near(f.pitch(), f.settings().lowest) && camera.eye.getY() >= 0.2f);	// not through the floor
+	CHECK(near(f.distance(), (1.5f - 0.2f) / sinf(-f.pitch()) - 0.01f, 0.01f));
+	// A step up: the picture follows slowly; one frame moves it by little.
+	f.reset(0.0f, 0.2f);
+	f.update(&w, Point3(0.0f), kDt, camera);
+	const f32 before = camera.eye.getY();
+	f.update(&w, Point3(0, 0.3f, 0), kDt, camera);
+	CHECK(camera.eye.getY() > before + 0.01f && camera.eye.getY() < before + 0.05f);
+	for (int i = 0; i < 120; ++i)
+		f.update(&w, Point3(0, 0.3f, 0), kDt, camera);
+	CHECK(near(camera.eye.getY(), before + 0.3f, 1e-3f));
+	// A wall behind: in front of it at once, back slowly; other groups do not count.
+	PhysicsBody b = PhysicsBody::box(Vector3(5, 5, 0.5f), 0.0f);
+	b.position = Point3(0, 0, 2.5f);
+	const BodyId wall = w.add(b);
+	f.update(&w, Point3(0, 0.3f, 0), kDt, camera);
+	CHECK(near(camera.eye.getZ(), 2.0f - 0.2f, 0.02f));
+	w.setGroups(wall, 1, 0);
+	f.update(&w, Point3(0, 0.3f, 0), kDt, camera);
+	const f32 back = f.distance();
+	CHECK(back > 1.8f && back < 2.2f);
+	for (int i = 0; i < 180; ++i)
+		f.update(&w, Point3(0, 0.3f, 0), kDt, camera);
+	CHECK(near(f.distance(), 4, 0.01f));
+	f.update(nullptr, Point3(0.0f), kDt, camera);
+
+	// Someone runs around a house and between two walls while the camera turns: never in or near a wall.
+	PhysicsWorld town;
+	CHECK(ok(init(town)));
+	town.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+	const struct {
+		Point3 centre;
+		Vector3 half;
+	} walls[] = {{Point3(0, 2, 0), Vector3(2, 2, 2)}, {Point3(3.5f, 2, 0), Vector3(0.5f, 2, 3)}, {Point3(0, 3, 5), Vector3(6, 0.1f, 1)}};
+	for (const auto &x : walls) {
+		b = PhysicsBody::box(x.half, 0.0f);
+		b.position = x.centre;
+		town.add(b);
+	}
+	f.settings().ignoredGroups = 0;
+	f.reset(1.0f);
+	f32 nearest = 9, largest = 0;
+	Point3 last;
+	const f32 round = 2.5f;		// the way around the house at x, z = +- round, 0.5 from it
+	for (int i = 0; i < 6000; ++i) {
+		const f32 t = fmodf(static_cast<f32>(i) * 4.5f * kDt / (2 * round), 4.0f), u = (t - floorf(t)) * 2 * round - round;
+		const Point3 feet = t < 1 ? Point3(u, 0, round) : t < 2 ? Point3(round, 0, -u) : t < 3 ? Point3(-u, 0, -round) : Point3(-round, 0, u);
+		f.turn(0.03f * sinf(static_cast<f32>(i) * 0.011f), 0.02f * cosf(static_cast<f32>(i) * 0.017f));
+		f.update(&town, feet, kDt, camera);
+		for (const auto &x : walls)
+			nearest = fminf(nearest, toBox(camera.eye, x.centre, x.half));
+		nearest = fminf(nearest, camera.eye.getY());
+		if (i && f.distance() > 3.9f)
+			largest = fmaxf(largest, length(camera.eye - last));
+		last = camera.eye;
+	}
+	CHECK(nearest > 0.19f && largest < 0.5f);
+}
+
 // A landscape: things come down on it where HeightField says it is.
 void testGround()
 {
@@ -1021,7 +1152,7 @@ int main()
 		{"reused places", testReuse}, {"moving platform", testMovingPlatform}, {"many changes", testManyChanges},
 		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
-		{"lines", testRays}, {"upright", testUpright}, {"ground", testGround}, {"groups", testGroups},
+		{"lines", testRays}, {"balls", testBalls}, {"follow camera", testFollow}, {"upright", testUpright}, {"ground", testGround}, {"groups", testGroups},
 		{"fast bodies", testFast},
 		{"character", testCharacter}, {"character's ground", testCharacterGround}, {"character and things", testCharacterThings},
 	};

@@ -497,6 +497,20 @@ void PhysicsWorld::placeSphere(u32 index)
 
 bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore, u8 ignoredGroups) const
 {
+	return cast<false>(from, to, 0.0f, hit, ignore, ignoredGroups);
+}
+
+bool PhysicsWorld::ballCast(const Point3 &from, const Point3 &to, f32 radius, PhysicsRayHit &hit, BodyId ignore, u8 ignoredGroups) const
+{
+	if (!(radius > 0.0f))
+		return rayCast(from, to, hit, ignore, ignoredGroups);
+	return cast<true>(from, to, radius, hit, ignore, ignoredGroups);
+}
+
+// A line, or a ball along it.
+template <bool kBall>
+bool PhysicsWorld::cast(const Point3 &from, const Point3 &to, f32 radius, PhysicsRayHit &hit, BodyId ignore, u8 ignoredGroups) const
+{
 	f32 a[3], b[3];
 	store(a, Vector3(from));
 	store(b, Vector3(to));
@@ -510,13 +524,14 @@ bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &
 	f32 most = 1.0f;
 	PhysV3 normal = pv3(0.0f, 0.0f, 0.0f);
 	for (u32 i = 0; i < end_; i += 4)
-		for (u32 bits = phys_ray_near(&spheres_[i / 4], &ray, most); bits;) {
+		for (u32 bits = kBall ? phys_ball_near(&spheres_[i / 4], &ray, radius, most) : phys_ray_near(&spheres_[i / 4], &ray, most); bits;) {
 			const s32 lane = __builtin_clz(bits) - 28, k = static_cast<s32>(i) + lane;
 			bits &= ~(8u >> lane);
 			f32 t;
 			PhysV3 n = normal;
 			if (k != without && !(added_[k].flags & passes) &&
-				phys_ray_body(&ray, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n)) {
+				(kBall ? phys_ball_body(&ray, radius, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n)
+					   : phys_ray_body(&ray, &added_[k], slots_[k].now.position, slots_[k].now.rotation, most, &t, &n))) {
 				found = k;
 				most = t;
 				normal = n;
@@ -524,7 +539,9 @@ bool PhysicsWorld::rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &
 		}
 	if (found < 0)
 		return false;
-	const PhysV3 at = pv_madd(ray.from, ray.along, most);
+	PhysV3 at = pv_madd(ray.from, ray.along, most);
+	if (kBall)	// from the ball's centre to where it touches
+		at = added_[found].shape == PHYS_GROUND ? pv3(at.x, at.y - radius, at.z) : pv_madd(at, normal, -radius);
 	hit.body = idOf(static_cast<u32>(found));
 	hit.position = Point3(at.x, at.y, at.z);
 	hit.normal = Vector3(normal.x, normal.y, normal.z);

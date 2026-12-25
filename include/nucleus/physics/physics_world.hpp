@@ -399,6 +399,24 @@ public:
 	bool rayCast(const Point3 &from, const Point3 &to, PhysicsRayHit &hit, BodyId ignore = kNoBody,
 				 u8 ignoredGroups = 0) const;
 
+	/*! \brief Finds the first body a ball touches on the straight way between two points: for
+	cameras, thick shots, whether something fits through.
+
+	As rayCast(); a body that the ball touches at the start is not hit. A Ground body stops the ball's
+	lowest point, so on a slope the ball sinks in a little.
+
+	\param from The ball's centre at the start.
+	\param to Its centre at the end.
+	\param radius Its radius; 0: as rayCast().
+	\param hit Receives what was hit: position is where the ball touches it, fraction how far the
+	centre came.
+	\param ignore A body that is not hit either.
+	\param ignoredGroups Groups whose bodies are not hit either, their bits (PhysicsBody::groups).
+	\return False when nothing is in the way.
+	*/
+	bool ballCast(const Point3 &from, const Point3 &to, f32 radius, PhysicsRayHit &hit, BodyId ignore = kNoBody,
+				  u8 ignoredGroups = 0) const;
+
 	/*! \brief Moves everything by a step.
 
 	\param dt Seconds: the same each time (Application's fixed step).
@@ -426,6 +444,9 @@ public:
 	const PhysicsStats &stats() const { return stats_; }
 
 private:
+	template <bool kBall>
+	bool cast(const Point3 &from, const Point3 &to, f32 radius, PhysicsRayHit &hit, BodyId ignore, u8 ignoredGroups) const;
+
 	struct Pose {
 		f32 position[3];
 		f32 rotation[4];

@@ -67,7 +67,8 @@ Short programs, one per topic, in <tt>examples/</tt>:
 
 \section main_topics Topics
 
- - Input: \ref nucleus::Input "Input", \ref nucleus::FlyCameraController "FlyCameraController".
+ - Input: \ref nucleus::Input "Input", \ref nucleus::FlyCameraController "FlyCameraController",
+   \ref nucleus::FollowCamera "FollowCamera".
  - Animation: \ref nucleus::AnimationPlayer "AnimationPlayer".
  - Lights and effects: \ref nucleus::Lighting "Lighting",
    \ref nucleus::LightingMode "LightingMode", \ref nucleus::Decal "Decal",
@@ -120,6 +121,7 @@ Short programs, one per topic, in <tt>examples/</tt>:
 #include <nucleus/animation.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/fly_camera.hpp>
+#include <nucleus/follow_camera.hpp>
 #include <nucleus/frustum.hpp>
 #include <nucleus/light.hpp>
 #include <nucleus/material.hpp>

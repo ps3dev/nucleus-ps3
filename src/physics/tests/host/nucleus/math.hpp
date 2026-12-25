@@ -6,6 +6,9 @@
 
 namespace nucleus {
 
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float degToRad(float deg) { return deg * (kPi / 180.0f); }
+
 class Point3;
 
 class Vector3 {

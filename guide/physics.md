@@ -104,6 +104,13 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   stands on, and pushes loose things. Its body is a capsule that floats a step's height above the
   ground: what is lower, a ball, say, passes between its legs, and landing is no hit but `landed()`.
   `samples/crate_game/source/round.cpp` uses it.
+- `ballCast()` is `rayCast()` for a ball: whether something thicker than a line fits through.
+  `FollowCamera` uses it to follow a character without going into walls:
+
+  ```cpp
+  follow.update(input, &world, feet, dt, camera);   // each frame, after updateNodes()
+  man.move(follow.onGround(input.leftStick()) * 4.5f, jump, dt);   // up: away from the camera
+  ```
 - To steer a body in the air, or any other that gravity acts on, push it (`applyImpulse()`). On the
   SPUs `velocity()` is a step old, so setting it from that takes away what gravity did since: a jump
   goes half as high.
