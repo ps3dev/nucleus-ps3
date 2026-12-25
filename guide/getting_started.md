@@ -83,7 +83,9 @@ int main(int, const char **)
 ```
 
 `samples/crate_game` is a whole game to read next: walking, physics, sounds, score and rounds in about
-1400 lines, with its rules apart from picture and sound.
+1400 lines, with its rules apart from picture and sound. `samples/lamplighter` is one in third person:
+animated characters, a camera that follows, guards that find their way and chase, and many lamps. Its
+rules, guards and an autopilot are tested on the PC, where they play whole games in a few seconds.
 
 ## The build
 

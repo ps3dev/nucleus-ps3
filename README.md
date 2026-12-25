@@ -55,6 +55,9 @@ samples/physics_demo/   physics: a wall to throw balls at, a pyramid, 512 and 10
                         balls and capsules, on the SPUs or the PPU
 samples/crate_game/     a small game: walk over hills and knock stacks of crates off their
                         platforms with balls; shadows, dust, impact marks, sounds
+samples/lamplighter/    a third-person game: light the 24 lamps of a village at dusk while three
+                        guards patrol and chase; animated robots, a follow camera, path finding,
+                        with tests for the PC (make -j -C samples/lamplighter/tests)
 examples/               short programs to learn from, one per topic (see Examples)
 guide/                  the guide pages of the documentation
 ```

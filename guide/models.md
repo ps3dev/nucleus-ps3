@@ -56,4 +56,5 @@ if (player.passed(0.0f) || player.passed(0.5f))	// a foot touches down
 frame was. Animations that are mixed or faded should move the same nodes: a node only one of them moves
 stays where that one left it.
 
-`make -C src/animation/tests` tests all this on the PC.
+`samples/lamplighter/source/robot.cpp` does this for a character that stands, walks, runs, jumps, falls
+and lands. `make -C src/animation/tests` tests all this on the PC.

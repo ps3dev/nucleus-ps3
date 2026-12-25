@@ -111,6 +111,8 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   follow.update(input, &world, feet, dt, camera);   // each frame, after updateNodes()
   man.move(follow.onGround(input.leftStick()) * 4.5f, jump, dt);   // up: away from the camera
   ```
+
+  `samples/lamplighter` is played this way.
 - To steer a body in the air, or any other that gravity acts on, push it (`applyImpulse()`). On the
   SPUs `velocity()` is a step old, so setting it from that takes away what gravity did since: a jump
   goes half as high.
