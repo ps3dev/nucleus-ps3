@@ -20,7 +20,7 @@ typedef struct PhysRowOfFour {
 	PhysF4 ra[3], separation;
 	PhysF4 rb[3], mass;
 	PhysF4 tangent_mass, approach, most, impulse;	/* as PHYS_ROW_*; phys_batch_finish(): points' impulses */
-	PhysF4 along[2], id, unused;
+	PhysF4 along[2], id, rolling;
 } PhysRowOfFour;
 
 typedef struct PhysFour {
@@ -386,6 +386,24 @@ static inline void phys_warm_start_four(const PhysFour *f, PhysSolverBody *bodie
 	phys_side_store(&b);
 }
 
+/* phys_roll() for those of the four that have such friction; after the rest, on the bodies: few do,
+ * and the others' loops keep theirs in registers */
+static PHYS_APART void phys_roll_four(const PhysFour *f, PhysSolverBody *bodies)
+{
+	uint32_t i, k;
+
+	for (i = 0; i < 4; i++) {
+		const float rolling = f->rows[0].rolling[i];
+		float sum = 0.0f;
+
+		if (rolling <= 0.0f)
+			continue;
+		for (k = 0; k < (f->contact[i] & 7); k++)
+			sum += f->rows[k].impulse[i];
+		phys_roll(&bodies[f->body[i][0]], &bodies[f->body[i][1]], pf4(sum * rolling));
+	}
+}
+
 /* as phys_solve() */
 static inline void phys_solve_four(PhysFour *f, PhysSolverBody *bodies, float h, int push)
 {
@@ -436,6 +454,8 @@ static inline void phys_solve_four(PhysFour *f, PhysSolverBody *bodies, float h,
 	}
 	phys_side_store(&a);
 	phys_side_store(&b);
+	if (push && __builtin_expect(phys_bits(pf4_above(f->rows[0].rolling, none)) != 0, 0))
+		phys_roll_four(f, bodies);
 }
 
 /* as phys_bounce() */

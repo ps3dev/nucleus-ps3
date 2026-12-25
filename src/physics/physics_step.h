@@ -128,7 +128,7 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 			}
 			if (m->count)
 				phys_constraint(m, n, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(at_a->position),
-								pf4_load(at_b->position), &soft, &work->constraints[awake++]);
+								pf4_load(at_b->position), phys_rolling(at_a, at_b), &soft, &work->constraints[awake++]);
 		}
 		if (m->count)
 			n++;

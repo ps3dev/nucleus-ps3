@@ -352,6 +352,7 @@ void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps, u
 				b.position = place[k] = to;
 				b.rotation = Quat(random(seed), random(seed), random(seed), 1.0f);
 				b.restitution = 0.3f * random(seed);
+				b.rollingFriction = k % 3 ? 0.0f : 0.2f * b.restitution;
 				ids[k] = add(b);
 				placed[k] = i;
 				if (random(seed) < 0.5f)	// a change to a body no step has seen

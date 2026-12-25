@@ -18,7 +18,8 @@ Result HeightField::allocate(u32 pointsX, u32 pointsZ, f32 spacing, const Point3
 		!(spacing > 0.0f && spacing < 1e6f))
 		return Result::ErrInvalidArgument;
 	release();
-	heights_ = static_cast<f32 *>(malloc(pointsX * pointsZ * sizeof(f32)));
+	// The SPUs fetch 16 bytes at a time, the last ones too.
+	heights_ = static_cast<f32 *>(malloc((pointsX * pointsZ * sizeof(f32) + 15) & ~static_cast<size_t>(15)));
 	if (!heights_)
 		return Result::ErrOutOfMemory;
 	pointsX_ = pointsX;

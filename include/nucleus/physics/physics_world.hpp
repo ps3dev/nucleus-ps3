@@ -60,6 +60,11 @@ struct PhysicsBody {
 	Vector3 velocity = Vector3(0.0f);	/*!< \brief Metres per second. */
 	Vector3 angularVelocity = Vector3(0.0f);	/*!< \brief Radians per second about the world's axes. */
 	f32 friction = 0.5f;	/*!< \brief Two bodies' friction is the root of the product of theirs. */
+	/*! \brief Slows a ball or capsule that rolls or spins on something; of two bodies the larger counts.
+	0: it rolls on and on. A ball loses about 7 m/s times this a second, and stays on slopes whose
+	tangent is less: 0.02 on a hard floor, 0.1 on grass. Boxes have none.
+	*/
+	f32 rollingFriction = 0.0f;
 	f32 restitution = 0.0f;	/*!< \brief 0: does not bounce, 1: fully; of two bodies the larger counts. */
 	f32 linearDamping = 0.0f;	/*!< \brief Fraction of the velocity lost per second (for small values). */
 	/*! \brief Fraction of the angular velocity lost per second (for small values). */

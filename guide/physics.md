@@ -111,6 +111,7 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   is followed to the first thing it touches. Balls, crates and capsules at up to 120 m/s are tested
   on walls 0.1 m thick. Its turning is not followed: the end of a long body that spins fast can
   still get through something thin. On a landscape a fast body may be in the ground for a step.
-- Not there: triangle meshes, joints. Nothing but `angularDamping`
-  slows a rolling ball.
+- `PhysicsBody::rollingFriction` slows balls and capsules that roll or spin on something, and keeps
+  them on gentle slopes; without it they roll on and on. 0.02 suits a hard floor, 0.1 grass.
+- Not there: triangle meshes, joints.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

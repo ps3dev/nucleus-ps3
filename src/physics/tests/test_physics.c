@@ -770,6 +770,75 @@ static int test_fast_hits(void)
 	return failed;
 }
 
+static PhysBody *add_ground(float spacing);
+static void tilt_field(PhysV3 n, float spacing);
+
+/* friction against rolling: a ball slows by 5/7 of it times gravity and stops, stays on a slope less
+ * steep than it and rolls down a steeper one, and stops spinning; a capsule likewise */
+static int test_rolling(void)
+{
+	static const float much[] = { 0.02f, 0.1f, 0.4f };
+	int failed = 0, k, ground;
+
+	for (ground = 0; ground < 2; ground++)
+		for (k = 0; k < 3; k++) {
+			const float c = much[k], slows = 5.0f / 7.0f * 10.0f * c;
+			PhysBody *ball, *free, *lying;
+			float v;
+
+			reset();
+			if (ground) {
+				tilt_field(pv3(0, 1, 0), 1.0f);
+				add_ground(1.0f);
+			} else {
+				add_plane(pv3(0, 1, 0), 0);
+			}
+			ball = add_sphere(pv3(-8, 0.3f, 0.3f), 0.3f, 5.0f);
+			free = add_sphere(pv3(-8, 0.3f, 3.3f), 0.3f, 5.0f);
+			lying = add_capsule(pv3(-8, 0.2f, -3.3f), 0.2f, 0.5f, 5.0f);
+			turn(lying, pv3(1, 0, 0), 1.57079633f);
+			ball->rolling = c * 0.3f;
+			lying->rolling = c * 0.2f;
+			ball->velocity[0] = free->velocity[0] = lying->velocity[0] = 3.0f;
+			ball->angular[2] = free->angular[2] = -10.0f;
+			lying->angular[2] = -15.0f;
+			run(0.5f);
+			v = 3.0f - 0.5f * slows;
+			INFO("%s, %.2f: ball %.3f (%.3f), capsule %.3f, without %.3f", ground ? "ground" : "plane", c, ball->velocity[0], v, lying->velocity[0], free->velocity[0]);
+			CHECK(pf_abs(ball->velocity[0] - v) < 0.03f * 0.5f * slows + 0.01f, "%f, not %f", ball->velocity[0], v);
+			CHECK(pf_abs(ball->angular[2] * 0.3f + ball->velocity[0]) < 0.03f, "it slides: %f and %f", ball->angular[2] * 0.3f, ball->velocity[0]);
+			CHECK(lying->velocity[0] < 3.0f - 0.4f * slows && lying->velocity[0] > 3.0f - 0.55f * slows, "capsule %f", lying->velocity[0]);
+			CHECK(pf_abs(free->velocity[0] - 3.0f) < 0.01f, "without: %f", free->velocity[0]);
+			if (k == 0)
+				continue;
+			run(4.5f);
+			CHECK(speed(ball) < 1e-3f && speed(lying) < 1e-3f, "not at rest: %f %f", speed(ball), speed(lying));
+			ball->angular[1] = 20.0f;		/* on the spot */
+			run(4.0f);
+			CHECK(speed(ball) < 1e-3f, "spins: %f", ball->angular[1]);
+		}
+	for (k = 0; k < 6; k++) {
+		const float c = 0.1f, a = atanf(c * (k % 3 == 0 ? 0.5f : k % 3 == 1 ? 0.9f : 1.5f)), g = 10.0f;
+		const float want = k % 3 == 2 ? 5.0f / 7.0f * g * (sinf(a) - c * cosf(a)) : 0.0f;
+		PhysBody *b;
+
+		reset();
+		add_plane(pv3(sinf(a), cosf(a), 0), 0);
+		b = k < 3 ? add_sphere(pv3(0.3f * sinf(a), 0.3f * cosf(a), 0), 0.3f, 5.0f) : add_capsule(pv3(0.3f * sinf(a), 0.3f * cosf(a), 0), 0.3f, 0.6f, 5.0f);
+		if (k >= 3)
+			turn(b, pv3(1, 0, 0), 1.57079633f);
+		b->rolling = c * 0.3f;
+		step.still_speed = 0.1f;		/* it creeps by millimetres a second, until it sleeps */
+		run(1.0f);
+		INFO("slope %.3f: %.3f m/s (%.3f)", tanf(a), speed(b), want);
+		if (k % 3 == 2)
+			CHECK(b->velocity[0] > 0.85f * want && b->velocity[0] < 1.05f * want, "%f, not %f", b->velocity[0], want);
+		else
+			CHECK(b->flags & PHYS_BODY_ASLEEP && pf_abs(b->position[0] - 0.3f * sinf(a)) < 6e-3f, "%f m/s, at %f", b->velocity[0], b->position[0]);
+	}
+	return failed;
+}
+
 static void pile(void)
 {
 	int i;
@@ -1865,6 +1934,7 @@ int main(int argc, char **argv)
 		{ "boxes on a loose slab", test_slab },
 		{ "fast bodies", test_fast },
 		{ "fast bodies' hits", test_fast_hits },
+		{ "rolling friction", test_rolling },
 		{ "pile of 512", test_pile },
 		{ "pile of 512, asleep", test_pile_asleep },
 		{ "ball into a sleeping wall", test_hit_asleep },

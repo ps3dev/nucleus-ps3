@@ -298,6 +298,8 @@ BodyId PhysicsWorld::add(const PhysicsBody &body)
 	b.linear_damping = body.linearDamping;
 	b.angular_damping = body.angularDamping;
 	b.gravity_scale = body.gravityScale;
+	if (sphere || capsule)
+		b.rolling = body.rollingFriction * size[0];
 	store(b.position, Vector3(body.position));
 	if (plane) {
 		// It stays at the origin: its offset says where it is.

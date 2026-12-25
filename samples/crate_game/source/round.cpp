@@ -189,7 +189,7 @@ void Round::throwBall()
 	b.friction = 0.6f;
 	b.restitution = 0.3f;
 	b.linearDamping = 0.1f;
-	b.angularDamping = 0.7f;	// or it would roll on and on
+	b.rollingFriction = 0.12f;	// grass: or it would roll on and on
 	b.node = nodes_.balls[ballsThrown_];
 	b.ignores = kPlayerGroup;
 	b.user = tag(Thing::Ball);

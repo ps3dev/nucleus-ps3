@@ -47,7 +47,10 @@ typedef struct PhysBody {
 	float gravity_scale;
 	float friction;
 	float still;			/* for how long, in seconds */
-	uint32_t points;		/* PHYS_GROUND: along x, and along z << 16 */
+	union {
+		uint32_t points;	/* PHYS_GROUND: along x, and along z << 16 */
+		float rolling;		/* PHYS_SPHERE, PHYS_CAPSULE: the friction against turning, times the radius */
+	};
 	uint64_t heights;		/* PHYS_GROUND: where they are in main memory: floats, along x first */
 } __attribute__((aligned(16))) PhysBody;
 

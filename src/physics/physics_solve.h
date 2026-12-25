@@ -50,7 +50,7 @@ typedef struct PhysRow {
 	PhysF4 ra;				/* from a's centre; and the separation at the step's start */
 	PhysF4 rb;				/* from b's; and the mass along the normal */
 	PhysF4 has;				/* PHYS_ROW_* */
-	PhysF4 tangent;			/* the impulses along t1 and t2, PhysPoint::id, anything */
+	PhysF4 tangent;			/* the impulses along t1 and t2, PhysPoint::id, and phys_rolling() */
 } PhysRow;
 
 /* lanes of PhysRow::has */
@@ -153,9 +153,17 @@ static inline PhysF4 phys_turning(const PhysSolverBody *s, PhysF4 r, PhysF4 axis
 	return x * pf4_mul(s->inertia, x);
 }
 
-/* place: m's among the contacts; pa, pb: the bodies' positions at the step's start */
+/* how far from a round body's middle its weight seems to press, which stops it from rolling; of two
+ * bodies the larger, 0: no such friction */
+static inline float phys_rolling(const PhysBody *a, const PhysBody *b)
+{
+	return pf_max(a->shape <= PHYS_CAPSULE ? a->rolling : 0.0f, b->shape <= PHYS_CAPSULE ? b->rolling : 0.0f);
+}
+
+/* place: m's among the contacts; pa, pb: the bodies' positions at the step's start; rolling:
+ * phys_rolling() */
 static inline void phys_constraint(const PhysManifold *m, uint32_t place, const PhysSolverBody *a, const PhysSolverBody *b,
-								   PhysF4 pa, PhysF4 pb, const PhysSoft *soft, PhysConstraint *c)
+								   PhysF4 pa, PhysF4 pb, float rolling, const PhysSoft *soft, PhysConstraint *c)
 {
 	const PhysF4 none = pf4(0.0f), n = pf4_xyz(pf4_load(m->normal));
 	const PhysF4 mass_a = pf4_lane(a->has, PHYS_HAS_INV_MASS), mass_b = pf4_lane(b->has, PHYS_HAS_INV_MASS);
@@ -187,7 +195,7 @@ static inline void phys_constraint(const PhysManifold *m, uint32_t place, const 
 		r->ra = pf4_with(ra, at);
 		r->rb = pf4_with(rb, pf4_lane(mass, 0));
 		r->has = pf4_shuffle(pf4_shuffle(mass, k, 1, 7, 1, 7), pf4_shuffle(none, had, 0, 5, 0, 5), 0, 1, 4, 5);
-		r->tangent = pf4_shuffle(had, had, 2, 3, 0, 0);
+		r->tangent = pf4_with(pf4_shuffle(had, had, 2, 3, 0, 0), pf4(rolling));
 	}
 }
 
@@ -234,6 +242,19 @@ static PHYS_APART void phys_warm_start(const PhysConstraint *c, uint32_t count, 
 		b->v = pf4_madd(sum, pf4_lane(b->has, PHYS_HAS_INV_MASS), b->v);
 		b->w = b->w + pf4_mul(b->inertia, turn_b);
 	}
+}
+
+/* Friction against rolling and spinning: turns b against a slower, by an impulse of most at most,
+ * which is not carried over: the friction of the points sees to the rest */
+static PHYS_APART void phys_roll(PhysSolverBody *a, PhysSolverBody *b, PhysF4 most)
+{
+	const PhysF4 w = pf4_xyz(b->w - a->w), turn_a = pf4_mul(a->inertia, w), turn_b = pf4_mul(b->inertia, w), ww = pf4_dot(w, w);
+	/* what stops it, and what there is, both over w's length */
+	const PhysF4 all = ww * pf4_rcp(pf4_max(pf4_dot(w, turn_a + turn_b), pf4(1e-20f)));
+	const PhysF4 much = pf4_min(all, most * pf4_rsqrt(pf4_max(ww, pf4(1e-20f))));
+
+	a->w = pf4_madd(turn_a, much, a->w);
+	b->w = pf4_nmsub(turn_b, much, b->w);
 }
 
 /* push: 1 pushes overlapping bodies apart, 0 only keeps them from closing in. h: a substep */
@@ -293,6 +314,13 @@ static PHYS_APART void phys_solve(PhysConstraint *c, uint32_t count, PhysSolverB
 		a->w = wa;
 		b->v = vb;
 		b->w = wb;
+		if (push && phys_points(c) && c->rows[0].tangent[3] > 0.0f) {
+			PhysF4 sum = none;
+
+			for (k = 0; k < phys_points(c); k++)
+				sum = sum + pf4_lane(c->rows[k].has, PHYS_ROW_IMPULSE);
+			phys_roll(a, b, sum * pf4_lane(c->rows[0].tangent, 3));
+		}
 	}
 }
 
