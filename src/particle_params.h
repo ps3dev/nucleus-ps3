@@ -16,7 +16,11 @@
  * colour; 144 bytes, 9 quadwords, corners in order around it) at the matching place of the
  * frame's vertex buffer, drawn as GCM_TYPE_QUADS. A dead particle's quad has no area.
  *
- * Input: one NucleusParticleFrame (the frame's emitter and camera, shared by the frame's jobs).
+ * Input: one NucleusParticleFrame (the frame's sources and camera, shared by the frame's jobs), as
+ * far as its sources are used.
+ *
+ * The new particles are numbered through the sources: the emitter's, then each burst's, up to its
+ * end. Job j of the frame's emits numbers j, j + jobs, j + 2 * jobs and so on.
  * Scratch: NUCLEUS_PARTICLE_SCRATCH(count) bytes. The job DMAs its particles in and out itself.
  *
  * The frame's last job (the counter line's jobs reaching NucleusParticleJob::jobs) writes value
@@ -45,17 +49,24 @@
 #define NUCLEUS_PARTICLE_SORT_PIECE	8192
 #define NUCLEUS_PARTICLE_SORT_SCRATCH(capacity)	((capacity) * 4 + (((capacity) * 2 + 15) & ~15) + NUCLEUS_PARTICLE_SORT_PIECE)
 #define NUCLEUS_PARTICLE_PLANES		4		/* collision planes at most */
+#define NUCLEUS_PARTICLE_BURSTS		16		/* a frame at most */
 #define NUCLEUS_PARTICLE_TIMEOUT	2		/* marsJobFail code: never (no waits); reserved */
+
+/* where particles start and how */
+typedef struct NucleusParticleSource {
+	float position[4];		/* centre (world), w: radius of the sphere they start in */
+	float direction[4];		/* xyz: unit direction they start along, w: spread (0: exactly along it;
+							 * 1: about 45 degrees around it; larger: wider) */
+	float speed[2];			/* start speed, min and max */
+	float life[2];			/* lifetime (s), min and max */
+	uint32_t end;			/* its new particles are numbered up to here */
+	uint32_t pad[3];
+} NucleusParticleSource;
 
 /* the frame's shared data, a job's input (16-byte multiple) */
 typedef struct NucleusParticleFrame {
-	float position[4];		/* emitter centre (world), w: radius of the sphere particles start in */
-	float direction[4];		/* xyz: unit direction particles start along, w: spread (0: exactly
-							 * along it; 1: about 45 degrees around it; larger: wider) */
 	float gravity[4];		/* xyz: acceleration (world units / s^2), w: drag (velocity's factor per
 							 * frame: (1 - drag)^dt, worked out by the PPU) */
-	float speed[2];			/* start speed, min and max */
-	float life[2];			/* lifetime (s), min and max */
 	float size[2];			/* half the quad's width, at birth and at death */
 	float dt;				/* this frame's step (s) */
 	float pad0;
@@ -82,6 +93,7 @@ typedef struct NucleusParticleFrame {
 	uint32_t pad2[2];
 	uint64_t keys_ea;		/* sorting: capacity words, 16-byte aligned */
 	uint64_t index_ea;		/* capacity * 4 halfwords, 16-byte aligned; 0: not sorted */
+	NucleusParticleSource sources[1 + NUCLEUS_PARTICLE_BURSTS];	/* last: only those used are sent */
 } NucleusParticleFrame;
 
 /* per job: its particles and where they go */
@@ -91,7 +103,7 @@ typedef struct NucleusParticleJob {
 	uint64_t counters_ea;	/* the frame's NucleusParticleCounters */
 	uint64_t done_label_ea;	/* written with value by the frame's last job */
 	uint32_t count;			/* particles, a multiple of 4, at most NUCLEUS_PARTICLE_CHUNK */
-	uint32_t spawn;			/* new particles to emit into its dead slots, at most */
+	uint32_t spawn;			/* new particles to emit into its dead slots, at most: its share */
 	uint32_t seed;			/* the random numbers' start, nonzero */
 	uint32_t jobs;			/* the frame's jobs */
 	uint32_t value;

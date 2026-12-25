@@ -1,5 +1,6 @@
 #include <nucleus/particles.hpp>
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -24,6 +25,7 @@ static_assert(sizeof(NucleusParticleFrame) % 16 == 0, "a job input is a multiple
 static_assert(sizeof(NucleusParticleCounters) == 128, "the counters fill one line");
 static_assert(sizeof(Vertex) == NUCLEUS_PARTICLE_VERTEX, "the job writes Vertex quads");
 static_assert(ParticleSystem::kMaxPlanes == NUCLEUS_PARTICLE_PLANES, "the job's collision planes");
+static_assert(ParticleSystem::kMaxBursts == NUCLEUS_PARTICLE_BURSTS, "the job's bursts");
 static_assert(Renderer::kFramesInFlight == 3, "a set of jobs, quads and labels per frame in flight");
 
 namespace {
@@ -37,6 +39,25 @@ u32 labelsUsed = 0;	// a bit per system slot
 constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
 constexpr f32 kMaxDt = 0.1f;
 constexpr u32 kMaxPolls = 1000000;	// waiting for the G-buffer copy: about two seconds
+
+void fillSource(NucleusParticleSource &out, const ParticleSystem::Source &s, u32 end)
+{
+	const Vector3 dir = lengthSqr(s.direction) > 0.0f ? normalize(s.direction) : Vector3(0.0f, 1.0f, 0.0f);
+	out.position[0] = s.position.getX();
+	out.position[1] = s.position.getY();
+	out.position[2] = s.position.getZ();
+	out.position[3] = s.radius;
+	out.direction[0] = dir.getX();
+	out.direction[1] = dir.getY();
+	out.direction[2] = dir.getZ();
+	out.direction[3] = s.spread;
+	out.speed[0] = s.speedMin;
+	out.speed[1] = s.speedMax;
+	out.life[0] = s.lifeMin > 0.0f ? s.lifeMin : 0.0f;
+	out.life[1] = s.lifeMax > out.life[0] ? s.lifeMax : out.life[0];
+	out.end = end;
+	out.pad[0] = out.pad[1] = out.pad[2] = 0;
+}
 
 } // namespace
 
@@ -160,8 +181,20 @@ void ParticleSystem::release()
 	capacity_ = 0;
 	lastSet_ = drawSet_ = -1;
 	pendingDt_ = spawnCarry_ = 0.0f;
+	burstCount_ = 0;
 	alive_ = 0;
 	spuMs_ = 0.0f;
+}
+
+bool ParticleSystem::burst(u32 count, const Source &source)
+{
+	if (!state_ || burstCount_ == kMaxBursts)
+		return false;
+	if (count) {
+		bursts_[burstCount_].count = count < capacity_ ? count : capacity_;
+		bursts_[burstCount_++].source = source;
+	}
+	return true;
 }
 
 bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const SceneDepth *depth)
@@ -209,32 +242,26 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 	pendingDt_ = 0.0f;
 	const Emitter &e = emitter_;
 	f32 spawnF = (e.rate > 0.0f ? e.rate * dt : 0.0f) + spawnCarry_;
-	const u32 spawn = spawnF > static_cast<f32>(capacity_) ? capacity_ : static_cast<u32>(spawnF);
+	u32 spawn = spawnF > static_cast<f32>(capacity_) ? capacity_ : static_cast<u32>(spawnF);
 	spawnCarry_ = spawnF - static_cast<f32>(spawn);
 	if (spawnCarry_ > 1.0f)
 		spawnCarry_ = 0.0f;	// more than fits: not owed later
 
 	NucleusParticleFrame &f = static_cast<NucleusParticleFrame *>(frames_)[set];
-	const Vector3 dir = lengthSqr(e.direction) > 0.0f ? normalize(e.direction) : Vector3(0.0f, 1.0f, 0.0f);
+	fillSource(f.sources[0], e, spawn);
+	for (u32 k = 0; k < burstCount_; ++k) {
+		spawn = spawn + bursts_[k].count < capacity_ ? spawn + bursts_[k].count : capacity_;
+		fillSource(f.sources[1 + k], bursts_[k].source, spawn);
+	}
+	const u32 frameBytes = offsetof(NucleusParticleFrame, sources) + (1 + burstCount_) * sizeof(NucleusParticleSource);
+	burstCount_ = 0;
 	const Matrix4 view = camera.view();
 	const Vector3 right = view.getRow(0).getXYZ(), up = view.getRow(1).getXYZ();
 	const f32 drag = e.drag <= 0.0f ? 1.0f : e.drag >= 1.0f ? 0.0f : powf(1.0f - e.drag, dt);
-	f.position[0] = e.position.getX();
-	f.position[1] = e.position.getY();
-	f.position[2] = e.position.getZ();
-	f.position[3] = e.radius;
-	f.direction[0] = dir.getX();
-	f.direction[1] = dir.getY();
-	f.direction[2] = dir.getZ();
-	f.direction[3] = e.spread;
 	f.gravity[0] = e.gravity.getX();
 	f.gravity[1] = e.gravity.getY();
 	f.gravity[2] = e.gravity.getZ();
 	f.gravity[3] = drag;
-	f.speed[0] = e.speedMin;
-	f.speed[1] = e.speedMax;
-	f.life[0] = e.lifeMin > 0.0f ? e.lifeMin : 0.0f;
-	f.life[1] = e.lifeMax > f.life[0] ? e.lifeMax : f.life[0];
 	f.size[0] = e.sizeStart;
 	f.size[1] = e.sizeEnd;
 	f.dt = dt;
@@ -296,7 +323,7 @@ bool ParticleSystem::submit(Renderer &renderer, const Camera &camera, const Scen
 		const u32 first = j * kChunk;
 		const u32 count = capacity_ - first < kChunk ? capacity_ - first : kChunk;
 		job.reset(program_);
-		job.addInput(&f, sizeof(NucleusParticleFrame));
+		job.addInput(&f, frameBytes);
 		// Any of the jobs can be the last to finish, the one that sorts.
 		const u32 scratch = NUCLEUS_PARTICLE_SCRATCH(count), sortScratch = NUCLEUS_PARTICLE_SORT_SCRATCH(capacity_);
 		job.setScratchSize(sort && sortScratch > scratch ? sortScratch : scratch);

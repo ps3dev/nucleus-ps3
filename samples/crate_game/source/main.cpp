@@ -36,8 +36,6 @@ namespace crates {
 namespace {
 
 constexpr u32 kMarks = 24;		// on the ground: the oldest goes for a new one
-constexpr u32 kPuffs = 4;		// clouds of dust at a time
-constexpr f32 kPuffTime = 0.05f;	// how long one takes to rise
 constexpr u32 kDemoRounds = 2;
 
 class CrateGame : public Application {
@@ -69,7 +67,7 @@ protected:
 		if (ok(r)) r = jobs_.init();
 		if (ok(r)) r = physicsJobs_.init(jobs_, SpuJobsConfig());
 		if (ok(r)) r = createMaterials();
-		if (ok(r)) r = createPuffs();
+		if (ok(r)) r = createParticles();
 		if (ok(r)) r = createNodes();
 		if (!ok(r))
 			return r;
@@ -163,12 +161,8 @@ protected:
 			controls_.aim = in.held(BtnR1 | BtnR2);
 			controls_.jump |= in.pressed(BtnCross);
 		}
-		for (Puff &p : puffs_) {
-			p.left -= dt;
-			if (p.left <= 0.0f)
-				p.system.emitter().rate = 0.0f;
-			p.system.update(dt);
-		}
+		for (ParticleSystem *p : {&earthDust_, &sandDust_, &splinters_})
+			p->update(dt);
 		if (audio_.ready())
 			audio_.update(camera_);
 	}
@@ -190,8 +184,8 @@ protected:
 		round_.release();
 		physicsJobs_.release();
 		scene_.release();
-		for (Puff &p : puffs_)
-			p.system.release();
+		for (ParticleSystem *p : {&earthDust_, &sandDust_, &splinters_})
+			p->release();
 		jobs_.release();
 		terrain_.release();
 		field_.release();
@@ -205,11 +199,6 @@ protected:
 	}
 
 private:
-	struct Puff {
-		ParticleSystem system;
-		f32 left = 0.0f;	// how long it still rises
-	};
-
 	Result createMaterials()
 	{
 		groundMaterial_.shader = &litGround_;	// mixes four textures
@@ -239,26 +228,35 @@ private:
 		return Result::Ok;
 	}
 
-	Result createPuffs()
+	// All of them come in bursts, where things hit: showHit().
+	Result createParticles()
 	{
-		for (Puff &p : puffs_) {
-			const Result r = p.system.init(renderer(), jobs_, 512, &dustMaterial_);
-			if (!ok(r))
-				return r;
-			p.system.setSoftness(0.3f);
-			ParticleSystem::Emitter &e = p.system.emitter();
+		Result r = earthDust_.init(renderer(), jobs_, 1024, &dustMaterial_);
+		if (ok(r)) r = sandDust_.init(renderer(), jobs_, 1024, &dustMaterial_);
+		if (ok(r)) r = splinters_.init(renderer(), jobs_, 256, &dustMaterial_);
+		if (!ok(r))
+			return r;
+		const Color earth(0.42f, 0.36f, 0.26f, 0.45f), sand(0.7f, 0.6f, 0.42f, 0.45f);
+		for (ParticleSystem *p : {&earthDust_, &sandDust_}) {
+			ParticleSystem::Emitter &e = p->emitter();
 			e.rate = 0.0f;
-			e.radius = 0.15f;
-			e.spread = 1.2f;
-			e.lifeMin = 0.5f;
-			e.lifeMax = 1.3f;
 			e.gravity = Vector3(0.0f, -0.8f, 0.0f);
 			e.drag = 0.85f;
 			e.sizeStart = 0.08f;
 			e.sizeEnd = 0.45f;
-			if (!scene_.addParticles(&p.system))
-				return Result::ErrOutOfMemory;
+			e.colorStart = e.colorEnd = p == &sandDust_ ? sand : earth;
+			e.colorEnd.a = 0.0f;
 		}
+		splinters_.setSoftness(0.0f);
+		ParticleSystem::Emitter &e = splinters_.emitter();
+		e.rate = 0.0f;
+		e.sizeStart = 0.06f;
+		e.sizeEnd = 0.04f;
+		e.colorStart = Color(0.62f, 0.44f, 0.24f, 1.0f);
+		e.colorEnd = Color(0.45f, 0.3f, 0.16f, 0.6f);
+		for (ParticleSystem *p : {&earthDust_, &sandDust_, &splinters_})
+			if (!scene_.addParticles(p))
+				return Result::ErrOutOfMemory;
 		return Result::Ok;
 	}
 
@@ -329,6 +327,8 @@ private:
 			n->setVisible(false);
 		for (Decal &d : marks_)
 			d.visible = false;
+		for (ParticleSystem *p : {&earthDust_, &sandDust_, &splinters_})
+			p->clear();
 		controls_ = Controls();
 		sincePhase_ = 0.0f;
 		return true;
@@ -354,25 +354,32 @@ private:
 		params.nearDistance = 6.0f;
 		params.priority = static_cast<u8>(100.0f + 100.0f * loud);
 		play(ground ? thud_ : knock_, params);
+		if (h.a == Thing::Crate && h.b == Thing::Ball && h.speed > 4.0f) {
+			ParticleSystem::Source s;
+			s.position = h.position;
+			s.direction = h.normal;		// back to where the ball came from
+			s.radius = 0.1f;
+			s.spread = 1.0f;
+			s.speedMin = 1.0f;
+			s.speedMax = 2.0f + 0.2f * h.speed;
+			s.lifeMin = 0.4f;
+			s.lifeMax = 0.9f;
+			splinters_.burst(static_cast<u32>(6.0f + 18.0f * loud), s);
+		}
 		if (!ground || h.speed < 2.5f)
 			return;
 
-		// Dust, from the next cloud; one that still rises is not taken away for a weaker hit.
-		Puff &p = puffs_[nextPuff_];
-		if (p.left <= 0.0f) {
-			nextPuff_ = (nextPuff_ + 1) % kPuffs;
-			ParticleSystem::Emitter &e = p.system.emitter();
-			e.position = h.position + h.normal * 0.1f;
-			e.direction = h.normal;
-			e.speedMin = 0.5f;
-			e.speedMax = 1.0f + 0.25f * h.speed;
-			e.rate = (20.0f + 100.0f * loud) / kPuffTime;
-			const f32 sand = levelPlace(h.position.getX(), h.position.getZ());
-			const Color dust(0.42f + 0.28f * sand, 0.36f + 0.24f * sand, 0.26f + 0.16f * sand, 0.45f);
-			e.colorStart = dust;
-			e.colorEnd = Color(dust.r, dust.g, dust.b, 0.0f);
-			p.left = kPuffTime;
-		}
+		ParticleSystem::Source s;
+		s.position = h.position + h.normal * 0.1f;
+		s.direction = h.normal;
+		s.radius = 0.15f;
+		s.spread = 1.2f;
+		s.speedMin = 0.5f;
+		s.speedMax = 1.0f + 0.25f * h.speed;
+		s.lifeMin = 0.5f;
+		s.lifeMax = 1.3f;
+		const bool sand = levelPlace(h.position.getX(), h.position.getZ()) > 0.5f;
+		(sand ? sandDust_ : earthDust_).burst(static_cast<u32>(20.0f + 100.0f * loud), s);
 		if (h.b != Thing::Ball || h.speed < 5.0f)
 			return;
 		Decal &d = marks_[nextMark_];
@@ -521,13 +528,13 @@ private:
 	SceneNode *crateNodes_[kMaxCrates] = {};
 	SceneNode *ballNodes_[kMaxBalls] = {};
 	Decal marks_[kMarks];
-	Puff puffs_[kPuffs];
+	ParticleSystem earthDust_, sandDust_, splinters_;
 	Audio audio_;
 	Sound thud_, knock_, throw_, step_, wonTune_, lostTune_;
 	Vector3 lastPlace_ = Vector3(0.0f);
 	f32 walked_ = 0.0f;			// since the last step was heard
 	f32 sincePhase_ = 0.0f;		// since the round began or ended
-	u32 nextMark_ = 0, nextPuff_ = 0;
+	u32 nextMark_ = 0;
 	u32 seed_ = 1;
 
 	bool demo_ = false;

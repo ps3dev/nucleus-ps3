@@ -1,9 +1,9 @@
 // particles: a fountain of sparks and a column of smoke, simulated on the SPUs.
-// A ParticleSystem has one emitter, which may change at any time. The scene runs its jobs and draws
-// it, after everything else.
+// A ParticleSystem has one emitter, which may change at any time, and bursts anywhere. The scene runs
+// its jobs and draws it, after everything else.
 //
 // Left stick: move the fountain   Cross (hold): more sparks   Circle: clear   Square: smoke sorted / not
-// Start: quit
+// R1: a burst             Start: quit
 
 #include <sys/process.h>
 
@@ -99,6 +99,14 @@ protected:
 		ParticleSystem::Emitter &e = sparks_.emitter();
 		e.position += Vector3(stick.x, 0.0f, -stick.y) * (4.0f * dt);
 		e.rate = input().held(BtnCross) ? 2000.0f : 500.0f;
+		if (input().pressed(BtnR1)) {
+			ParticleSystem::Source s;	// looks like the other sparks, but starts elsewhere
+			s.position = Point3(-3.0f, 2.5f, 0.0f);
+			s.spread = 10.0f;			// in all directions
+			s.speedMin = 1.0f;
+			s.speedMax = 3.0f;
+			sparks_.burst(400, s);
+		}
 		sparks_.update(dt);	// without it they stand still
 		smoke_.update(dt);
 	}

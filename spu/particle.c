@@ -145,18 +145,18 @@ INLINE vf reflect(vf vel, vf n, vf bounce, vf keep)
 	return vel;
 }
 
-/* a new particle: in the ball around the emitter, along the direction spread by a point in the unit
+/* a new particle: in the ball around the source, along the direction spread by a point in the unit
  * ball, at a speed and a lifetime between their bounds */
-static __attribute__((noinline)) void emit(const NucleusParticleFrame *f, uint32_t *seed, vf *state)
+static __attribute__((noinline)) void emit(const NucleusParticleSource *s, uint32_t *seed, vf *state)
 {
-	const vf origin = { f->position[0], f->position[1], f->position[2], 0.0f };
-	const vf dir = { f->direction[0], f->direction[1], f->direction[2], 0.0f };
-	vf d = spu_madd(in_ball(seed), spu_splats(f->direction[3]), dir);
-	const float speed = f->speed[0] + (f->speed[1] - f->speed[0]) * unit(seed);
+	const vf origin = { s->position[0], s->position[1], s->position[2], 0.0f };
+	const vf dir = { s->direction[0], s->direction[1], s->direction[2], 0.0f };
+	vf d = spu_madd(in_ball(seed), spu_splats(s->direction[3]), dir);
+	const float speed = s->speed[0] + (s->speed[1] - s->speed[0]) * unit(seed);
 
 	d = spu_mul(d, rsqrt4(spu_splats(dot3(d, d) + 1e-12f)));
-	state[0] = spu_madd(in_ball(seed), spu_splats(f->position[3]), origin);	/* age 0 */
-	state[1] = spu_insert(f->life[0] + (f->life[1] - f->life[0]) * unit(seed), spu_mul(d, spu_splats(speed)), 3);
+	state[0] = spu_madd(in_ball(seed), spu_splats(s->position[3]), origin);	/* age 0 */
+	state[1] = spu_insert(s->life[0] + (s->life[1] - s->life[0]) * unit(seed), spu_mul(d, spu_splats(speed)), 3);
 }
 
 /* what the step leaves for the scene collision, of four particles */
@@ -207,6 +207,8 @@ INLINE uint32_t step_all(const NucleusParticleFrame *f, const NucleusParticleJob
 	const vf width = spu_splats((float)f->width), height = spu_splats((float)f->height);
 	const vf p00 = spu_splats(f->p00), p11 = spu_splats(f->p11);
 	const vu depth = spu_splats((uint32_t)f->depth_ea), pitch = spu_splats(f->depth_pitch), size = spu_splats(16u);
+	const NucleusParticleSource *source = f->sources;
+	uint32_t number = p->first / NUCLEUS_PARTICLE_CHUNK;	/* the next new one's */
 	uint32_t seed = p->seed ? p->seed : 1, spawned = 0, i, j;
 
 	for (i = 0; i < count; i += 4, state += 8) {
@@ -221,8 +223,11 @@ INLINE uint32_t step_all(const NucleusParticleFrame *f, const NucleusParticleJob
 
 			for (j = 0; j < 4 && spawned < spawn; j++)
 				if (!(living & (8u >> j))) {
-					emit(f, &seed, &state[2 * j]);
+					while (number >= source->end)
+						source++;
+					emit(source, &seed, &state[2 * j]);
 					spawned++;
+					number += p->jobs;
 				}
 			TRANSPOSE(state[0], state[2], state[4], state[6], x, y, z, age);
 			TRANSPOSE(state[1], state[3], state[5], state[7], u, v, w, life);

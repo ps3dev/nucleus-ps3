@@ -20,7 +20,7 @@ class Camera;
 class Material;
 class Renderer;
 
-/*! \brief Particles from one emitter, simulated on the SPUs and drawn by a Scene as camera-facing
+/*! \brief Particles from an emitter and in bursts, simulated on the SPUs and drawn by a Scene as camera-facing
 quads.
 
 \code
@@ -54,10 +54,11 @@ class ParticleSystem {
 public:
 	static constexpr u32 kMaxParticles = 16384;	/*!< \brief The largest capacity. */
 	static constexpr u32 kMaxPlanes = 4;		/*!< \brief Collision planes per emitter. */
+	static constexpr u32 kMaxBursts = 16;		/*!< \brief Bursts a frame. */
 
-	/*! \brief Where particles start and how they move; change it freely between frames. */
-	struct Emitter {
-		Point3 position = Point3(0.0f);	/*!< \brief The emitter's place in the world. */
+	/*! \brief Where particles start, and how fast and how long. */
+	struct Source {
+		Point3 position = Point3(0.0f);	/*!< \brief Its place in the world. */
 		f32 radius = 0.0f;				/*!< \brief Particles start anywhere in a ball of this radius. */
 		/*! \brief Particles start along it, spread around it (normalized). */
 		Vector3 direction = Vector3(0.0f, 1.0f, 0.0f);
@@ -65,9 +66,14 @@ public:
 		f32 spread = 0.3f;
 		f32 speedMin = 1.0f;	/*!< \brief The lowest starting speed, in world units per second. */
 		f32 speedMax = 2.0f;	/*!< \brief The highest starting speed. */
-		f32 rate = 100.0f;	/*!< \brief Particles per second; 0: none. */
 		f32 lifeMin = 1.0f;	/*!< \brief The shortest lifetime, in seconds. */
 		f32 lifeMax = 2.0f;	/*!< \brief The longest lifetime, in seconds. */
+	};
+
+	/*! \brief A steady stream from a Source, and how all of the system's particles move and look;
+	change it freely between frames. */
+	struct Emitter : Source {
+		f32 rate = 100.0f;	/*!< \brief Particles per second; 0: none, only bursts. */
 		Vector3 gravity = Vector3(0.0f, -9.81f, 0.0f);	/*!< \brief The particles' acceleration. */
 		f32 drag = 0.0f;	/*!< \brief Fraction of the velocity lost per second, 0 to 1. */
 		f32 sizeStart = 0.1f;	/*!< \brief Half the quad's width at birth. */
@@ -176,8 +182,32 @@ public:
 	*/
 	void update(f32 dt) { pendingDt_ += dt; }
 
-	/*! \brief Removes every particle, from the next frame on. */
-	void clear() { clear_ = true; }
+	/*! \brief Emits many particles at once, with the next frame, besides the emitter's stream.
+
+	For what happens at once and anywhere: dust where something lands, splinters where it breaks. One
+	system serves them all, since a burst only says where its particles start and how: they move and
+	look as emitter() says.
+
+	\code
+	ParticleSystem::Source s;
+	s.position = hit.position;
+	s.direction = hit.normal;
+	dust.burst(60, s);
+	\endcode
+
+	\param count How many. Those that find no free slot are left out. The jobs share them evenly, 512
+	slots each: a capacity that is a multiple of 512 leaves none out as long as there is room enough.
+	\param source Where they start and how; emitter() will do too.
+	\return False when kMaxBursts wait for the next frame already, or without init().
+	*/
+	bool burst(u32 count, const Source &source);
+
+	/*! \brief Removes every particle, from the next frame on, and the bursts not emitted yet. */
+	void clear()
+	{
+		clear_ = true;
+		burstCount_ = 0;
+	}
 
 	/*! \brief Sets the fade distance of soft particles. It has an effect only with a soft shader.
 
@@ -237,7 +267,14 @@ private:
 	static constexpr u32 kChunk = 512;	// NUCLEUS_PARTICLE_CHUNK
 	static constexpr u32 kSets = 3;		// Renderer::kFramesInFlight
 
+	struct Burst {
+		Source source;
+		u32 count = 0;
+	};
+
 	Emitter emitter_;
+	Burst bursts_[kMaxBursts];			// for the next frame
+	u32 burstCount_ = 0;
 	const Material *material_ = nullptr;
 	SpuJobs *jobs_ = nullptr;
 	SpuProgram program_;
