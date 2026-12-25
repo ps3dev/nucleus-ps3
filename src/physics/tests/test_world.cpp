@@ -364,6 +364,10 @@ void compare(SpuJobs &queue, u32 maxBodies, u32 maxPairs, u32 fill, int steps, u
 				const Vector3 push(6.0f * random(seed) - 3.0f, 5.0f * random(seed), 6.0f * random(seed) - 3.0f);
 				for (PhysicsWorld *w : worlds)
 					w->applyImpulse(id, push);
+			} else if (id && change == 3) {	// much more than its size in a step
+				const Vector3 fast(200.0f * random(seed) - 100.0f, -20.0f * random(seed), 200.0f * random(seed) - 100.0f);
+				for (PhysicsWorld *w : worlds)
+					w->setVelocity(id, fast);
 			} else if (id && change == 2 && random(seed) < 0.3f) {
 				for (PhysicsWorld *w : worlds)
 					w->setTransform(id, to, Quat::identity());
@@ -721,6 +725,46 @@ void testGround()
 }
 
 // Bodies that ignore a group pass through its bodies, and only through those.
+// A small ball at 90 m/s, 1.5 m a step, hits a thin wall once and a sleeping crate behind it not at
+// all; where the wall lets it through, the crate.
+void testFast()
+{
+	for (int through = 0; through < 2; ++through) {
+		PhysicsWorld w;
+		CHECK(ok(init(w)));
+		w.add(PhysicsBody::plane(Vector3(0, 1, 0), Point3(0.0f)));
+		PhysicsBody b = PhysicsBody::box(Vector3(2.0f, 2.0f, 0.04f), 0.0f);
+		b.position = Point3(0, 2, 0);
+		b.groups = 1;
+		const BodyId wall = w.add(b);
+		b = PhysicsBody::box(Vector3(0.4f), 8.0f);
+		b.position = Point3(0, 0.4f, -0.6f);
+		const BodyId crate = w.add(b);
+		run(w, 60);
+		CHECK(w.asleep(crate));
+		b = PhysicsBody::sphere(0.1f, 1.0f);
+		b.position = Point3(0, 0.45f, 5.3f);
+		b.velocity = Vector3(0, 0, -90);
+		b.ignores = through ? 1 : 0;
+		const BodyId ball = w.add(b);
+		u32 hits = 0;
+		for (int i = 0; i < 12; ++i) {
+			step(w);
+			for (u32 k = 0; k < w.hitCount(); ++k) {
+				const PhysicsHit &h = w.hits()[k];
+				if (h.a != ball && h.b != ball)
+					continue;
+				const BodyId other = h.a == ball ? h.b : h.a;
+				CHECK(other == (through ? crate : wall) && near(h.speed, 90.0f, 0.5f));
+				++hits;
+			}
+		}
+		CHECK(hits == 1);
+		CHECK(w.position(ball).getZ() > (through ? w.position(crate).getZ() + 0.45f : 0.1f));	// on this side of it
+		CHECK(through ? w.velocity(crate).getZ() < -1.0f : near(w.position(crate).getZ(), -0.6f, 1e-3f));
+	}
+}
+
 void testGroups()
 {
 	constexpr u8 kPlayer = 1, kBall = 2;
@@ -780,6 +824,7 @@ int main()
 		{"churn", testChurn}, {"sleep", testSleep},
 		{"same as the PPU", testSame}, {"same as the PPU, late", testSameLate}, {"late nodes", testLateNodes},
 		{"lines", testRays}, {"upright", testUpright}, {"ground", testGround}, {"groups", testGroups},
+		{"fast bodies", testFast},
 	};
 	int failures = 0, count = 0;
 	jobs.init();

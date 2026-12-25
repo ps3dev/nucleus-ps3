@@ -651,6 +651,125 @@ static int test_pair_ranges(void)
 	return failed;
 }
 
+/* A fast body flies at another through empty space, all of it turned any way. aside: past it. Kinds of
+ * targets: a thin wall, a crate, a plank, a ball, a capsule; of what flies: ball, crate, capsule */
+static PhysBody *fly(int target, int what, float speed, int aside)
+{
+	static const PhysV3 sizes[3] = { { 0.05f, 1.5f, 1.5f }, { 0.4f, 0.4f, 0.4f }, { 0.03f, 0.8f, 0.8f } };
+	PhysBody turned;
+	PhysBody *t, *b;
+	PhysM3 r;
+	PhysV3 from;
+	float reach = 0.25f;
+	int i;
+
+	reset();
+	step.gravity[1] = 0.0f;
+	if (target < 3) {
+		t = add_box(pv3(0, 0, 0), sizes[target], target ? 12.0f : 0.0f);
+		reach = sizes[target].y;
+	} else {
+		t = target == 3 ? add_sphere(pv3(0, 0, 0), 0.25f, 12.0f) : add_capsule(pv3(0, 0, 0), 0.25f, 0.6f, 12.0f);
+	}
+	/* aside: beyond what both could reach however they were turned, and PHYS_MARGIN */
+	from = aside ? pv3(-6.0f - 2.0f * rnd(), (target == 4 ? 0.85f : reach * 1.4143f) + 0.38f + 0.2f * rnd(), 0)
+				 : pv3(-6.0f - 2.0f * rnd(), 0.6f * reach * rnd2(), 0.6f * pf_min(reach, 0.25f) * rnd2());
+	if (what == 0) {
+		b = add_sphere(from, 0.2f, 2.0f);
+	} else if (what == 1) {
+		b = add_box(from, pv3(0.2f, 0.2f, 0.2f), 2.0f);
+		turn_random(b);
+	} else {
+		b = add_capsule(from, 0.15f, 0.2f, 2.0f);
+		turn_random(b);
+	}
+	b->velocity[0] = speed;
+	memset(&turned, 0, sizeof(turned));
+	turn_random(&turned);
+	r = pm_from_quat(turned.rotation);
+	for (i = 0; i < 2; i++) {
+		const PhysF4 q = pf4_load(turned.rotation), p = pf4_load(bodies[i].rotation);
+		PhysF4 both = q * pf4_lane(p, 3) + p * pf4_lane(q, 3) + pf4_cross(q, p);
+		PhysBody *x = &bodies[i];
+
+		both = pf4_with(both, pf4(q[3] * p[3] - q[0] * p[0] - q[1] * p[1] - q[2] * p[2]));
+		pf4_store(x->rotation, both);
+		pv_store(x->position, pm_mul(&r, pv_load(x->position)));
+		pv_store(x->velocity, pm_mul(&r, pv_load(x->velocity)));
+	}
+	(void)t;
+	return b;
+}
+
+/* no fast body passes through another, and none is turned aside by what it passes */
+static int test_fast(void)
+{
+	static const float speeds[] = { 5.0f, 15.0f, 27.0f, 60.0f, 120.0f };
+	int failed = 0, target, what, i, k, n, found = 0;
+
+	srand(31);
+	for (target = 0; target < 5; target++)
+		for (what = 0; what < 3; what++)
+			for (k = 0; k < 5; k++)
+				for (i = 0; i < 80; i++) {
+					const int aside = i % 2;
+					const PhysBody *b = fly(target, what, speeds[k], aside);
+					const PhysV3 v = pv_load(b->velocity);
+					PhysV3 d;
+					float change;
+
+					for (n = 0; n < (int)(60.0f * 12.0f / speeds[k]) + 3; n++) {
+						phys_step(bodies, body_count, &step, &work);
+						if (work.manifold_count && work.manifolds[0].points[0].id == PHYS_ID_REACHED)
+							found++;
+					}
+					d = pv_sub(pv_load(b->velocity), v);
+					change = sqrtf(pv_dot(d, d)) / speeds[k];
+					CHECK(aside ? change < 1e-5f : change > 0.05f, "%d at %d, %.0f m/s, %s: changed by %f", what, target, speeds[k],
+						  aside ? "past" : "at it", change);
+				}
+	INFO("%d found ahead", found);
+	CHECK(found > 1000, "%d: the way is not followed", found);
+	return failed;
+}
+
+/* what a fast ball would have met behind a wall is no hit, and does not move; and a wall it is thrown
+ * at bounces it the way a slow one is */
+static int test_fast_hits(void)
+{
+	int failed = 0, k;
+
+	for (k = 0; k < 3; k++) {
+		const float speed = k == 0 ? 20.0f : k == 1 ? 60.0f : 110.0f;
+		PhysBody *ball, *behind;
+		int i, hits = 0;
+
+		reset();
+		step.gravity[1] = 0.0f;
+		add_box(pv3(0, 0, 0), pv3(0.05f, 2, 2), 0.0f);
+		behind = add_box(pv3(0.5f, 0, 0), pv3(0.3f, 0.3f, 0.3f), 5.0f);
+		ball = add_sphere(pv3(-3.1f, 0.1f, 0), 0.2f, 1.0f);
+		ball->velocity[0] = speed;
+		ball->restitution = 0.5f;
+		for (i = 0; i < 20; i++) {
+			PhysHit hit;
+			uint32_t j;
+
+			phys_step(bodies, body_count, &step, &work);
+			for (j = 0; j < work.manifold_count; j++)
+				if (phys_hit(&work.manifolds[j], 0.5f, &hit)) {
+					hits++;
+					CHECK(hit.a == 0 && hit.b == 2 && pf_abs(hit.speed - speed) < 0.01f * speed, "%d and %d at %f", hit.a, hit.b, hit.speed);
+					CHECK(pf_abs(hit.position[0] + 0.05f) < 0.05f && pf_abs(hit.position[1] - 0.1f) < 0.02f, "at %f %f", hit.position[0], hit.position[1]);
+				}
+		}
+		CHECK(hits == 1, "%.0f m/s: %d hits", speed, hits);
+		CHECK(pf_abs(ball->velocity[0] + 0.5f * speed) < 0.02f * speed, "%.0f m/s: back at %f", speed, ball->velocity[0]);
+		CHECK(behind->position[0] == 0.5f && behind->velocity[0] == 0.0f, "it moved: %f", behind->position[0]);
+	}
+	return failed;
+}
+
 static void pile(void)
 {
 	int i;
@@ -1588,7 +1707,8 @@ static int test_ground_rest(void)
 /* 300 of all kinds rain on rough hills: none falls through, and in the end nearly all sleep */
 static int test_ground_rain(void)
 {
-	int failed = 0, k, asleep = 0, slow = 0;
+	int failed = 0, k, asleep = 0, slow = 0, off = 0;
+	const float edge = 0.5f * (float)(FIELD - 1) - 0.5f;
 	float worst = -1e30f, last = -1e30f;
 	uint32_t i;
 
@@ -1609,6 +1729,8 @@ static int test_ground_rain(void)
 		for (i = 1; i < body_count; i++) {
 			const float in = field_height(&bodies[0], bodies[i].position[0], bodies[i].position[2]) - bodies[i].position[1];
 
+			if (pf_abs(bodies[i].position[0]) > edge || pf_abs(bodies[i].position[2]) > edge)
+				continue;		/* a ball may roll over the edge */
 			worst = pf_max(worst, in);
 			if (k > 200)
 				last = pf_max(last, in);
@@ -1617,7 +1739,9 @@ static int test_ground_rain(void)
 	for (i = 1; i < body_count; i++) {
 		asleep += (bodies[i].flags & PHYS_BODY_ASLEEP) != 0;
 		slow += speed(&bodies[i]) < 0.2f;
+		off += pf_abs(bodies[i].position[0]) > edge || pf_abs(bodies[i].position[2]) > edge;
 	}
+	CHECK(off < 4, "%d over the edge", off);
 	INFO("a centre at most %.3f m in the ground, later %.3f; %d of 300 asleep, %d slow", worst, last, asleep, slow);
 	CHECK(worst < 0.4f && last < 0.0f, "%f m in the ground, later %f", worst, last);
 	CHECK(asleep > 270, "%d asleep, %d slow", asleep, slow);
@@ -1739,6 +1863,8 @@ int main(int argc, char **argv)
 		{ "pairs in ranges", test_pair_ranges },
 		{ "groups of four", test_groups },
 		{ "boxes on a loose slab", test_slab },
+		{ "fast bodies", test_fast },
+		{ "fast bodies' hits", test_fast_hits },
 		{ "pile of 512", test_pile },
 		{ "pile of 512, asleep", test_pile_asleep },
 		{ "ball into a sleeping wall", test_hit_asleep },

@@ -7,6 +7,7 @@
  */
 
 #include "physics_math.h"
+#include "physics_sweep.h"
 #include "physics_types.h"
 #include "physics_vec.h"
 
@@ -63,6 +64,22 @@ static inline void phys_bounds(const PhysBody *body, PhysBounds *out)
 	e = pv_add(e, pv3(PHYS_MARGIN, PHYS_MARGIN, PHYS_MARGIN));
 	pv_store(out->min, pv_sub(p, e));
 	pv_store(out->max, pv_add(p, e));
+}
+
+/* those for finding pairs: along a fast body's whole way in a step of dt. Marks it as such */
+static inline void phys_bounds_ahead(PhysBody *body, float dt, PhysBounds *out)
+{
+	uint32_t i;
+
+	phys_mark_fast(body, dt);
+	phys_bounds(body, out);
+	if (__builtin_expect(body->flags & PHYS_BODY_FAST, 0) && body->shape < PHYS_PLANE)
+		for (i = 0; i < 3; i++) {
+			const float way = body->velocity[i] * dt;
+
+			out->min[i] += pf_min(way, 0.0f);
+			out->max[i] += pf_max(way, 0.0f);
+		}
 }
 
 /* how many PhysBounds4 count bodies take */

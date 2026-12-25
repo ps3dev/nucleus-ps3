@@ -66,6 +66,7 @@ typedef struct PhysPose {
 #define PHYS_BODY_FRESH		2	/* added since the last step: takes nothing over from its slot's last body */
 #define PHYS_BODY_PLACED	4	/* put somewhere else since the last step */
 #define PHYS_BODY_ASLEEP	8
+#define PHYS_BODY_FAST		16	/* within a step only (physics_sweep.h) */
 /* the upper half: the groups a body is in, and those it ignores. Two bodies pass through each other
  * if one ignores a group of the other */
 #define PHYS_BODY_FILTER_SHIFT			16
@@ -105,6 +106,10 @@ typedef struct PhysPoint {
 	float normal_impulse;	/* of the last substep, carried over to the next step */
 	float tangent_impulse[2];
 } PhysPoint;
+
+/* numbers of points found ahead of a fast body (physics_sweep.h): not reached so far, and reached */
+#define PHYS_ID_AHEAD		0x7ffffff0u
+#define PHYS_ID_REACHED		0x7ffffff1u
 
 /* a pair's contact: 160 bytes */
 typedef struct PhysManifold {

@@ -497,6 +497,15 @@ static inline void phys_bounce_batches(PhysBatch *b, uint32_t count, PhysSolverB
 	}
 }
 
+/* the numbers of points (float's bits), those found ahead that pushed told apart. most: their impulses */
+static inline PhysF4 phys_reached(PhysF4 id, PhysF4 most)
+{
+	const PhysI4 ahead = { PHYS_ID_AHEAD, PHYS_ID_AHEAD, PHYS_ID_AHEAD, PHYS_ID_AHEAD };
+	const PhysI4 reached = { PHYS_ID_REACHED, PHYS_ID_REACHED, PHYS_ID_REACHED, PHYS_ID_REACHED };
+
+	return pf4_select(id, (PhysF4)reached, phys_same((PhysI4)id, ahead) & pf4_above(most, pf4(0.0f)));
+}
+
 /* after the last pass: a point's id and impulses together, as in PhysPoint */
 static inline void phys_batch_finish(PhysBatch *b)
 {
@@ -509,6 +518,7 @@ static inline void phys_batch_finish(PhysBatch *b)
 			PhysRowOfFour *r = &b->four.rows[k];
 			PhysF4 t[4];
 
+			r->id = phys_reached(r->id, r->most);
 			pf4_transpose4(r->id, r->impulse, r->along[0], r->along[1], t);
 			r->tangent_mass = t[0];
 			r->approach = t[1];
@@ -520,7 +530,9 @@ static inline void phys_batch_finish(PhysBatch *b)
 			for (k = 0; k < phys_points(&b->one[i]); k++) {
 				PhysRow *r = &b->one[i].rows[k];
 
-				r->has = pf4_shuffle(pf4_shuffle(r->tangent, r->has, 2, 7, 2, 7), r->tangent, 0, 1, 4, 5);
+				const PhysF4 id = phys_reached(pf4_lane(r->tangent, 2), pf4_lane(r->has, PHYS_ROW_MOST));
+
+				r->has = pf4_shuffle(pf4_shuffle(id, r->has, 2, 7, 2, 7), r->tangent, 0, 1, 4, 5);
 			}
 	}
 }

@@ -67,12 +67,12 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
   |---|---|---|---|---|
   | wall, 120 bricks | 322 | 0.4 ms (1.0) | 0.2 ms (0.7) | 1.1 ms (4.0) |
-  | pyramid, 120 boxes | 225 | 0.2 ms (0.7) | 0.1 ms (0.5) | 0.6 ms (2.8) |
-  | rain, 512 boxes and balls | 1271 | 2.7 ms (3.9) | 1.3 ms (2.1) | 8.8 ms (12.6) |
-  | capsules, 512 with boxes and balls | 1402 | 2.8 ms (4.0) | 1.4 ms (2.3) | 7.0 ms (12.4) |
-  | storm, 1000 boxes and balls | 2541 | 6.0 ms (8.3) | 2.6 ms (4.2) | not measured |
+  | pyramid, 120 boxes | 225 | 0.2 ms (0.8) | 0.1 ms (0.5) | 0.6 ms (2.8) |
+  | rain, 512 boxes and balls | 1271 | 2.8 ms (4.0) | 1.3 ms (2.1) | 8.9 ms (12.7) |
+  | capsules, 512 with boxes and balls | 1431 | 2.5 ms (4.2) | 1.1 ms (2.3) | 6.9 ms (12.0) |
+  | storm, 1000 boxes and balls | 2541 | 6.3 ms (8.6) | 2.6 ms (4.2) | not measured |
 
-  Rain and storm fall asleep only towards the end or after it, and differ a little from build to
+  Rain, capsules and storm fall asleep only towards the end or after it, and differ a little from build to
   build in when: compare the longest. With the jobs a step takes the PPU 0.1 to 0.3 ms on average.
 - On hills more bodies stay awake than on a plane, as they roll into the hollows. A step with boxes,
   balls and capsules falling onto them (mean over 12 s, longest):
@@ -93,7 +93,10 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 - A character is an upright capsule without friction whose velocity the game sets each step.
   `samples/crate_game/source/round.cpp` has one that walks up and down hills, stands still on slopes
   and jumps: a ray finds the ground below, and the velocity goes along it.
-- Not there: triangle meshes, joints, a ready character controller. Nothing but `angularDamping` slows a rolling ball. A body
-  moving more than its own size in a step can pass through another: crate_game throws balls 0.5 m
-  wide at 27 m/s at most, 0.45 m a step.
+- Fast bodies do not pass through others: one that moves more than half its shortest side in a step
+  is followed to the first thing it touches. Balls, crates and capsules at up to 120 m/s are tested
+  on walls 0.1 m thick. Its turning is not followed: the end of a long body that spins fast can
+  still get through something thin. On a landscape a fast body may be in the ground for a step.
+- Not there: triangle meshes, joints, a ready character controller. Nothing but `angularDamping`
+  slows a rolling ball.
 - `make -j -C src/physics/tests` tests it on the PC, the SPU jobs included.

@@ -20,7 +20,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	/* two buffers: one loads while the other is worked on */
 	for (i = 0; i < n; i += PHYS_BODY_CHUNK) {
 		const uint32_t which = i / PHYS_BODY_CHUNK % 2, next = i + PHYS_BODY_CHUNK;
-		const PhysBody *b = bodies + which * PHYS_BODY_CHUNK;
+		PhysBody *b = bodies + which * PHYS_BODY_CHUNK;
 
 		if (i == 0)
 			phys_get(bodies, f->bodies_ea, (n < PHYS_BODY_CHUNK ? n : PHYS_BODY_CHUNK) * sizeof(PhysBody), TAG);
@@ -31,7 +31,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 		for (k = i; k < n && k < next; k++) {
 			PhysBounds one;
 
-			phys_bounds(&b[k - i], &one);
+			phys_bounds_ahead(&b[k - i], f->step.dt, &one);
 			phys_bounds_put(bounds, k, &one);
 		}
 	}

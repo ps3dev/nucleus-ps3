@@ -175,6 +175,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	PhysCount count __attribute__((aligned(16))) = { 0, 0, 0, 0 };
 	const PhysSoft soft = phys_soft(&f->step);
 	PhysSolverBody sa, sb;
+	PhysSweep sweep;
 	uint32_t i, k, total = 0, first, end, base = 0, last_a = ~0u;
 	int sought = 0;
 	PHYS_START();
@@ -186,6 +187,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 		phys_get(bodies + i, f->bodies_ea + i * sizeof(PhysBody),
 				 (n - i < PHYS_BODY_CHUNK ? n - i : PHYS_BODY_CHUNK) * sizeof(PhysBody), TAG);
 	phys_wait(1u << TAG);
+	for (i = 0; i < n; i++)
+		phys_mark_fast(&bodies[i], f->step.dt);
 	old.count = last.contacts;
 	for (i = 0; i < f->pair_jobs; i++)
 		total += counts[i].count;
@@ -212,6 +215,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 				const uint32_t key = (uint32_t)a << 16 | b;
 				const PhysManifold *last_one;
 				PhysManifold *m = &out.manifolds[out.which * PHYS_OUT_CHUNK + out.held];
+				const PhysBody *at_a = &bodies[a], *at_b = &bodies[b];		/* where they touch */
 
 				if (!sought) {
 					old_seek(&old, key);
@@ -230,7 +234,16 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 						ground_ahead(&grounds, bodies, pairs, skip + some);
 						ground = ground_take(&grounds);
 					}
-					phys_collide(&bodies[a], &bodies[b], a, b, last_one, ground, m);
+					const uint32_t fast = (bodies[a].flags | bodies[b].flags) & PHYS_BODY_FAST;
+
+					sweep.tries = 0;
+					for (;;) {
+						phys_collide(at_a, at_b, a, b, last_one, ground, m);
+						if (__builtin_expect(!fast, 1) || !phys_sweep(&sweep, at_a, at_b, f->step.dt, m))
+							break;
+						at_a = &sweep.a;
+						at_b = &sweep.b;
+					}
 					grounds.used += with_ground;
 					if (!m->count)
 						continue;
@@ -238,7 +251,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 						phys_solver_body(&bodies[a], &f->step, &sa);
 					last_a = a;
 					phys_solver_body(&bodies[b], &f->step, &sb);
-					phys_constraint(m, out.next + out.held, &sa, &sb, pf4_load(bodies[a].position), pf4_load(bodies[b].position), &soft,
+					phys_constraint(m, out.next + out.held, &sa, &sb, pf4_load(at_a->position), pf4_load(at_b->position), &soft,
 									&out.constraints[out.which * PHYS_OUT_CHUNK + out.awake++]);
 					count.awake++;
 				}

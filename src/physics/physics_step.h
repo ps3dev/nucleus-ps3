@@ -8,6 +8,7 @@
 #include "physics_pairs.h"
 #include "physics_sleep.h"
 #include "physics_solve.h"
+#include "physics_sweep.h"
 
 /* the memory a step works in; the arrays' sizes in brackets */
 typedef struct PhysWork {
@@ -45,16 +46,16 @@ static inline const PhysManifold *phys_find_old(const PhysManifold *old, uint32_
 	return 0;
 }
 
-/* the last step's contact, unless it was another body's in the same slot */
+/* the last step's contact, unless it was another body's in the same slot, or never came to be */
 static inline const PhysManifold *phys_carry(const PhysBody *a, const PhysBody *b, const PhysManifold *old)
 {
-	return (a->flags | b->flags) & PHYS_BODY_FRESH ? 0 : old;
+	return (a->flags | b->flags) & PHYS_BODY_FRESH || (old && phys_unmet(old)) ? 0 : old;
 }
 
-/* whether the two met at speed or faster in this step; fills hit */
+/* whether the two met at speed or faster in this step, which was solved; fills hit */
 static inline int phys_hit(const PhysManifold *m, float speed, PhysHit *hit)
 {
-	if (m->hit <= 0.0f || m->hit < speed)
+	if (m->hit <= 0.0f || m->hit < speed || phys_unmet(m))
 		return 0;
 	hit->a = m->a;
 	hit->b = m->b;
@@ -82,7 +83,7 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 	for (i = 0; i < count; i++) {
 		PhysBounds b;
 
-		phys_bounds(&bodies[i], &b);
+		phys_bounds_ahead(&bodies[i], step->dt, &b);
 		phys_bounds_put(work->bounds, i, &b);
 	}
 	n = phys_find_pairs(work->bounds, count, 0, count, work->pairs, work->max_pairs);
@@ -112,11 +113,22 @@ static inline void phys_step(PhysBody *bodies, uint32_t count, const PhysStep *s
 		if (phys_pair_asleep(&bodies[a], &bodies[b])) {
 			phys_keep(old, m);
 		} else {
-			phys_collide(&bodies[a], &bodies[b], a, b, old,
-						 field >= 0 && phys_ground_here(&bodies[field ? b : a], &bodies[field ? a : b], &ground) ? &ground : 0, m);
+			const PhysGround *here = field >= 0 && phys_ground_here(&bodies[field ? b : a], &bodies[field ? a : b], &ground) ? &ground : 0;
+			const uint32_t fast = (bodies[a].flags | bodies[b].flags) & PHYS_BODY_FAST;
+			const PhysBody *at_a = &bodies[a], *at_b = &bodies[b];
+			PhysSweep sweep;
+
+			sweep.tries = 0;
+			for (;;) {
+				phys_collide(at_a, at_b, a, b, old, here, m);
+				if (!fast || !phys_sweep(&sweep, at_a, at_b, step->dt, m))
+					break;
+				at_a = &sweep.a;
+				at_b = &sweep.b;
+			}
 			if (m->count)
-				phys_constraint(m, n, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(bodies[a].position),
-								pf4_load(bodies[b].position), &soft, &work->constraints[awake++]);
+				phys_constraint(m, n, &work->solver_bodies[a], &work->solver_bodies[b], pf4_load(at_a->position),
+								pf4_load(at_b->position), &soft, &work->constraints[awake++]);
 		}
 		if (m->count)
 			n++;
