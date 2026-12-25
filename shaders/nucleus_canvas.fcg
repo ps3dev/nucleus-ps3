@@ -1,0 +1,12 @@
+// 2D drawing (Canvas): the image times the vertex colour. The image's alpha becomes alpha * params.x +
+// params.y, 0 to 1: as it is for images (1, 0), solid for rectangles (0, 1), and for text, whose image
+// holds distances to the outline, the pixel's share of what lies inside.
+void main(float2 texcoord : TEXCOORD0,
+		  float2 params : TEXCOORD1,
+		  float4 color : COLOR0,
+		  uniform sampler2D image,
+		  out float4 oColor : COLOR0)
+{
+	const float4 texel = tex2D(image, texcoord);
+	oColor = float4(texel.rgb * color.rgb, saturate(texel.a * params.x + params.y) * color.a);
+}

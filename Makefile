@@ -17,6 +17,7 @@
 #
 # Built-in shaders: shaders/*.vcg and *.fcg, compiled offline and linked into the library.
 # Built-in SPU jobs: spu/*.c, built by spu/Makefile (spu-gcc) and linked in the same way.
+# Built-in font: src/fonts/*.nfont, made by tools/fontconv.py, linked in as it is.
 #---------------------------------------------------------------------------------
 .SUFFIXES:
 
@@ -30,6 +31,7 @@ TARGET		:=	libnucleus
 BUILD		:=	build
 SOURCES		:=	src src/physics src/terrain
 SHADERS		:=	shaders
+FONTS		:=	src/fonts
 SPUJOBS		:=	spu src/physics/spu
 INCLUDES	:=	include
 
@@ -59,7 +61,7 @@ ifneq ($(BUILD),$(notdir $(CURDIR)))
 #---------------------------------------------------------------------------------
 
 export OUTPUT	:=	$(CURDIR)/lib/$(TARGET)
-export VPATH	:=	$(foreach dir,$(SOURCES) $(SHADERS),$(CURDIR)/$(dir)) $(CURDIR)/$(BUILD)/spu
+export VPATH	:=	$(foreach dir,$(SOURCES) $(SHADERS) $(FONTS),$(CURDIR)/$(dir)) $(CURDIR)/$(BUILD)/spu
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 export BUILDDIR	:=	$(CURDIR)/$(BUILD)
 
@@ -67,10 +69,12 @@ CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 VCGFILES	:=	$(foreach dir,$(SHADERS),$(notdir $(wildcard $(dir)/*.vcg)))
 FCGFILES	:=	$(foreach dir,$(SHADERS),$(notdir $(wildcard $(dir)/*.fcg)))
 JOBFILES	:=	$(foreach dir,$(SPUJOBS),$(notdir $(wildcard $(dir)/*.c)))
+FONTFILES	:=	$(foreach dir,$(FONTS),$(notdir $(wildcard $(dir)/*.nfont)))
 
 # Built-in shaders are compiled offline (rsx-cgc) and linked in as data: <name>.vpo.o / .fpo.o
 # define the symbols <name>_vpo / <name>_fpo, declared in the generated <name>_vpo.h / _fpo.h.
-export SHADER_OFILES	:=	$(VCGFILES:.vcg=.vpo.o) $(FCGFILES:.fcg=.fpo.o) $(JOBFILES:.c=.job.o)
+export SHADER_OFILES	:=	$(VCGFILES:.vcg=.vpo.o) $(FCGFILES:.fcg=.fpo.o) $(JOBFILES:.c=.job.o) \
+							$(FONTFILES:.nfont=.nfont.o)
 export CPP_OFILES		:=	$(CPPFILES:.cpp=.o)
 export OFILES			:=	$(SHADER_OFILES) $(CPP_OFILES)
 
@@ -152,6 +156,10 @@ CGCFLAGS	=	-MD -MF $@.d -MP
 
 
 %.job.o: %.job
+	@echo $(notdir $<)
+	@$(bin2o)
+
+%.nfont.o: %.nfont
 	@echo $(notdir $<)
 	@$(bin2o)
 

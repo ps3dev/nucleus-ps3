@@ -1,0 +1,15 @@
+// 2D drawing (Canvas): positions in clip space. params: see the fragment program.
+void main(float2 position : POSITION,
+		  float2 texcoord : TEXCOORD0,
+		  float2 params : TEXCOORD1,
+		  float4 color : COLOR0,
+		  out float4 oPosition : POSITION,
+		  out float2 oTexcoord : TEXCOORD0,
+		  out float2 oParams : TEXCOORD1,
+		  out float4 oColor : COLOR0)
+{
+	oPosition = float4(position, 0.0f, 1.0f);
+	oTexcoord = texcoord;
+	oParams = params;
+	oColor = color;
+}

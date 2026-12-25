@@ -64,6 +64,8 @@ protected:
 		if (ok(r)) r = Primitives::createSphere(sphere_, kBallRadius, 20, 12);
 		if (ok(r)) r = scene_.init(320, 320);
 		if (ok(r)) r = scene_.initShadows(renderer());
+		if (ok(r)) r = font_.loadBuiltin();
+		if (ok(r)) r = canvas_.init(renderer());
 		if (ok(r)) r = jobs_.init();
 		if (ok(r)) r = physicsJobs_.init(jobs_, SpuJobsConfig());
 		if (ok(r)) r = createMaterials();
@@ -173,7 +175,7 @@ protected:
 		camera_.setPosition(Point3(playerNode_->position()) + Vector3(0.0f, kMiddle + kEyes - round_.playerNodeHeight(), 0.0f));
 		camera_.setOrientation(Quat::rotationY(round_.yaw()) * Quat::rotationX(round_.pitch()));
 		scene_.render(renderer(), camera_);
-		drawText();
+		drawDisplay();
 	}
 
 	void onShutdown() override
@@ -187,6 +189,8 @@ protected:
 		for (ParticleSystem *p : {&earthDust_, &sandDust_, &splinters_})
 			p->release();
 		jobs_.release();
+		canvas_.release();
+		font_.release();
 		terrain_.release();
 		field_.release();
 		sphere_.release();
@@ -410,50 +414,55 @@ private:
 		play(step_, params);
 	}
 
-	void drawText()
+	// The score, the crosshair and what there is to say, over the picture.
+	void drawDisplay()
 	{
-		DebugText &t = debugText();
-		const Renderer &r = renderer();
-		const u32 small = t.scale();
-		t.setScale(2 * small);		// to be read from the sofa
-		const s32 line = t.lineHeight();
-		t.setColor(1.0f, 1.0f, 1.0f);
-		s32 y = t.printf(0, line, "BALLS %u   CRATES %u / %u", round_.ballsLeft(), round_.cratesDown(), round_.crateCount());
-		t.printf(0, y, "ROUND %u   POINTS %u   BEST %u", round_.number(), round_.points(), round_.best());
+		Canvas &c = canvas_;
+		const Color shade(0.0f, 0.0f, 0.0f, 0.45f), gold(1.0f, 0.85f, 0.35f);
+		const TextStyle left = {Colors::White, TextAlign::Left, 2.0f}, right = {Colors::White, TextAlign::Right, 2.0f};
+		const TextStyle middle = {Colors::White, TextAlign::Centre, 2.0f};
+		const f32 x = 0.5f * c.width(), y = 0.5f * c.height();
 
-		// Places count from the safe area's corner.
-		const s32 middleX = static_cast<s32>(static_cast<f32>(r.width()) * 0.45f);
-		const s32 middleY = static_cast<s32>(static_cast<f32>(r.height()) * 0.45f);
+		c.text(font_, c.left(), c.top(), 20.0f, "BALLS", left);
+		c.printf(font_, c.left(), c.top() + 18.0f, 52.0f, left, "%u", round_.ballsLeft());
+		c.printf(font_, c.right(), c.top(), 20.0f, right, "ROUND %u", round_.number());
+		c.printf(font_, c.right(), c.top() + 18.0f, 52.0f, {gold, TextAlign::Right, 2.0f}, "%u", round_.points());
+		c.printf(font_, c.right(), c.top() + 80.0f, 20.0f, right, "BEST %u", round_.best());
+
+		// How many crates are down.
+		const f32 wide = 320.0f, down = static_cast<f32>(round_.cratesDown()) / static_cast<f32>(round_.crateCount());
+		c.printf(font_, x, c.top(), 20.0f, middle, "CRATES %u / %u", round_.cratesDown(), round_.crateCount());
+		c.rect(x - 0.5f * wide - 3.0f, c.top() + 29.0f, wide + 6.0f, 18.0f, shade);
+		c.rect(x - 0.5f * wide, c.top() + 32.0f, wide * down, 12.0f, gold);
+
 		if (round_.phase() == Phase::Playing) {
-			t.print(middleX - t.charWidth() / 2, middleY - line / 2, "+");
+			for (const bool dark : {true, false}) {		// the crosshair, on a dark edge
+				const f32 e = dark ? 1.5f : 0.0f, near = 5.0f, far = 15.0f, half = 1.25f;
+				const Color color = dark ? Color(0.0f, 0.0f, 0.0f, 0.6f) : Colors::White;
+				const f32 l = far - near + 2.0f * e, t = 2.0f * (half + e);
+				c.rect(x - far - e, y - half - e, l, t, color);
+				c.rect(x + near - e, y - half - e, l, t, color);
+				c.rect(x - half - e, y - far - e, t, l, color);
+				c.rect(x - half - e, y + near - e, t, l, color);
+			}
 			if (round_.aiming()) {
-				char bar[11];
-				const u32 full = static_cast<u32>(round_.charge() * 10.0f);
-				for (u32 i = 0; i < 10; ++i)
-					bar[i] = i < full ? '=' : '-';
-				bar[10] = 0;
-				t.setColor(1.0f, 1.0f - 0.6f * round_.charge(), 0.3f);
-				t.print(middleX - 11 * t.charWidth() / 2, middleY + line, bar);
+				const f32 charge = round_.charge();
+				c.rect(x - 63.0f, y + 37.0f, 126.0f, 16.0f, shade);
+				c.rect(x - 60.0f, y + 40.0f, 120.0f * charge, 10.0f, Color(1.0f, 0.95f - 0.65f * charge, 0.3f));
 			}
-			if (round_.number() == 1 && round_.ballsThrown() == 0 && !demo_) {
-				t.setColor(1.0f, 1.0f, 0.7f);
-				t.print(0, 4 * line, "Knock every crate off its platform.\nR1: throw, hold it for a harder throw   X: jump\n"
-									 "TRIANGLE: begin anew   START: quit");
-			}
-			t.setScale(small);
-			return;
+			if (round_.number() == 1 && round_.ballsThrown() == 0 && !demo_)
+				c.text(font_, x, c.bottom() - 110.0f, 26.0f,
+					   "Knock every crate off its platform.\n"
+					   "R1: throw, hold it for a harder throw     X: jump\n"
+					   "TRIANGLE: begin anew     START: quit", middle);
+		} else {
+			const bool won = round_.phase() == Phase::Won;
+			c.rect(0.0f, y - 100.0f, c.width(), 170.0f, shade);
+			c.text(font_, x, y - 92.0f, 80.0f, won ? "ALL DOWN!" : "NO BALLS LEFT",
+				   {won ? gold : Color(1.0f, 0.5f, 0.35f), TextAlign::Centre, 4.0f});
+			c.text(font_, x, y + 16.0f, 30.0f, won ? "TRIANGLE: next round" : "TRIANGLE: try again", middle);
 		}
-		const bool won = round_.phase() == Phase::Won;
-		t.setColor(1.0f, won ? 0.9f : 0.5f, 0.3f);
-		centred(middleX, middleY - 3 * line, won ? "ALL DOWN!" : "NO BALLS LEFT");
-		centred(middleX, middleY - line, won ? "TRIANGLE: next round" : "TRIANGLE: try again");
-		t.setScale(small);
-	}
-
-	void centred(s32 x, s32 y, const char *text)
-	{
-		DebugText &t = debugText();
-		t.print(x - static_cast<s32>(strlen(text)) * (t.charWidth() + 1) / 2, y, text);
+		c.flush();
 	}
 
 	f32 random(f32 from, f32 to)
@@ -519,6 +528,8 @@ private:
 	Controls controls_;
 	Scene scene_;
 	Camera camera_;
+	Font font_;
+	Canvas canvas_;
 	Terrain terrain_;
 	ShaderProgram lit_, litGround_, unlitSoft_;
 	Mesh cube_, sphere_;

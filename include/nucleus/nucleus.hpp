@@ -41,6 +41,7 @@ How each part works, how to use it and what it costs:
  - \subpage guide_spu "SPU jobs": jobs of your own, synchronizing with the GPU, a second queue
  - \subpage guide_physics "Physics": bodies, ray casts, sleeping, and times on the SPUs and the PPU
  - \subpage guide_terrain "Landscapes": hills from a grid of heights, a ground of four textures, and what they cost
+ - \subpage guide_canvas "On-screen display": text, images and bars over the scene, and fonts
  - \subpage guide_audio "Audio": voices, 3D sound, reverb and music
 
 \section main_examples Examples
@@ -59,6 +60,7 @@ Short programs, one per topic, in <tt>examples/</tt>:
  - \ref particles.cpp "particles": a fountain of sparks and a column of smoke, simulated on the SPUs.
  - \ref model_animation.cpp "model_animation": a glTF model with its animations, and a skinned one.
  - \ref physics.cpp "physics": crates to knock over, and a ray that finds what the camera looks at.
+ - \ref canvas.cpp "canvas": a score, a health bar and a menu over a scene.
  - \ref audio.cpp "audio": a sound that moves around the listener, effects, and music from a file.
  - \ref custom_shader.cpp "custom_shader": a Cg shader of your own, compiled when the program starts.
  - \ref spu_job.cpp "spu_job": an SPU program of your own, run on the job queue.
@@ -71,6 +73,7 @@ Short programs, one per topic, in <tt>examples/</tt>:
    \ref nucleus::LightingMode "LightingMode", \ref nucleus::Decal "Decal",
    \ref nucleus::ParticleSystem "ParticleSystem", \ref nucleus::PostProcess "PostProcess".
  - Physics: \ref nucleus::PhysicsWorld "PhysicsWorld".
+ - On the screen: \ref nucleus::Canvas "Canvas", \ref nucleus::Font "Font".
  - Sound: \ref nucleus::Audio "Audio", \ref nucleus::Sound "Sound", \ref nucleus::Music "Music".
  - The GPU below the scene: \ref nucleus::Renderer "Renderer",
    \ref nucleus::ShaderProgram "ShaderProgram".
@@ -127,6 +130,7 @@ Short programs, one per topic, in <tt>examples/</tt>:
 #include <nucleus/particles.hpp>
 #include <nucleus/post_process.hpp>
 #include <nucleus/debug_text.hpp>
+#include <nucleus/canvas.hpp>
 #include <nucleus/spu_jobs.hpp>
 #include <nucleus/builtin_jobs.hpp>
 #include <nucleus/audio.hpp>

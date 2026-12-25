@@ -19,6 +19,7 @@ A small C++ 3D engine library for the PlayStation 3, built on
   ray casts, and characters that walk, climb steps and jump;
 - post-processing: the frame drawn in half floats, with bloom, tone mapped, optionally smoothed by FXAA;
 - SPU jobs on a libspumars job queue, synchronized with the GPU;
+- on-screen displays: smooth text in any size, images and bars, the same in every video mode;
 - audio: sounds (WAV, VAG) on 16 voices with 3D placement and reverb, and music streamed from
   a file, mixed on an SPU by PSL1GHT's libaudiomix.
 
@@ -37,6 +38,7 @@ spu/                    built-in SPU jobs (one MARS job per .c), built with spu-
 tools/nmdlconv.py       converts glTF 2.0 models into the engine's .nmdl format
 tools/ddsconv.py        compresses images into DXT1 / DXT3 / DXT5 DDS files
 tools/vagconv.py        encodes WAV files into VAG files (PS-ADPCM)
+tools/fontconv.py       converts TrueType fonts into the engine's .nfont format
 samples/camera_demo/    fly camera, shapes, an orrery, a fence, glass, 12 point lights, 4 spot
                         lights and a swarm of 100; shadows, normal maps, every lighting mode,
                         a sky it reflects, bloom and tone mapping, sparks, smoke and mist, a
@@ -115,6 +117,7 @@ API reference and a guide to each part of the engine, with how it works and what
 - [SPU jobs](https://ps3dev.github.io/nucleus-ps3/guide_spu.html): jobs of your own, synchronizing with the GPU, a second queue
 - [Physics](https://ps3dev.github.io/nucleus-ps3/guide_physics.html): bodies, ray casts, sleeping, and times on the SPUs and the PPU
 - [Landscapes](https://ps3dev.github.io/nucleus-ps3/guide_terrain.html): hills from a grid of heights, a ground of four textures, and what they cost
+- [On-screen display](https://ps3dev.github.io/nucleus-ps3/guide_canvas.html): text, images and bars over the scene, and fonts
 - [Audio](https://ps3dev.github.io/nucleus-ps3/guide_audio.html): voices, 3D sound, reverb and music
 
 CI builds it from the Doxygen comments in `include/nucleus`, the pages in `guide/` and the examples,
@@ -160,6 +163,7 @@ code as possible, with comments on the why. The samples are larger and combine m
 | [`model_animation`](examples/model_animation.cpp) | A glTF model with its animations, and a skinned one |
 | [`physics`](examples/physics.cpp) | Crates to knock over, and a ray that finds what the camera looks at |
 | [`terrain`](examples/terrain.cpp) | Hills from a grid of heights, with columns standing on them |
+| [`canvas`](examples/canvas.cpp) | A score, a health bar and a menu drawn over a scene |
 | [`audio`](examples/audio.cpp) | A sound that moves around the listener, effects, and music from a file |
 | [`custom_shader`](examples/custom_shader.cpp) | A Cg shader of your own, compiled when the program starts |
 | [`spu_job`](examples/spu_job.cpp) | An SPU program of your own, run on the job queue |

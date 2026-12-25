@@ -95,3 +95,9 @@ An SPU program of your own, run on the job queue.
 
 See \ref nucleus::SpuJobs "SpuJobs", \ref nucleus::SpuJob "SpuJob", \ref nucleus::SpuProgram "SpuProgram", \ref nucleus::SpuFence "SpuFence".
 */
+
+/*! \example canvas.cpp
+A score, a health bar, a picture and a small menu drawn over a scene.
+
+See \ref nucleus::Canvas "Canvas", \ref nucleus::Font "Font", \ref nucleus::TextStyle "TextStyle".
+*/
