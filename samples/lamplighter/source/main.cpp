@@ -55,7 +55,7 @@ constexpr u8 kPeople = 1, kCrate = 2;
 const Color kLampColor(1.0f, 0.72f, 0.38f);
 
 constexpr u32 kSquareLamps = 4;		// the first ones: spot lights that can throw shadows
-constexpr u32 kLampShadows = 3;		// at a time, those largest on the screen: 1 to 2 ms of GPU time each
+constexpr u32 kLampShadows = 4;		// at a time, those largest on the screen: the SPUs draw them
 
 class Lamplighter : public Application {
 public:
@@ -101,6 +101,8 @@ protected:
 			return r;
 		createSounds();
 		r = scene_.setLightingMode(scene_.deferredSpuReady() ? LightingMode::DeferredSpu : LightingMode::Deferred);
+		if (ok(r) && scene_.deferredSpuReady() && scene_.spotShadowsReady())
+			r = scene_.setSpotShadowsOnSpus(renderer(), true);
 		if (!ok(r))
 			return r;
 		camera_.setPerspective(degToRad(62.0f), renderer().aspectRatio(), 0.1f, 200.0f);
@@ -687,13 +689,13 @@ private:
 	}
 
 #ifdef NUCLEUS_DEBUG
-	// --bench: each view with 3, 2, 1 and 0 of the lamps throwing shadows.
+	// --bench: each view with 4, 3, 2, 1 and 0 of the lamps throwing shadows.
 	void benchView()
 	{
 		static const f32 views[][6] = {{0.0f, 2.2f, 8.5f, 0.0f, 1.2f, 0.0f}, {-8.0f, 2.6f, 0.0f, 0.0f, 1.0f, 0.0f}, {7.5f, 3.0f, 7.0f, 0.0f, 0.8f, 0.0f},
 									   {4.6f, 1.2f, -4.4f, -3.0f, 0.8f, 3.0f}, {15.0f, 3.6f, 0.0f, 0.0f, 0.5f, 0.0f}, {-3.0f, 1.6f, 6.4f, 4.5f, 0.6f, -1.0f}};
-		static const u32 shadows[] = {3, 2, 1, 0};
-		constexpr u32 kViews = sizeof(views) / sizeof(views[0]), kModes = 4, kFrames = 60, kSkipped = 20;
+		static const u32 shadows[] = {4, 3, 2, 1, 0};
+		constexpr u32 kViews = sizeof(views) / sizeof(views[0]), kModes = 5, kFrames = 60, kSkipped = 20;
 		const u32 view = benchFrame_ / (kModes * kFrames), mode = benchFrame_ / kFrames % kModes, frame = benchFrame_ % kFrames;
 		if (view == kViews) {
 			quit();
