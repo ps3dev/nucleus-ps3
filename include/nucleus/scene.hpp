@@ -350,6 +350,9 @@ public:
 	lighting keep their forward passes. Takes, per map of initSpotShadows(), size x size x 4 bytes
 	more RSX memory and twice that in main memory; they are kept when it is turned off again.
 
+	Worth it for a few spots that light much of the picture, while the SPUs have time left: with too
+	many lights the GPU waits for them, and it all gets slower (\ref guide_lighting_spu_shadows).
+
 	\param renderer The renderer.
 	\param on Off by default.
 	\return Result::Ok, ErrNotInitialized (initSpotShadows() and deferredSpuReady() come first), or

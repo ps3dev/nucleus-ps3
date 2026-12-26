@@ -75,6 +75,8 @@
 //   Decals (Scene::addDecal): scorch marks where the sparks land, and a painted ring over the edge
 //   of a cube in the field; cracks and dents in the floor, with relief in the deferred modes.
 //   Select + Circle toggles them; --no-decals starts without them, --no-relief leaves them flat.
+//   --spu-spot-shadows: deferred-spu lights with the shadowed spots on the SPUs too
+//   (Scene::setSpotShadowsOnSpus).
 //   --half-lights: deferred-spu lights at half resolution (Scene::setHalfResolutionLights).
 //
 //   Left stick: move / strafe   Right stick: yaw / pitch   L1 / R1: roll   L2 / R2: down / up
@@ -179,6 +181,7 @@ public:
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
 	void setNoSpotMasks() { scene_.setSpotMasks(false); }
+	void setSpuSpotShadows() { spuSpotShadows_ = true; }
 	void setHalfResLights() { scene_.setHalfResolutionLights(true); }
 	void setSpotMaps(u32 maps) { spotMaps_ = maps; }
 	void setSpotShadows(bool on)
@@ -539,6 +542,8 @@ protected:
 			r = scene_.initShadows(renderer());
 		if (ok(r))
 			r = scene_.initSpotShadows(renderer(), 512, spotMaps_);
+		if (ok(r) && spuSpotShadows_ && scene_.deferredSpuReady())
+			r = scene_.setSpotShadowsOnSpus(renderer(), true);
 		if (!ok(r))
 			return r;
 		// Post-processing: without it the frame goes straight into the back buffer.
@@ -1753,6 +1758,7 @@ private:
 	const char *benchOnly_ = nullptr;
 	bool benchDump_ = false;	// --bench-dump
 	bool noSpotShadows_ = false;
+	bool spuSpotShadows_ = false;
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
 	PostProcess post_;
@@ -1824,6 +1830,8 @@ int main(int argc, const char **argv)
 			demo.setUnsortedParticles();
 		else if (strcmp(argv[i], "--no-collision") == 0)
 			demo.setNoSceneCollision();
+		else if (strcmp(argv[i], "--spu-spot-shadows") == 0)
+			demo.setSpuSpotShadows();
 		else if (strcmp(argv[i], "--half-lights") == 0)
 			demo.setHalfResLights();
 		else if (strcmp(argv[i], "--fxaa") == 0)

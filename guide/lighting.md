@@ -118,8 +118,47 @@ one depth texture (1 MB each at 512). Each frame the shadow-casting spots in vie
 most of the screen get the maps; the others light unshadowed. Casters are as above. Receivers:
 the built-in `LitSpot` family, and Deferred's light pass (its own shader for shadowed spots).
 DeferredSpu draws a shadowed spot as forward passes, as Forward does every spot: 0.15–0.9 ms
-each in camera_demo, 1 to 2 ms for a lamp that lights most of the picture (`samples/lamplighter`,
-which gives only the three largest on the screen a map). Point lights cast no shadows.
+each in camera_demo, 1 to 2 ms for a lamp that lights most of the picture, unless the SPUs take
+them over (below). Point lights cast no shadows.
+
+### On the SPUs {#guide_lighting_spu_shadows}
+
+`Scene::setSpotShadowsOnSpus(renderer, true)`, after `initSpotShadows()` and `initDeferred()`: in
+DeferredSpu the SPUs light with the shadowed spots too. The GPU then draws only their maps, before
+the G-buffer, and copies them into main memory (0.18 ms per map of 512); the light job loads the
+part of a map that half a tile needs and filters it as the GPU does. Objects outside deferred
+lighting keep their forward passes. It takes 1 MB more RSX memory and 2 MB of main memory per map
+of 512.
+
+`samples/lamplighter` turns it on, for four lamps that each light much of the picture. Its bench,
+six views:
+
+| Four shadowed lamps | Scene, GPU time | Lights, SPU time |
+|---|---|---|
+| as forward passes | 12.0–12.7 ms | 10–16 ms |
+| on the SPUs | 9.2–10.3 ms | 42–56 ms |
+| on the SPUs, half-resolution lights | 9.2–10.3 ms | 20–24 ms |
+
+SPU time is summed over the 5 SPUs, and it is what limits this: once they need longer than the GPU
+has other work, the GPU waits for them. In camera_demo (`--spu-spot-shadows`), with 112 point
+lights and ambient occlusion beside the four spots, it is worth it only from afar:
+
+| View | GPU time: forward passes | on the SPUs | SPU time: forward passes | on the SPUs |
+|---|---|---|---|---|
+| field | 7.6 ms | 7.1 ms | 16 ms | 44 ms |
+| row | 9.1 ms | 17.3 ms | 25 ms | 79 ms |
+| fence | 10.2 ms | 20.2 ms | 30 ms | 97 ms |
+| overview | 7.5 ms | 7.5 ms | 25 ms | 36 ms |
+| close | 12.1 ms | 27.5 ms | 38 ms | 130 ms |
+
+So turn it on when a few shadowed lamps fill the picture and the SPUs have time, and watch
+`SceneStats::spuMs` and `gpuLightsMs` (the GPU's wait): up to about 55 ms of light jobs the GPU did
+not wait. Half-resolution lights bring the SPU time down again.
+
+The spots then go through the light buffer, as in Deferred: up to twice full light, and darkened by
+ambient occlusion like the other lights. Bright spots come out a little darker than with forward
+passes. Where half a tile's part of a map does not fit into local storage (20 KB), rows of the map
+are left out: lamplighter's village showed no difference from it.
 
 ## Measured times {#guide_lighting_times}
 
