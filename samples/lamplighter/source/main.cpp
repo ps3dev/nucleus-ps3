@@ -86,7 +86,7 @@ protected:
 		if (ok(r)) r = createWood(wood_);
 		if (ok(r)) r = Primitives::createCube(cube_, 1.0f);
 		if (ok(r)) r = scene_.init(512, 512);
-		if (ok(r)) r = scene_.initShadows(renderer());
+		if (ok(r)) r = scene_.initShadows(renderer(), 1024, 4);
 		if (ok(r)) r = jobs_.init();
 		if (ok(r)) r = scene_.initDeferred(renderer(), &jobs_);
 		if (ok(r) && lampShadows_) r = scene_.initSpotShadows(renderer(), 512, kLampShadows);
@@ -320,6 +320,7 @@ private:
 		sun.color = Color(0.42f, 0.27f, 0.24f);
 		sun.castShadows = true;
 		sun.shadowDistance = 45.0f;
+		sun.shadowSplit = 0.5f;
 		for (u32 i = 0; i < kLamps; ++i) {
 			PointLight &l = lighting.points[i];
 			l.position = village_.lamp(i) + Vector3(0.0f, kLampHeight, 0.0f);
