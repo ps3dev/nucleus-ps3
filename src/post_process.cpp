@@ -24,6 +24,9 @@ namespace {
 constexpr u32 kLabelMlaaReady = Renderer::kEngineLabelFirst + 3;
 constexpr u32 kLabelMlaaDone = Renderer::kEngineLabelFirst + 4;
 constexpr u32 kGroupMlaa = 4;			// of the job queue
+// They share out the bands. An SPU takes two jobs from the queue at once and may hold two more: with
+// 3 for each, every SPU finds one.
+constexpr u32 kMlaaJobsPerSpu = 3;
 constexpr u32 kMlaaThreshold = 16;		// brightness steps from this on are edges (of 255)
 constexpr u32 kMlaaMaxPolls = 100000;	// of the ready label, about two microseconds each
 
@@ -305,7 +308,7 @@ Result PostProcess::initMlaa(SpuJobs &jobs)
 	if (w > NUCLEUS_MLAA_WIDTH || (w & 15))
 		return Result::ErrInvalidArgument;
 	static_assert(kMlaaSets == Renderer::kFramesInFlight, "a set of jobs per frame in flight");
-	mlaaPerFrame_ = jobs.spuCount();
+	mlaaPerFrame_ = kMlaaJobsPerSpu * jobs.spuCount();
 	const u32 count = kMlaaSets * mlaaPerFrame_, jobBytes = (count * sizeof(SpuJob) + 127) & ~127u;
 	Result r = BuiltinJobs::load(mlaaProgram_, BuiltinJobs::Id::Mlaa);
 	for (Texture &t : mlaaHost_)
@@ -361,7 +364,7 @@ void PostProcess::submitMlaa(void *self)
 {
 	PostProcess &p = *static_cast<PostProcess *>(self);
 	const SpuJob *jobs = static_cast<const SpuJob *>(p.mlaaMemory_) + p.mlaaSet_ * p.mlaaPerFrame_;
-	const SpuJob *list[8];
+	const SpuJob *list[kMlaaJobsPerSpu * 8];
 	for (u32 i = 0; i < p.mlaaPerFrame_; ++i)
 		list[i] = &jobs[i];
 	if (!ok(p.mlaaJobs_->submitList(list, p.mlaaPerFrame_, p.mlaaFences_[p.mlaaSet_], kGroupMlaa))) {

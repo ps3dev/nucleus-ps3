@@ -67,7 +67,7 @@ four shadow lamps, `DeferredSpu`, 960x1080:
 |---|---|---|
 | FXAA | 1.9 ms | - |
 | MLAA: copies | 1.0 ms | - |
-| MLAA: the wait for the SPUs | 1.6 to 2.0 ms | 4.6 to 5.6 ms |
+| MLAA: the wait for the SPUs | 1.1 to 1.3 ms | 5.0 to 6.1 ms |
 
 - With `DeferredSpu` the SPUs light the next frame while the GPU finishes this one. The MLAA jobs run
   among those light jobs, so give it the same queue. Where among them adjusts itself over some
@@ -75,9 +75,9 @@ four shadow lamps, `DeferredSpu`, 960x1080:
 - With few lights the SPUs then have nothing else to do and wait for the image, which counts as busy
   time: up to 4 ms on each. Work on another queue of the same SPUs, such as physics, starts that much
   later.
-- A frame with no time to spare is better off without. In a full frame of camera_demo MLAA adds 2.7 to
-  3.0 ms: with `DeferredSpu` four of its five bench views keep 60 fps, the close one takes 17.6 ms.
-  No frame of lamplighter's demo game was late with it.
+- A frame with no time to spare is better off without. In a full frame of camera_demo MLAA adds 2.2 to
+  2.5 ms: with `DeferredSpu` four of its five bench views keep 60 fps, the close one takes 18.1 ms.
+  In lamplighter's demo game 1 of 4146 frames was late with it.
 - It smooths steps of one pixel. The edge of a shadow whose map is coarser than the screen has larger
   ones and keeps them: more or closer cascades help there (`Scene::initShadows`,
   `DirectionalLight::shadowSplit`).

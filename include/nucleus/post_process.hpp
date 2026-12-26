@@ -250,7 +250,7 @@ private:
 	SpuProgram mlaaProgram_;
 	SpuFence mlaaFences_[kMlaaSets];
 	void *mlaaMemory_ = nullptr;	// SpuJob[kMlaaSets][mlaaPerFrame_], then a NucleusMlaaCounters a set
-	u32 mlaaPerFrame_ = 0;			// jobs a frame: one an SPU
+	u32 mlaaPerFrame_ = 0;			// jobs a frame
 	u32 mlaaSet_ = 0;				// whose jobs submitMlaa() queues
 	u32 mlaaValue_ = 0;				// ... and the labels' value
 	f32 mlaaSpuMs_ = 0.0f;

@@ -27,8 +27,8 @@ typedef struct NucleusMlaaCounters {
 	uint32_t pad[25];
 } __attribute__((aligned(128))) NucleusMlaaCounters;
 
-/* The frame's jobs, one an SPU, all with the same parameters: each takes bands of rows until none is
- * left, so one that starts late does less. They smooth the edges of the picture, 0xAARRGGBB, into
+/* The frame's jobs, all with the same parameters: each takes bands of rows until none is left, so one
+ * that starts late does less, or nothing. They smooth the edges of the picture, 0xAARRGGBB, into
  * another: the bands above and below read a band's input too. */
 typedef struct NucleusMlaaParams {
 	uint64_t src_ea;			/* the picture: width * 4 bytes a row, 128-byte aligned */
