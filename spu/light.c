@@ -46,6 +46,7 @@ typedef struct Sum {
 } Sum;
 
 #define ROW_QUADS	(TW / 4)
+#define BAND_ROWS	16				/* the rows whose shadows are worked out at a time */
 #define GROUP		4				/* quads lit together: independent work for the pipelines */
 
 /* A quad's G-buffer is two vectors, lo (pixels 0, 1) and hi (2, 3), 4 halves a pixel
@@ -60,7 +61,8 @@ static const vector unsigned char high_z = { 4, 5, 0x80, 0x80, 12, 13, 0x80, 0x8
 static mfc_list_element_t in_list[2][TH] __attribute__((aligned(16)));
 static mfc_list_element_t out_list[2][TH] __attribute__((aligned(16)));
 static uint16_t tile_list[NUCLEUS_LIGHT_MAX];	/* the lights reaching the tile being lit */
-static LightV tile_lights[NUCLEUS_LIGHT_MAX];	/* ... splatted */
+#define SPLATTED	32
+static LightV tile_lights[SPLATTED + 1];	/* the first ones splatted; the last: for one of the others, on use */
 static uint8_t tile_spot[NUCLEUS_LIGHT_MAX];	/* ... is a spot light: 1, with a shadow 2 + its map */
 static float radius[NUCLEUS_LIGHT_MAX];
 /* the frame's lights 4 at a time, for culling: view position and radius (padding: behind the eye) */
@@ -262,6 +264,33 @@ static uint32_t cull(const NucleusLightParams *p, const NucleusLight *lights, ui
 	return n;
 }
 
+INLINE void splat_light(LightV *v, const NucleusLight *l)
+{
+	const vf p = *(const vf *)l->position, c = *(const vf *)l->color, s = *(const vf *)l->spot;
+
+	v->x = spu_splats(spu_extract(p, 0));
+	v->y = spu_splats(spu_extract(p, 1));
+	v->z = spu_splats(spu_extract(p, 2));
+	v->w = spu_splats(spu_extract(p, 3));
+	v->r = spu_splats(spu_extract(c, 0));
+	v->g = spu_splats(spu_extract(c, 1));
+	v->b = spu_splats(spu_extract(c, 2));
+	v->a = spu_splats(spu_extract(c, 3));
+	v->sx = spu_splats(spu_extract(s, 0));
+	v->sy = spu_splats(spu_extract(s, 1));
+	v->sz = spu_splats(spu_extract(s, 2));
+	v->sw = spu_splats(spu_extract(s, 3));
+}
+
+/* light k of the tile: few tiles have more than are kept splatted, which take 192 bytes each */
+INLINE const LightV *tile_light(const NucleusLight *lights, uint32_t k)
+{
+	if (__builtin_expect(k < SPLATTED, 1))
+		return &tile_lights[k];
+	splat_light(&tile_lights[SPLATTED], &lights[tile_list[k]]);
+	return &tile_lights[SPLATTED];
+}
+
 INLINE vu depth_bits(vu lo, vu hi)
 {
 	return (vu)spu_shuffle(lo, hi, half_x);
@@ -298,19 +327,26 @@ INLINE void quad_normal(Quad *q, vu lo, vu hi)
 }
 
 /* ... and what else every light needs of them */
-INLINE vu quad_setup(Quad *q, vu lo, vu hi, vf ndc_x, vf view_y, vf z_far, vf inv_p00)
+INLINE void quad_view(Quad *q, vu lo, vu hi)
 {
-	const vu none = quad_position(q, lo, hi, ndc_x, view_y, z_far, inv_p00);
 	const vf px = q->px, py = q->py, pz = q->pz;
 	/* towards the eye */
 	const vf inv = spu_sub(spu_splats(0.0f), rsqrt4(spu_madd(px, px, spu_madd(py, py, spu_mul(pz, pz)))));
 
-	quad_normal(q, lo, hi);
 	q->vx = spu_mul(px, inv);
 	q->vy = spu_mul(py, inv);
 	q->vz = spu_mul(pz, inv);
 	q->ndv = spu_madd(q->nx, q->vx, spu_madd(q->ny, q->vy, spu_mul(q->nz, q->vz)));
 	q->m = positive_half_to_float((vu)spu_shuffle(lo, hi, half_w));	/* shininess */
+}
+
+/* all of it */
+INLINE vu quad_setup(Quad *q, vu lo, vu hi, vf ndc_x, vf view_y, vf z_far, vf inv_p00)
+{
+	const vu none = quad_position(q, lo, hi, ndc_x, view_y, z_far, inv_p00);
+
+	quad_normal(q, lo, hi);
+	quad_view(q, lo, hi);
 	return none;
 }
 
@@ -369,10 +405,11 @@ INLINE void quad_light(const Quad *q, Sum *s, const LightV *l, const ToLight *t,
 	}
 }
 
-/* The shadowed spot lights' shadows on the tile, a byte a pixel (255: lit), a vector a group of
- * quads: worked out light by light before the rows are lit (see light_shadow). */
-static vector unsigned char shadow_mask[NUCLEUS_LIGHT_SHADOWS][TH][ROW_QUADS / GROUP];
+/* The shadowed spot lights' shadows on a band of the tile, a byte a pixel (255: lit), a vector a group of
+ * quads: worked out light by light before its rows are lit (see light_shadow). */
+static vector unsigned char shadow_mask[NUCLEUS_LIGHT_SHADOWS][BAND_ROWS][ROW_QUADS / GROUP];
 /* a byte of it to a whole word: 255 is all ones, 1 as a fraction */
+
 #define WORD_OF(b)	{ b, b, b, b, b + 1, b + 1, b + 1, b + 1, b + 2, b + 2, b + 2, b + 2, b + 3, b + 3, b + 3, b + 3 }
 static const vector unsigned char mask_word[GROUP] = { WORD_OF(0), WORD_OF(4), WORD_OF(8), WORD_OF(12) };
 
@@ -501,13 +538,12 @@ typedef struct HalfSample {
 	vf d;			/* depth / zFar (no surface: far away) */
 } HalfSample;
 
-#define BAND_ROWS	16
 #define MAP_BYTES	(20 * 1024)
 #define MAP_ROWS	512				/* rows of the map a half tile takes at most */
 
 typedef struct BandQuad {
 	vf x, y;	/* in the map; x -1: not lit */
-	vu depth;	/* the pixels' own, as the map's texels */
+	vu depth;	/* the pixels' own, as the map's texels; 0: not lit */
 } BandQuad;
 
 typedef struct Span {
@@ -637,14 +673,24 @@ static void half_fill(const vu *in, vu *out, uint32_t rows)
 
 /* lights one tile from in to out; returns the lights that reached it. A tile without a surface
  * is left unwritten (tile_surface 0): nothing samples the light buffer there. */
-/* The spot lights' shadows. For each light with a map (NucleusSpotShadow) and each half of the
+/* the band's surfaces, decoded once for all of its shadows and then for the lights */
+typedef struct Surface {
+	vf px, py, pz, nx, ny, nz;	/* as in Quad; px FAR_AWAY: no surface there, no light reaches it */
+} Surface;
+#define FAR_AWAY	1e15f
+static Surface surfaces[BAND_ROWS][ROW_QUADS];
+
+/* The spot lights' shadows. For each light with a map (NucleusSpotShadow) and each band of the
  * tile: where its pixels fall in the map (band), that part of the map loaded into map_part, and the
  * 4 texels around each pixel compared and blended, as the GPU's filter does. Pixels the light does
  * not reach get no part of the map and any value: their light is 0.
  *
  * The part is the box around the pixels, when that fits. On a depth edge or a surface seen edge on
  * it does not, though few of its texels are used: then each row of the map gets the span its pixels
- * need. If even that is too much, only every 2nd, 4th ... row stands for its neighbours. */
+ * need. If even that is too much, only every 2nd, 4th ... row stands for its neighbours.
+ *
+ * Most pixels are lit: a group no farther from the light than all of the loaded part is done with one
+ * test. */
 static uint8_t band_lit[BAND_ROWS][ROW_QUADS / GROUP];	/* the group has a lit pixel */
 static mfc_list_element_t map_list[MAP_ROWS] __attribute__((aligned(16)));
 static uint32_t map_row[MAP_ROWS];		/* where a row's texel 0 would lie in LS (spans) */
@@ -658,6 +704,7 @@ typedef struct MapPart {
 	vu base, stride;	/* a box */
 	vu first;			/* spans: map_row[(row - first) >> shift] */
 	uint32_t shift;
+	uint32_t bytes;		/* loaded */
 } MapPart;
 
 INLINE vf row_dot(const vf *m, vf x, vf y, vf z)
@@ -692,7 +739,7 @@ INLINE void band_quad(BandQuad *b, const Quad *q, vf dist, vu lit, const ShadowV
 	vf iw = spu_re(w);
 
 	iw = spu_madd(spu_nmsub(w, iw, spu_splats(1.0f)), iw, iw);
-	b->depth = spu_and(spu_convtu(spu_mul(row_dot(s->m[2], x, y, z), iw), 32), spu_splats(0xffffff00u));
+	b->depth = spu_and(spu_convtu(spu_mul(row_dot(s->m[2], x, y, z), iw), 32), spu_and(lit, spu_splats(0xffffff00u)));
 	b->y = clamp4(spu_mul(row_dot(s->m[1], x, y, z), iw), spu_splats(0.0f), s->y1);
 	b->x = spu_sel(spu_splats(-1.0f), clamp4(spu_mul(row_dot(s->m[0], x, y, z), iw), s->x0, s->x1), lit);
 }
@@ -750,6 +797,30 @@ INLINE vf band_shadow(const BandQuad *b, const MapPart *m, int spans)
 	l1 = (vf)spu_andc(one, spu_cmpgt(b->depth, spu_or(spu_shuffle(u01, u23, high), spu_splats(0xffu))));
 	bottom = spu_madd(spu_sub(l1, l0), fx, l0);
 	return spu_madd(spu_sub(bottom, top), fy, top);
+}
+
+/* the nearest of the part's texels: what is no farther from the light is lit, whatever its texels */
+INLINE vu part_nearest(uint32_t bytes)
+{
+	vu m[4] = { spu_splats(~0u), spu_splats(~0u), spu_splats(~0u), spu_splats(~0u) };
+	const vu *t = map_part, *end = t + bytes / 16;
+	uint32_t k;
+
+	while (((uintptr_t)end - (uintptr_t)t) & 48) {
+		m[0] = spu_sel(m[0], *t, spu_cmpgt(m[0], *t));
+		t++;
+	}
+	for (; t != end; t += 4)
+#pragma GCC unroll 4
+		for (k = 0; k < 4; k++)
+			m[k] = spu_sel(m[k], t[k], spu_cmpgt(m[k], t[k]));
+	m[0] = spu_sel(m[0], m[1], spu_cmpgt(m[0], m[1]));
+	m[2] = spu_sel(m[2], m[3], spu_cmpgt(m[2], m[3]));
+	m[0] = spu_sel(m[0], m[2], spu_cmpgt(m[0], m[2]));
+	m[1] = spu_rlqwbyte(m[0], 8);
+	m[0] = spu_sel(m[0], m[1], spu_cmpgt(m[0], m[1]));
+	m[1] = spu_rlqwbyte(m[0], 4);
+	return spu_or(spu_splats(spu_extract(spu_sel(m[0], m[1], spu_cmpgt(m[0], m[1])), 0)), spu_splats(0xffu));
 }
 
 INLINE float lowest(vf v)
@@ -819,25 +890,83 @@ static void load_spans(const NucleusLightParams *p, MapPart *m, uint32_t r0, uin
 	}
 	mfc_getl(map_part, p->map_ea, map_list, used * sizeof(mfc_list_element_t), TAG_MAP, 0, 0);
 	m->first = spu_splats(first);
+	m->bytes = bytes;
 	m->shift = shift;
 }
 
-/* light k of the tile, whose map is s: its shadows on the tile into mask */
-static void light_shadow(const NucleusLightParams *p, const NucleusSpotShadow *s, uint32_t k,
-						 vector unsigned char (*mask)[ROW_QUADS / GROUP], uint32_t x0, uint32_t y0, const vu *in)
+/* decodes the band's rows r0..r1: top is its first row (of samples, at half resolution) */
+static void band_surfaces(const NucleusLightParams *p, uint32_t top, uint32_t r0, uint32_t r1, uint32_t x0, uint32_t y0,
+						  const vu *in)
 {
-	static const vector unsigned char bytes2 = { 0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28 };
-	static const vector unsigned char halves = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 };
 	const int half = p->half_res != 0;
 	const vf lane_full = { 0.5f, 1.5f, 2.5f, 3.5f }, lane_half = { 0.5f, 2.5f, 4.5f, 6.5f };
-	const vf lane = half ? lane_half : lane_full;
 	const float px_quad = half ? 8.0f : 4.0f;
 	const vf ndc_scale = spu_splats(2.0f / p->width), step = spu_mul(spu_splats(px_quad), ndc_scale);
 	const vf inv_p00 = spu_splats(1.0f / p->p00), z_far = spu_splats(p->z_far);
+	const uint32_t quads = half ? HALF_QUADS : ROW_QUADS;
+	uint32_t r, q, j;
+
+	for (r = r0; r <= r1; r++) {
+		const uint32_t row = half ? 2 * (top + r) : top + r;
+		const vu *src = in + row * (TW / 2);
+		const vf view_y = spu_splats((1.0f - 2.0f * (y0 + row + 0.5f) / p->height) / p->p11);
+		vf ndc_x = spu_madd(spu_add(spu_splats((float)x0), half ? lane_half : lane_full), ndc_scale, spu_splats(-1.0f));
+
+		for (q = 0; q < quads; q += GROUP, ndc_x = spu_madd(spu_splats((float)GROUP), step, ndc_x)) {
+			Quad d[GROUP];
+			vu none[GROUP];
+#pragma GCC unroll 4
+			for (j = 0; j < GROUP; j++) {
+				vu lo, hi;
+				if (half) {
+					half_quad_in(src + 4 * (q + j), &lo, &hi);
+				} else {
+					lo = src[2 * (q + j)];
+					hi = src[2 * (q + j) + 1];
+				}
+				none[j] = quad_position(&d[j], lo, hi, spu_madd(spu_splats((float)j), step, ndc_x), view_y, z_far, inv_p00);
+				quad_normal(&d[j], lo, hi);
+			}
+#pragma GCC unroll 4
+			for (j = 0; j < GROUP; j++) {
+				Surface *o = &surfaces[r][q + j];
+				o->px = spu_sel(d[j].px, spu_splats(FAR_AWAY), none[j]);
+				o->py = d[j].py;
+				o->pz = d[j].pz;
+				o->nx = d[j].nx;
+				o->ny = d[j].ny;
+				o->nz = d[j].nz;
+			}
+		}
+	}
+}
+
+INLINE void surface_quad(Quad *q, const Surface *s)
+{
+	q->px = s->px;
+	q->py = s->py;
+	q->pz = s->pz;
+	q->nx = s->nx;
+	q->ny = s->ny;
+	q->nz = s->nz;
+}
+
+/* light k of the tile, whose map is s: its shadows on the band from row top on into mask */
+static void light_shadow(const NucleusLightParams *p, const NucleusLight *lights, const NucleusSpotShadow *s, uint32_t k,
+						 vector unsigned char (*mask)[ROW_QUADS / GROUP], uint32_t top)
+{
+	static const vector unsigned char bytes2 = { 0, 4, 8, 12, 16, 20, 24, 28, 0, 4, 8, 12, 16, 20, 24, 28 };
+	static const vector unsigned char halves = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23 };
 	const uint32_t g0 = light_q0[k] / GROUP, g1 = light_q1[k] / GROUP;
-	const LightV l = tile_lights[k];
+	const uint32_t r0 = light_r0[k] > top ? light_r0[k] - top : 0;
+	const uint32_t r1 = light_r1[k] < top + BAND_ROWS - 1 ? light_r1[k] - top : BAND_ROWS - 1;
+	vf xlo = spu_splats(1e6f), ylo = xlo, xhi = xlo, yhi = xlo;	/* xhi, yhi: negated */
+	uint32_t i, j, r, g, c0, c1, m0, m1, size;
+	int spans;
+	MapPart part;
+	const LightV l = *tile_light(lights, k);
 	ShadowV v;
-	uint32_t top, i, j;
+	vu nearest;
 
 	for (i = 0; i < 4; i++)
 		for (j = 0; j < 4; j++)
@@ -847,114 +976,122 @@ static void light_shadow(const NucleusLightParams *p, const NucleusSpotShadow *s
 	v.x1 = spu_splats(s->x1);
 	v.y1 = spu_splats(s->y1);
 
-	for (top = light_r0[k] & ~(BAND_ROWS - 1u); top <= light_r1[k]; top += BAND_ROWS) {
-		const uint32_t r0 = light_r0[k] > top ? light_r0[k] - top : 0;
-		const uint32_t r1 = light_r1[k] < top + BAND_ROWS - 1 ? light_r1[k] - top : BAND_ROWS - 1;
-		vf xlo = spu_splats(1e6f), ylo = xlo, xhi = xlo, yhi = xlo;	/* xhi, yhi: negated */
-		uint32_t r, g, c0, c1, m0, m1, size;
-		int spans;
-		MapPart part;
+	for (r = r0; r <= r1; r++) {
+		for (g = g0; g <= g1; g++) {
+			BandQuad *b = &band[r][g * GROUP];
+			Quad q[GROUP];
+			ToLight t[GROUP];
+			vu lit[GROUP];
+			vf rl[GROUP];
 
-		for (r = r0; r <= r1; r++) {
-			const uint32_t row = top + r;
-			const vu *src = in + (half ? 2 * row : row) * (TW / 2);
-			const float ndc_y = 1.0f - 2.0f * (y0 + (half ? 2 * row : row) + 0.5f) / p->height;
-			const vf view_y = spu_splats(ndc_y / p->p11);
-			vf ndc_x = spu_madd(spu_add(spu_splats((float)x0 + g0 * GROUP * px_quad), lane), ndc_scale, spu_splats(-1.0f));
-			for (g = g0; g <= g1; g++, ndc_x = spu_madd(spu_splats((float)GROUP), step, ndc_x)) {
-				BandQuad *b = &band[r][g * GROUP];
-				Quad q[GROUP];
-				ToLight t[GROUP];
-				vu lo[GROUP], hi[GROUP], lit[GROUP];
-				vf rl[GROUP];
-
-				/* first those in the light's range, then those it shines on */
-				band_lit[r][g] = 0;
-				for (j = 0; j < GROUP; j++) {
-					if (half) {
-						half_quad_in(src + 4 * (g * GROUP + j), &lo[j], &hi[j]);
-					} else {
-						lo[j] = src[2 * (g * GROUP + j)];
-						hi[j] = src[2 * (g * GROUP + j) + 1];
-					}
-				}
-				for (j = 0; j < GROUP; j++) {
-					const vu none = quad_position(&q[j], lo[j], hi[j], spu_madd(spu_splats((float)j), step, ndc_x),
-												  view_y, z_far, inv_p00);
-					to_light(&t[j], &q[j], &l);
-					lit[j] = spu_andc(spu_cmpgt(t[j].window, spu_splats(0.0f)), none);
-				}
-				if (!any(spu_or(spu_or(lit[0], lit[1]), spu_or(lit[2], lit[3]))))
-					continue;
-				for (j = 0; j < GROUP; j++) {
-					quad_normal(&q[j], lo[j], hi[j]);
-					lit[j] = spu_and(lit[j], band_lights(&q[j], &t[j], &l, &rl[j]));
-				}
-				if (!any(spu_or(spu_or(lit[0], lit[1]), spu_or(lit[2], lit[3]))))
-					continue;
-				band_lit[r][g] = 1;
-				for (j = 0; j < GROUP; j++)
-					band_quad(&b[j], &q[j], spu_mul(t[j].d2, rl[j]), lit[j], &v);
-				for (j = 0; j < GROUP; j++) {
-					/* pixels not lit: past either end, whichever is asked for */
-					const vf big = spu_splats(1e6f);
-					const vf x = spu_sel(big, b[j].x, lit[j]), y = spu_sel(big, b[j].y, lit[j]);
-					const vf nx = spu_sel(big, spu_sub(spu_splats(0.0f), b[j].x), lit[j]);
-					const vf ny = spu_sel(big, spu_sub(spu_splats(0.0f), b[j].y), lit[j]);
-					xlo = spu_sel(xlo, x, spu_cmpgt(xlo, x));
-					ylo = spu_sel(ylo, y, spu_cmpgt(ylo, y));
-					xhi = spu_sel(xhi, nx, spu_cmpgt(xhi, nx));
-					yhi = spu_sel(yhi, ny, spu_cmpgt(yhi, ny));
-				}
+			/* first those in the light's range, then those it shines on */
+			band_lit[r][g] = 0;
+			for (j = 0; j < GROUP; j++) {
+				surface_quad(&q[j], &surfaces[r][g * GROUP + j]);
+				to_light(&t[j], &q[j], &l);
+				lit[j] = spu_cmpgt(t[j].window, spu_splats(0.0f));
 			}
-		}
-		if (lowest(xlo) > 1e5f)
-			continue;	/* the light reaches none of them */
-
-		/* the part of the map: columns c0..c1 (whole vectors), rows m0..m1 */
-		c0 = (uint32_t)lowest(xlo) & ~3u;
-		c1 = ((uint32_t)-lowest(xhi) + 1) | 3u;
-		m0 = (uint32_t)lowest(ylo);
-		m1 = (uint32_t)-lowest(yhi) + 1;
-		size = (c1 + 1 - c0) * 4;
-		spans = m1 - m0 >= MAP_ROWS || (m1 - m0 + 1) * size > MAP_BYTES;
-		if (spans) {
-			load_spans(p, &part, r0, r1, g0, g1, m0, m1);
-		} else {
-			const uint64_t ea = p->map_ea + (uint64_t)m0 * p->map_pitch + c0 * 4;
-			for (r = 0; r <= m1 - m0; r++) {
-				map_list[r].notify = 0;
-				map_list[r].reserved = 0;
-				map_list[r].size = size;
-				map_list[r].eal = (uint32_t)(ea + (uint64_t)r * p->map_pitch);
-			}
-			mfc_getl(map_part, ea, map_list, r * sizeof(mfc_list_element_t), TAG_MAP, 0, 0);
-			STAT(shadow_bytes += r * size);
-			part.base = spu_splats((uint32_t)map_part - m0 * size - c0 * 4);
-			part.stride = spu_splats(size);
-			part.first = part.base;
-			part.shift = 0;
-		}
-		wait_tags(1 << TAG_MAP);
-
-		for (r = r0; r <= r1; r++) {
-			for (g = g0; g <= g1; g++) {
-				const BandQuad *b = &band[r][g * GROUP];
-				vf sh[GROUP];
-				if (!band_lit[r][g])
-					continue;
-				if (spans)
-					for (j = 0; j < GROUP; j++)
-						sh[j] = band_shadow(&b[j], &part, 1);
-				else
-					for (j = 0; j < GROUP; j++)
-						sh[j] = band_shadow(&b[j], &part, 0);
-				mask[top + r][g] = (vector unsigned char)spu_shuffle(spu_shuffle(top_byte(sh[0]), top_byte(sh[1]), bytes2),
-																	 spu_shuffle(top_byte(sh[2]), top_byte(sh[3]), bytes2),
-																	 halves);
+			if (!any(spu_or(spu_or(lit[0], lit[1]), spu_or(lit[2], lit[3]))))
+				continue;
+			for (j = 0; j < GROUP; j++)
+				lit[j] = band_lights(&q[j], &t[j], &l, &rl[j]);
+			if (!any(spu_or(spu_or(lit[0], lit[1]), spu_or(lit[2], lit[3]))))
+				continue;
+			band_lit[r][g] = 1;
+			for (j = 0; j < GROUP; j++)
+				band_quad(&b[j], &q[j], spu_mul(t[j].d2, rl[j]), lit[j], &v);
+			for (j = 0; j < GROUP; j++) {
+				/* pixels not lit: past either end, whichever is asked for */
+				const vf big = spu_splats(1e6f);
+				const vf x = spu_sel(big, b[j].x, lit[j]), y = spu_sel(big, b[j].y, lit[j]);
+				const vf nx = spu_sel(big, spu_sub(spu_splats(0.0f), b[j].x), lit[j]);
+				const vf ny = spu_sel(big, spu_sub(spu_splats(0.0f), b[j].y), lit[j]);
+				xlo = spu_sel(xlo, x, spu_cmpgt(xlo, x));
+				ylo = spu_sel(ylo, y, spu_cmpgt(ylo, y));
+				xhi = spu_sel(xhi, nx, spu_cmpgt(xhi, nx));
+				yhi = spu_sel(yhi, ny, spu_cmpgt(yhi, ny));
 			}
 		}
 	}
+	if (lowest(xlo) > 1e5f)
+		return;	/* the light reaches none of them */
+
+	/* the part of the map: columns c0..c1 (whole vectors), rows m0..m1 */
+	c0 = (uint32_t)lowest(xlo) & ~3u;
+	c1 = ((uint32_t)-lowest(xhi) + 1) | 3u;
+	m0 = (uint32_t)lowest(ylo);
+	m1 = (uint32_t)-lowest(yhi) + 1;
+	size = (c1 + 1 - c0) * 4;
+	spans = m1 - m0 >= MAP_ROWS || (m1 - m0 + 1) * size > MAP_BYTES;
+	if (spans) {
+		load_spans(p, &part, r0, r1, g0, g1, m0, m1);
+	} else {
+		const uint64_t ea = p->map_ea + (uint64_t)m0 * p->map_pitch + c0 * 4;
+		for (r = 0; r <= m1 - m0; r++) {
+			map_list[r].notify = 0;
+			map_list[r].reserved = 0;
+			map_list[r].size = size;
+			map_list[r].eal = (uint32_t)(ea + (uint64_t)r * p->map_pitch);
+		}
+		mfc_getl(map_part, ea, map_list, r * sizeof(mfc_list_element_t), TAG_MAP, 0, 0);
+		STAT(shadow_bytes += r * size);
+		part.base = spu_splats((uint32_t)map_part - m0 * size - c0 * 4);
+		part.stride = spu_splats(size);
+		part.first = part.base;
+		part.shift = 0;
+		part.bytes = r * size;
+	}
+	wait_tags(1 << TAG_MAP);
+	nearest = part_nearest(part.bytes);
+
+	for (r = r0; r <= r1; r++) {
+		for (g = g0; g <= g1; g++) {
+			const BandQuad *b = &band[r][g * GROUP];
+			vf sh[GROUP];
+			if (!band_lit[r][g])
+				continue;
+			mask[r][g] = spu_splats((unsigned char)255);
+			if (!any(spu_or(spu_or(spu_cmpgt(b[0].depth, nearest), spu_cmpgt(b[1].depth, nearest)),
+							spu_or(spu_cmpgt(b[2].depth, nearest), spu_cmpgt(b[3].depth, nearest)))))
+				continue;
+			if (spans)
+				for (j = 0; j < GROUP; j++)
+					sh[j] = band_shadow(&b[j], &part, 1);
+			else
+				for (j = 0; j < GROUP; j++)
+					sh[j] = band_shadow(&b[j], &part, 0);
+			mask[r][g] = (vector unsigned char)spu_shuffle(spu_shuffle(top_byte(sh[0]), top_byte(sh[1]), bytes2),
+														   spu_shuffle(top_byte(sh[2]), top_byte(sh[3]), bytes2), halves);
+		}
+	}
+}
+
+static uint32_t band_r0, band_r1;	/* the band's decoded rows */
+
+/* the shadows on the tile's band from row top on, light by light */
+static void band_shadows(const NucleusLightParams *p, const NucleusLight *lights, uint32_t count, uint32_t top,
+						 uint32_t rows, uint32_t x0, uint32_t y0, const vu *in)
+{
+	const NucleusSpotShadow *shadows = (const NucleusSpotShadow *)(lights + p->light_count);
+	const uint32_t end = (top + BAND_ROWS < rows ? top + BAND_ROWS : rows) - 1;
+	uint32_t k, r0 = end + 1, r1 = 0;
+
+	for (k = 0; k < count; k++) {
+		if (tile_spot[k] > 1 && light_r0[k] <= end && light_r1[k] >= top) {
+			r0 = light_r0[k] < r0 ? light_r0[k] : r0;
+			r1 = light_r1[k] > r1 ? light_r1[k] : r1;
+		}
+	}
+	band_r0 = 1;
+	band_r1 = 0;
+	if (r0 > end)
+		return;
+	band_r0 = r0 > top ? r0 - top : 0;
+	band_r1 = (r1 < end ? r1 : end) - top;
+	band_surfaces(p, top, band_r0, band_r1, x0, y0, in);
+	for (k = 0; k < count; k++)
+		if (tile_spot[k] > 1 && light_r0[k] <= end && light_r1[k] >= top)
+			light_shadow(p, lights, &shadows[tile_spot[k] - 2], k, shadow_mask[tile_spot[k] - 2], top);
 }
 
 static int tile_surface;
@@ -998,24 +1135,14 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 		tile_edges(p, x0, y0, rows);
 		for (k = 0; k < n; k++) {
 			const NucleusLight *l = &lights[tile_list[k]];
-			LightV *v = &tile_lights[kept];
 			if (!light_range(p, l, kept, tile_list[k], rows))
 				continue;
-			v->x = spu_splats(l->position[0]);
-			v->y = spu_splats(l->position[1]);
-			v->z = spu_splats(l->position[2]);
-			v->w = spu_splats(l->position[3]);
-			v->r = spu_splats(l->color[0]);
-			v->g = spu_splats(l->color[1]);
-			v->b = spu_splats(l->color[2]);
-			v->a = spu_splats(l->color[3]);
-			v->sx = spu_splats(l->spot[0]);
-			v->sy = spu_splats(l->spot[1]);
-			v->sz = spu_splats(l->spot[2]);
-			v->sw = spu_splats(l->spot[3]);
 			tile_spot[kept] = l->spot[0] != 0.0f || l->spot[1] != 0.0f || l->spot[2] != 0.0f || l->spot[3] != 1.0f;
 			if (tile_list[k] < p->shadow_count)
 				tile_spot[kept] = (uint8_t)(2 + tile_list[k]);
+			if (kept < SPLATTED)
+				splat_light(&tile_lights[kept], l);
+			tile_list[kept] = tile_list[k];
 			kept++;
 		}
 	}
@@ -1064,24 +1191,21 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 		const vf z_far = spu_splats(p->z_far);
 		const vf zero = spu_splats(0.0f);
 
-		if (p->shadow_count) {
-#ifdef NUCLEUS_DEBUG
-			const uint32_t s0 = spu_readch(SPU_RdDec);
-#endif
-			for (k = 0; k < kept; k++)
-				if (tile_spot[k] > 1)
-					light_shadow(p, (const NucleusSpotShadow *)(lights + p->light_count) + (tile_spot[k] - 2), k,
-								 shadow_mask[tile_spot[k] - 2], x0, y0, in);
-			STAT(shadow_ticks += s0 - spu_readch(SPU_RdDec));
-		}
-
 		for (row = 0; row < lrows; row++) {
+			const uint32_t top = row & ~(BAND_ROWS - 1u);
 			const vu *src = in + (half ? 2 * row : row) * (TW / 2);	/* 8 bytes a pixel */
 			vu *dst = out + row * ROW_QUADS;
 			uint32_t m = 0, g0 = rquads, g1 = 0;
 #ifdef NUCLEUS_DEBUG
-			const uint32_t l0 = spu_readch(SPU_RdDec);
+			uint32_t l0;
 #endif
+
+			if (row == top && p->shadow_count) {
+				STAT(l0 = spu_readch(SPU_RdDec));
+				band_shadows(p, lights, kept, top, lrows, x0, y0, in);
+				STAT(shadow_ticks += l0 - spu_readch(SPU_RdDec));
+			}
+			STAT(l0 = spu_readch(SPU_RdDec));
 
 			/* the lights reaching the row, and the quad columns they span, in whole groups */
 			{
@@ -1134,8 +1258,31 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 				const float px_quad = half ? 8.0f : 4.0f;	/* pixels a quad spans */
 				const vf step = spu_mul(spu_splats(px_quad), ndc_scale);
 				vf ndc_x = spu_madd(spu_add(spu_splats((float)x0 + g0 * px_quad), lane), ndc_scale, spu_splats(-1.0f));
+				const int decoded = p->shadow_count && row - top >= band_r0 && row - top <= band_r1;
+				/* the shadows have decoded them */
+				for (q = decoded ? g0 : g1; q < g1; q += GROUP) {
+					const vu *s = src + (half ? 4 : 2) * q;
+					vu lo[GROUP], hi[GROUP];
+					uint32_t j;
+#pragma GCC unroll 4
+					for (j = 0; j < GROUP; j++) {
+						if (half) {
+							half_quad_in(s + 4 * j, &lo[j], &hi[j]);
+						} else {
+							lo[j] = s[2 * j];
+							hi[j] = s[2 * j + 1];
+						}
+					}
+#pragma GCC unroll 4
+					for (j = 0; j < GROUP; j++) {
+						surface_quad(&row_quads[q + j], &surfaces[row - top][q + j]);
+						quad_view(&row_quads[q + j], lo[j], hi[j]);
+						row_none[q + j] = spu_cmpgt(depth_bits(lo[j], hi[j]), spu_splats(H_NONE - 1));
+						row_sums[q + j].r = row_sums[q + j].g = row_sums[q + j].b = row_sums[q + j].a = zero;
+					}
+				}
 				/* GROUP quads at a time (g0, g1 are whole groups), written out: independent chains */
-				for (q = g0; q < g1; q += GROUP) {
+				for (q = decoded ? g1 : g0; q < g1; q += GROUP, ndc_x = spu_madd(spu_splats((float)GROUP), step, ndc_x)) {
 					vu lo[GROUP], hi[GROUP];
 					uint32_t j;
 					if (half) {
@@ -1160,7 +1307,6 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 												 view_y, z_far, inv_p00);
 					for (j = 0; j < GROUP; j++)
 						row_sums[q + j].r = row_sums[q + j].g = row_sums[q + j].b = row_sums[q + j].a = zero;
-					ndc_x = spu_madd(spu_splats((float)GROUP), step, ndc_x);
 				}
 				STAT(row_ticks += r0 - spu_readch(SPU_RdDec));
 			}
@@ -1168,12 +1314,13 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			/* each light over its quads; spot lights through their own copy of the loop */
 			for (k = 0; k < m; k++) {
 				const uint32_t li = row_list[k];
+				const LightV *l = tile_light(lights, li);
 				if (tile_spot[li] > 1)
-					light_groups(&tile_lights[li], light_q0[li], light_q1[li], 1, shadow_mask[tile_spot[li] - 2][row]);
+					light_groups(l, light_q0[li], light_q1[li], 1, shadow_mask[tile_spot[li] - 2][row - top]);
 				else if (tile_spot[li])
-					light_groups(&tile_lights[li], light_q0[li], light_q1[li], 1, 0);
+					light_groups(l, light_q0[li], light_q1[li], 1, 0);
 				else
-					light_groups(&tile_lights[li], light_q0[li], light_q1[li], 0, 0);
+					light_groups(l, light_q0[li], light_q1[li], 0, 0);
 			}
 
 			if (half) {
