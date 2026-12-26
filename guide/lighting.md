@@ -37,8 +37,9 @@ are shaded (`Scene::setSpotMasks`, on by default; for half angles up to 75°). I
   the same pre-pass, lit on the SPUs. The fastest for many lights.
   1. The GPU packs view distance, normal and shininess into one half-float target and copies it
      to main memory.
-  2. The light job lights it in 64x32 tiles: it culls the lights per tile and row by depth range
-     and tile planes, then lights 4 pixels per SIMD instruction.
+  2. The light jobs share out its 64x32 tiles, each taking the next two until none is left. They
+     cull the lights per tile and row by depth range and tile planes, then light 4 pixels per SIMD
+     instruction.
   3. The frame is split: the GPU draws the next frame's G-buffer while the SPUs light this one,
      and never waits for them. Frames reach the screen one frame later.
 
@@ -131,9 +132,10 @@ them over (below). Point lights cast no shadows.
 `Scene::setSpotShadowsOnSpus(renderer, true)`, after `initSpotShadows()` and `initDeferred()`: in
 DeferredSpu the SPUs light with the shadowed spots too. The GPU then draws only their maps, before
 the G-buffer, and copies them into main memory (0.18 ms per map of 512); the light job loads the
-part of a map that half a tile needs and filters it as the GPU does. Objects outside deferred
-lighting keep their forward passes. It takes 1 MB more RSX memory and 2 MB of main memory per map
-of 512.
+part of a map that half a tile needs and filters it as the GPU does. Pixels no farther from the lamp
+than anything in that part are lit without a lookup: most of them, where little stands in the light.
+Objects outside deferred lighting keep their forward passes. It takes 1 MB more RSX memory and 2 MB
+of main memory per map of 512.
 
 `samples/lamplighter` turns it on, for four lamps that each light much of the picture. Its bench,
 six views:
@@ -141,8 +143,11 @@ six views:
 | Four shadowed lamps | Scene, GPU time | Lights, SPU time |
 |---|---|---|
 | as forward passes | 12.0–12.7 ms | 10–16 ms |
-| on the SPUs | 9.2–10.3 ms | 42–56 ms |
-| on the SPUs, half-resolution lights | 9.2–10.3 ms | 20–24 ms |
+| on the SPUs | 9.2–10.3 ms | 38–45 ms |
+| on the SPUs, half-resolution lights | 9.2–10.3 ms | 19–22 ms |
+
+The GPU times are from before the village got its fourth sun shadow map and mixed cascades; the
+scene now takes 10.4–11.7 ms in the two rows on the SPUs.
 
 SPU time is summed over the 5 SPUs, and it is what limits this: once they need longer than the GPU
 has other work, the GPU waits for them. In camera_demo (`--spu-spot-shadows`), with 112 point
@@ -150,11 +155,14 @@ lights and ambient occlusion beside the four spots, it is worth it only from afa
 
 | View | GPU time: forward passes | on the SPUs | SPU time: forward passes | on the SPUs |
 |---|---|---|---|---|
-| field | 7.6 ms | 7.1 ms | 16 ms | 44 ms |
-| row | 9.1 ms | 17.3 ms | 25 ms | 79 ms |
-| fence | 10.2 ms | 20.2 ms | 30 ms | 97 ms |
-| overview | 7.5 ms | 7.5 ms | 25 ms | 36 ms |
-| close | 12.1 ms | 27.5 ms | 38 ms | 130 ms |
+| field | 8.2 ms | 7.7 ms | 16 ms | 38 ms |
+| row | 9.8 ms | 9.5–12.1 ms | 25 ms | 63 ms |
+| fence | 10.7 ms | 15.4 ms | 30 ms | 77 ms |
+| overview | 8.4 ms | 8.4 ms | 25 ms | 34 ms |
+| close | 13.0 ms | 20.3 ms | 39 ms | 98 ms |
+
+(With mixed cascades, which the table under "Measured times" is from before. In the row view the GPU
+waits for the SPUs in some frames.)
 
 So turn it on when a few shadowed lamps fill the picture and the SPUs have time, and watch
 `SceneStats::spuMs` and `gpuLightsMs` (the GPU's wait): up to about 55 ms of light jobs the GPU did

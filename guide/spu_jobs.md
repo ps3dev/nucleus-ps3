@@ -29,6 +29,10 @@ fence.wait();
   SPUs use `nucleus_wait_label()`, `nucleus_write_label()`, `nucleus_atomic_add()` and
   `nucleus_put_wait()` from `spu/nucleus_sync.h`. Use one label per frame in flight: the next
   frame's jobs can finish before the GPU waits for this frame's.
+- Few long jobs do not reach every SPU: an SPU takes two jobs from the queue at once, and up to two
+  more while the last one runs, and keeps them. For jobs that share out their work by a counter
+  (`nucleus_atomic_add()`), as the light jobs do, submit three for each SPU, and let the GPU wait
+  for the finished work, not for the number of finished jobs.
 - A second queue, for a game's own work beside `DeferredSpu`: `queue.init(jobs, config)` shares
   the SPUs of `jobs`. Jobs start in order within a queue, so there they would wait behind the
   light jobs; in a second one they run while those wait for the G-buffer. A queue keeps an SPU
