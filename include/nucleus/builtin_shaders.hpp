@@ -288,6 +288,15 @@ skinned twins.
 */
 ReliefTwin reliefTwin(const ShaderProgram &program);
 
+/*! \brief Finds the fragment program that lights as a program does, but reads one shadow cascade a
+pixel (DirectionalLight::mixCascades off).
+
+\param program A program.
+\return The fragment program, for ShaderProgram::load() with program's own vertex program; nullptr
+for every program but Lit, LitEnv, LitGround and their variants.
+*/
+const void *oneCascadeTwin(const ShaderProgram &program);
+
 /*! \brief Sets a program up with a built-in shader (ShaderProgram::load on the linked-in binaries).
 
 \param program Receives the shader.

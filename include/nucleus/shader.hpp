@@ -156,6 +156,12 @@ public:
 		rsxProgramConst *shadowCascade[4] = {};
 		/*! \brief Fragment program, per frame: from the view distance to how far into cascades 1-3 it is. */
 		rsxProgramConst *shadowSplits = nullptr;
+		/*! \brief Fragment program, per frame: for shaders that read one cascade a pixel, each cascade's
+		change from the one before (shadowStep1 to shadowStep3).
+		*/
+		rsxProgramConst *shadowStep[3] = {};
+		/*! \brief Fragment program, per frame: likewise, the view distances where cascades 1-3 begin. */
+		rsxProgramConst *shadowDistances = nullptr;
 		/*! \brief Fragment program, per frame: how the shadows fade out with the distance. */
 		rsxProgramConst *shadowFade = nullptr;
 

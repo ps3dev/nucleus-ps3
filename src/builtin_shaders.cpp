@@ -17,6 +17,16 @@
 #include "nucleus_lit_env_relief_packed_fpo.h"
 #include "nucleus_lit_ground_fpo.h"
 #include "nucleus_lit_ground_vpo.h"
+#include "nucleus_lit_one_fpo.h"
+#include "nucleus_lit_one_nm_fpo.h"
+#include "nucleus_lit_one_ground_fpo.h"
+#include "nucleus_lit_one_env_fpo.h"
+#include "nucleus_lit_one_env_nm_fpo.h"
+#include "nucleus_lit_one_env_ground_fpo.h"
+#include "nucleus_lit_one_relief_fpo.h"
+#include "nucleus_lit_one_relief_packed_fpo.h"
+#include "nucleus_lit_one_env_relief_fpo.h"
+#include "nucleus_lit_one_env_relief_packed_fpo.h"
 #include "nucleus_lit_point_ground_fpo.h"
 #include "nucleus_lit_relief_fpo.h"
 #include "nucleus_lit_relief_packed_fpo.h"
@@ -251,6 +261,29 @@ ReliefTwin reliefTwin(const ShaderProgram &program)
 	if (fp == nucleus_lit_spot_fpo || fp == nucleus_lit_spot_nm_fpo)
 		return ReliefTwin::LitSpot;
 	return ReliefTwin::None;
+}
+
+const void *oneCascadeTwin(const ShaderProgram &program)
+{
+	static const struct {
+		const void *mixed, *one;
+	} kTwins[] = {
+		{ nucleus_lit_fpo, nucleus_lit_one_fpo },
+		{ nucleus_lit_nm_fpo, nucleus_lit_one_nm_fpo },
+		{ nucleus_lit_ground_fpo, nucleus_lit_one_ground_fpo },
+		{ nucleus_lit_env_fpo, nucleus_lit_one_env_fpo },
+		{ nucleus_lit_env_nm_fpo, nucleus_lit_one_env_nm_fpo },
+		{ nucleus_lit_env_ground_fpo, nucleus_lit_one_env_ground_fpo },
+		{ nucleus_lit_relief_fpo, nucleus_lit_one_relief_fpo },
+		{ nucleus_lit_relief_packed_fpo, nucleus_lit_one_relief_packed_fpo },
+		{ nucleus_lit_env_relief_fpo, nucleus_lit_one_env_relief_fpo },
+		{ nucleus_lit_env_relief_packed_fpo, nucleus_lit_one_env_relief_packed_fpo },
+	};
+	const void *fp = program.fragmentProgram();
+	for (const auto &t : kTwins)
+		if (fp == t.mixed)
+			return t.one;
+	return nullptr;
 }
 
 } // namespace BuiltinShaders

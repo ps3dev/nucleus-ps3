@@ -1,0 +1,5 @@
+// nucleus_lit_relief_packed.fcg with one shadow cascade a pixel (DirectionalLight::mixCascades off).
+#define NUCLEUS_ONE_CASCADE
+#define NUCLEUS_GBUFFER_PACKED
+#define NUCLEUS_GBUFFER_NORMAL
+#include "nucleus_lit.fcg"

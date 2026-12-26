@@ -425,6 +425,9 @@ void Scene::release()
 	free(draws_);
 	free(casters_);
 	free(palette_);
+	for (u32 i = 0; i < oneCascadeCount_; ++i)
+		oneCascade_[i].program.release();
+	oneCascadeCount_ = 0;
 	white_.release();
 	black_.release();
 	flat_.release();
@@ -1644,7 +1647,10 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 	memset(f.shadowZ, 0, sizeof(f.shadowZ));
 	memset(f.shadowCascade, 0, sizeof(f.shadowCascade));
 	memset(f.shadowSplits, 0, sizeof(f.shadowSplits));
+	memset(f.shadowStep, 0, sizeof(f.shadowStep));
+	memset(f.shadowDistances, 0, sizeof(f.shadowDistances));
 	memset(f.shadowFade, 0, sizeof(f.shadowFade));
+	mixFrame_ = false;
 	const DirectionalLight &d = lighting_.directional;
 	if (!shadows_.ready || !d.enabled || !d.castShadows || lengthSqr(d.direction) < 1e-12f)
 		return false;
@@ -1655,6 +1661,9 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 	const f32 n = camera.zNear();
 	const f32 dist = std::min(camera.zFar(), std::max(d.shadowDistance, n * 2.0f));
 	const u32 count = shadows_.cascades;
+	mixFrame_ = d.mixCascades && count > 1;
+	// Without: a line, for shaders that mix all the same (a game's own).
+	const f32 mix = mixFrame_ ? kShadowMix : 0.001f;
 	const f32 lambda = std::min(1.0f, std::max(0.0f, d.shadowSplit));
 	f32 split[kMaxShadowCascades + 1];
 	split[0] = n;
@@ -1673,7 +1682,7 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 	f32 minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
 	for (u32 i = 0; i < count; ++i) {
 		f32 c, r;
-		sliceSphere(i ? split[i] * (1.0f - kShadowMix) : split[i], split[i + 1], spread, c, r);
+		sliceSphere(i ? split[i] * (1.0f - mix) : split[i], split[i + 1], spread, c, r);
 		const Point3 centre((invView * Point3(0.0f, 0.0f, -c)).getXYZ());
 		const Vector4 lc = lightView * centre;
 		const f32 texel = 2.0f * r / static_cast<f32>(shadows_.size);
@@ -1718,11 +1727,15 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 			const u32 step = j == 3 ? 1 : 2;
 			all[i][j] = cur[j];
 			f.shadowCascade[i][j] = i < step ? cur[j] : cur[j] - all[i - step][j];
+			if (i)
+				f.shadowStep[i - 1][j] = cur[j] - all[i - 1][j];
 		}
 	}
-	for (u32 i = 0; i < 3; ++i)
-		f.shadowSplits[i] = i + 1 < count ? 1.0f / (kShadowMix * split[i + 1]) : 0.0f;
-	f.shadowSplits[3] = 1.0f - 1.0f / kShadowMix;
+	for (u32 i = 0; i < 3; ++i) {
+		f.shadowSplits[i] = i + 1 < count ? 1.0f / (mix * split[i + 1]) : 0.0f;
+		f.shadowDistances[i] = i + 1 < count ? split[i + 1] : 1e30f;
+	}
+	f.shadowSplits[3] = 1.0f - 1.0f / mix;
 	// 1 up to 90 % of the distance, 0 at it.
 	f.shadowFade[0] = -10.0f / dist;
 	f.shadowFade[1] = 10.0f;
@@ -2029,6 +2042,9 @@ void Scene::uploadLights(gcmContextData *ctx, const ShaderProgram &shader) const
 	for (u32 i = 0; i < kMaxShadowCascades; ++i)
 		shader.setFragmentConst(ctx, p.shadowCascade[i], f.shadowCascade[i]);
 	shader.setFragmentConst(ctx, p.shadowSplits, f.shadowSplits);
+	for (u32 i = 0; i < kMaxShadowCascades - 1; ++i)
+		shader.setFragmentConst(ctx, p.shadowStep[i], f.shadowStep[i]);
+	shader.setFragmentConst(ctx, p.shadowDistances, f.shadowDistances);
 	shader.setFragmentConst(ctx, p.shadowFade, f.shadowFade);
 }
 
@@ -2116,8 +2132,9 @@ void Scene::drawQueue(Renderer &renderer, const Camera &camera, bool blended)
 		if ((draws_[i].layer == LayerBlended) != blended)
 			continue;
 		const Material &mat = *draws_[i].node->material_;
-		ShaderProgram *const own = baseShader(mat);
-		ShaderProgram *shader = draws_[i].relief ? reliefShader(own, draws_[i]) : own;
+		ShaderProgram *const material = baseShader(mat);
+		ShaderProgram *const own = sunShader(material);
+		ShaderProgram *shader = draws_[i].relief ? sunShader(reliefShader(material, draws_[i])) : own;
 
 		if (mat.blend != state.blend) {
 			applyBlend(ctx, mat.blend);
@@ -2175,7 +2192,7 @@ void Scene::drawParticles(Renderer &renderer, MaterialState &state, const Matrix
 	for (u32 i = 0; i < particleCount_; ++i) {
 		const ParticleSystem &ps = *particles_[i];
 		const Material *mat = ps.material();
-		ShaderProgram *shader = mat ? baseShader(*mat) : nullptr;
+		ShaderProgram *shader = mat ? sunShader(baseShader(*mat)) : nullptr;
 		if (!shader || !shader->valid())
 			continue;
 		if (mat->blend != state.blend) {
@@ -2492,6 +2509,32 @@ ShaderProgram *Scene::reliefShader(ShaderProgram *shader, const DrawItem &item)
 		break;
 	}
 	return twin && twin->valid() ? twin : shader;
+}
+
+// The shader that looks up one shadow cascade a pixel instead, in frames that mix none (without
+// sun shadows too); shader itself when it is not one of the built-in Lit shaders.
+ShaderProgram *Scene::sunShader(ShaderProgram *shader)
+{
+	if (mixFrame_ || !shader || !shader->valid())
+		return shader;
+	const void *fragment = BuiltinShaders::oneCascadeTwin(*shader), *vertex = shader->vertexProgram();
+	if (!fragment)
+		return shader;
+	u32 i = 0;
+	while (i < oneCascadeCount_ && (oneCascade_[i].vertex != vertex || oneCascade_[i].fragment != fragment))
+		++i;
+	if (i == kMaxOneCascade)
+		return shader;
+	OneCascade &twin = oneCascade_[i];
+	if (i == oneCascadeCount_) {
+		++oneCascadeCount_;
+		twin.vertex = vertex;
+		twin.fragment = fragment;
+		const Result r = twin.program.load("lit_one", vertex, fragment);
+		if (!ok(r))	// drawn with its own from now on: right, but slower
+			printf("nucleus: shader for one shadow cascade not loaded: %s\n", resultString(r));
+	}
+	return twin.program.valid() ? &twin.program : shader;
 }
 
 bool Scene::addDecal(const Decal *decal)

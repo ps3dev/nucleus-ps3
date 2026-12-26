@@ -1,0 +1,4 @@
+// nucleus_lit_ground.fcg with one shadow cascade a pixel (DirectionalLight::mixCascades off).
+#define NUCLEUS_ONE_CASCADE
+#define NUCLEUS_GROUND
+#include "nucleus_lit.fcg"

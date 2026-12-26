@@ -181,6 +181,10 @@ Result ShaderProgram::finishSetup()
 	standard_.shadowCascade[2] = fragmentConst("shadowCascade2");
 	standard_.shadowCascade[3] = fragmentConst("shadowCascade3");
 	standard_.shadowSplits = fragmentConst("shadowSplits");
+	standard_.shadowStep[0] = fragmentConst("shadowStep1");
+	standard_.shadowStep[1] = fragmentConst("shadowStep2");
+	standard_.shadowStep[2] = fragmentConst("shadowStep3");
+	standard_.shadowDistances = fragmentConst("shadowDistances");
 	standard_.shadowFade = fragmentConst("shadowFade");
 	standard_.shadowMap = textureUnit("shadowMap");
 	standard_.spotShadow[0] = vertexConst("spotShadowX");

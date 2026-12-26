@@ -104,7 +104,9 @@ then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
   split (0 even, 1 logarithmic, 0.75 by default).
 - Over the last fifth of the distance before a split the two cascades' shadows are mixed, so that
   no line runs along with the camera where one takes over from the other. It reads both maps for
-  every pixel, 0.5 to 1.2 ms in camera_demo's views.
+  every pixel: 0.6 to 1.2 ms in camera_demo's views. `directional.mixCascades = false` saves that,
+  where the line does not show or matters less; the Scene then draws the built-in shaders in versions
+  that read one map. It does so by itself with a single cascade and without sun shadows.
 - The farther cascades are coarser, up to some 8 pixels a texel where one starts. 4 cascades and a
   `shadowSplit` of 0.5 bring that down to 4 or 5: 4 MB and 0.5 ms more in lamplighter.
 - Cascades move in whole texels, so shadow edges keep still while the camera moves. Receivers

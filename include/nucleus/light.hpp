@@ -47,6 +47,15 @@ struct DirectionalLight {
 	coarser far away).
 	*/
 	f32 shadowSplit = 0.75f;
+
+	/*! \brief Whether two cascades' shadows are mixed where one takes over from the other.
+
+	Without, their border can be seen: a line across the shadows that runs along with the camera. It
+	costs a second lookup for every lit pixel; off, the Scene draws the built-in Lit shaders and
+	their variants with twins that look up one cascade. It does so by itself with a single cascade
+	and without shadows. Shaders of a game's own that mix them cost the same either way.
+	*/
+	bool mixCascades = true;
 };
 
 /*! \brief Light radiating from a point, fading to exactly zero at its range; with spotAngle, a spot

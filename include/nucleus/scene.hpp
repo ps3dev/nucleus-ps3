@@ -674,6 +674,10 @@ private:
 		f32 shadowX[4], shadowY[4], shadowZ[4];
 		f32 shadowCascade[kMaxShadowCascades][4];
 		f32 shadowSplits[4];
+		// For shaders reading one cascade a pixel: each one's change from the one before, laid out as
+		// the first's shadowCascade; the view distances where cascades 1-3 begin.
+		f32 shadowStep[kMaxShadowCascades - 1][4];
+		f32 shadowDistances[4];
 		f32 shadowFade[4];
 	};
 	// Shadows (initShadows): the map, the shaders drawing into it (Unlit: its alpha for the
@@ -710,6 +714,17 @@ private:
 	SpotShadows spotShadows_;
 	s8 spotShadowSlot_[kMaxPointLights];	// this frame: the light's map, -1 none
 	bool shadowFrame_ = false;	// this frame draws the shadow map
+	bool mixFrame_ = false;		// ... and its cascades are mixed
+	// The built-in Lit shaders that read one cascade a pixel, loaded when first needed: a vertex and
+	// a fragment program's. In frames without mixing they are drawn with instead (sunShader()).
+	struct OneCascade {
+		const void *vertex = nullptr, *fragment = nullptr;
+		ShaderProgram program;	// not valid: could not be loaded
+	};
+	static constexpr u32 kMaxOneCascade = 18;	// 10 fragment programs, 8 of them also skinned
+	OneCascade oneCascade_[kMaxOneCascade];
+	u32 oneCascadeCount_ = 0;
+	ShaderProgram *sunShader(ShaderProgram *shader);
 	DrawItem *casters_ = nullptr;	// [maxDraws_]: the shadow map's draws
 	u32 casterCount_ = 0;
 

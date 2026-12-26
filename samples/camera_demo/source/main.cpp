@@ -42,6 +42,8 @@
 //   --dxt: the colour textures (floor, grid, fence) DXT-compressed as they are created.
 //   --no-spots: without the spot lights (for comparing with builds before them).
 //   --no-spot-shadows: the spot lights without their shadows.
+//   --no-cascade-mix: the sun's shadow cascades meet at a line instead of being mixed
+//   (DirectionalLight::mixCascades, for comparing).
 //   --no-spot-masks: the spots' forward passes over whole objects, not only inside the cone
 //   (Scene::setSpotMasks, for comparing).
 //   --spot-maps <n>: spot shadow maps (1-8, default 4): with fewer, the spots largest on screen
@@ -180,6 +182,7 @@ public:
 	void setBenchDump() { benchDump_ = true; }
 	void setNoSpots() { noSpots_ = true; }
 	void setNoSpotShadows() { noSpotShadows_ = true; }
+	void setNoCascadeMix() { noCascadeMix_ = true; }
 	void setNoSpotMasks() { scene_.setSpotMasks(false); }
 	void setSpuSpotShadows() { spuSpotShadows_ = true; }
 	void setHalfResLights() { scene_.setHalfResolutionLights(true); }
@@ -555,6 +558,7 @@ protected:
 			initAudio();	// without it the demo runs silent
 		scene_.lighting().directional.castShadows = true;
 		scene_.lighting().directional.shadowDistance = 40.0f;
+		scene_.lighting().directional.mixCascades = !noCascadeMix_;
 
 		floorMat_.shader = &lit_;
 		floorMat_.diffuse = Color(0.5f, 0.52f, 0.55f);
@@ -1762,6 +1766,7 @@ private:
 	const char *benchOnly_ = nullptr;
 	bool benchDump_ = false;	// --bench-dump
 	bool noSpotShadows_ = false;
+	bool noCascadeMix_ = false;
 	bool spuSpotShadows_ = false;
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
@@ -1838,6 +1843,8 @@ int main(int argc, const char **argv)
 			demo.setSpuSpotShadows();
 		else if (strcmp(argv[i], "--half-lights") == 0)
 			demo.setHalfResLights();
+		else if (strcmp(argv[i], "--no-cascade-mix") == 0)
+			demo.setNoCascadeMix();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
 		else if (strcmp(argv[i], "--mlaa") == 0)
