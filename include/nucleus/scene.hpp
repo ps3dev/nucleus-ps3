@@ -667,9 +667,10 @@ private:
 		f32 dirColor[4];
 		f32 deferredParams[4];	// P00, P11, (P22 - 1) / 2, P23 / 2
 		// Shadows (zero without, shaders/nucleus_lit.fcg): view space -> light space x /
-		// cascades, y (texture orientation) and depth; the first cascade's scale, atlas offset
-		// x, y and normal offset, then each cascade's change from the one before; the split
-		// distances; the distance fade.
+		// cascades, y (texture orientation) and depth; the first two cascades' scale and atlas
+		// offset x, y, then the change to the third and fourth, in w the first one's normal offset
+		// and each one's change from the one before; view distance -> how far into cascades 1-3;
+		// the distance fade.
 		f32 shadowX[4], shadowY[4], shadowZ[4];
 		f32 shadowCascade[kMaxShadowCascades][4];
 		f32 shadowSplits[4];

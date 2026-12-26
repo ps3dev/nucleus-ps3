@@ -54,6 +54,8 @@ constexpr u32 kGpuMarkDecals = 15;	// the decals drawn
 // Against surfaces shadowing themselves: the receivers look up their position moved along the
 // normal by this many texels of their cascade, the casters draw with slope-scaled polygon offset.
 constexpr f32 kShadowNormalOffset = 1.5f;
+// Shadow cascades mix over this part of the distance before a split (nucleus_lit.fcg).
+constexpr f32 kShadowMix = 0.2f;
 constexpr f32 kShadowSlope = 1.5f;
 constexpr f32 kShadowUnits = 4.0f;
 
@@ -1660,7 +1662,7 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 	f32 minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
 	for (u32 i = 0; i < count; ++i) {
 		f32 c, r;
-		sliceSphere(split[i], split[i + 1], spread, c, r);
+		sliceSphere(i ? split[i] * (1.0f - kShadowMix) : split[i], split[i + 1], spread, c, r);
 		const Point3 centre((invView * Point3(0.0f, 0.0f, -c)).getXYZ());
 		const Vector4 lc = lightView * centre;
 		const f32 texel = 2.0f * r / static_cast<f32>(shadows_.size);
@@ -1692,21 +1694,24 @@ bool Scene::prepareShadows(const Camera &camera, const Matrix4 &view)
 		f.shadowZ[c] = (-col.getZ() - (c == 3 ? nearest : 0.0f)) / range;
 	}
 	// Cascade i, its map at x = i / count in the atlas: u = (i + (x - (cx - r)) / 2r) / count,
-	// v = (-y + (cy + r)) / 2r; the normal offset in view units. Constants 1-3 hold the change
-	// from the cascade before, so the shader adds those it has passed.
-	f32 prev[4] = {};
+	// v = (-y + (cy + r)) / 2r; the normal offset in view units. The shader reads cascade 0 or
+	// 2 and 1 or 3: constants 2 and 3 hold the change from two cascades before, of the normal offset
+	// from the one before.
+	f32 all[kMaxShadowCascades][4];
 	for (u32 i = 0; i < kMaxShadowCascades; ++i) {
 		const u32 k = std::min(i, count - 1);
 		const f32 scale = 0.5f / cr[k];
 		const f32 cur[4] = { scale, (static_cast<f32>(k) + (cr[k] - cx[k]) * scale) * inv, (cy[k] + cr[k]) * scale,
 							 kShadowNormalOffset * 2.0f * cr[k] / static_cast<f32>(shadows_.size) };
 		for (u32 j = 0; j < 4; ++j) {
-			f.shadowCascade[i][j] = cur[j] - prev[j];
-			prev[j] = cur[j];
+			const u32 step = j == 3 ? 1 : 2;
+			all[i][j] = cur[j];
+			f.shadowCascade[i][j] = i < step ? cur[j] : cur[j] - all[i - step][j];
 		}
 	}
 	for (u32 i = 0; i < 3; ++i)
-		f.shadowSplits[i] = i + 1 < count ? split[i + 1] : 1e30f;
+		f.shadowSplits[i] = i + 1 < count ? 1.0f / (kShadowMix * split[i + 1]) : 0.0f;
+	f.shadowSplits[3] = 1.0f - 1.0f / kShadowMix;
 	// 1 up to 90 % of the distance, 0 at it.
 	f.shadowFade[0] = -10.0f / dist;
 	f.shadowFade[1] = 10.0f;

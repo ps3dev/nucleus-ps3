@@ -154,7 +154,7 @@ public:
 		rsxProgramConst *shadowZ = nullptr;	/*!< \brief As shadowX: the row for the light's depth. */
 		/*! \brief Fragment program, per frame: the shadow cascades' scales and places in the map. */
 		rsxProgramConst *shadowCascade[4] = {};
-		/*! \brief Fragment program, per frame: the distances at which the cascades change. */
+		/*! \brief Fragment program, per frame: from the view distance to how far into cascades 1-3 it is. */
 		rsxProgramConst *shadowSplits = nullptr;
 		/*! \brief Fragment program, per frame: how the shadows fade out with the distance. */
 		rsxProgramConst *shadowFade = nullptr;

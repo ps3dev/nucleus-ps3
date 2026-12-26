@@ -101,6 +101,11 @@ then `directional.castShadows`): cascaded shadow maps, in every lighting mode.
 - The maps cover the view up to `directional.shadowDistance` (40 by default) and fade out over
   its last tenth. It is split into up to 4 cascades, near ones sharper; `shadowSplit` sets the
   split (0 even, 1 logarithmic, 0.75 by default).
+- Over the last fifth of the distance before a split the two cascades' shadows are mixed, so that
+  no line runs along with the camera where one takes over from the other. It reads both maps for
+  every pixel, 0.5 to 1.2 ms in camera_demo's views.
+- The farther cascades are coarser, up to some 8 pixels a texel where one starts. 4 cascades and a
+  `shadowSplit` of 0.5 bring that down to 4 or 5: 4 MB and 0.5 ms more in lamplighter.
 - Cascades move in whole texels, so shadow edges keep still while the camera moves. Receivers
   look up the map 1.5 texels along their normal: no acne, and shadows still touch their casters.
 - Casters: opaque and alpha-tested objects with `castShadows` (with their holes). Turn it off

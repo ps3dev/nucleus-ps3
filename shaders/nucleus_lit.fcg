@@ -14,11 +14,12 @@
 //
 // Shadows of the directional light, patched once per frame. shadowX, shadowY, shadowZ: the rows
 // from view space into light space: x (divided by the number of cascades: the maps lie side by
-// side in shadowMap), y in the maps' orientation, z the maps' depth. The cascade is picked by
-// view distance against shadowSplits.xyz: shadowCascade0 is the first cascade's scale, x and y
-// offset (into the atlas) and normal offset (view units, against surfaces shadowing
-// themselves); shadowCascade1-3 are each the change to the next. shadowFade: distance fade,
-// saturate(d * x + y). tex2Dproj on the depth texture compares: 1 lit, 0 in shadow. Without
+// side in shadowMap), y in the maps' orientation, z the maps' depth. The view distance d
+// tells how far into cascades 1-3 a pixel is: saturate(d * shadowSplits.xyz + w); before a split two
+// cascades are mixed. shadowCascade0 and 1 are the first two cascades' scale, x and y offset (into
+// the atlas), shadowCascade2 and 3 the change from them to cascades 2 and 3; w: the first
+// cascade's normal offset (view units, against surfaces shadowing themselves), then each one's
+// change to the next. shadowFade: distance fade, saturate(d * x + y). tex2Dproj on the depth texture compares: 1 lit, 0 in shadow. Without
 // shadows all of it is zero and shadowMap is a white texture: 1.
 // NUCLEUS_ENV (nucleus_lit_env.fcg, Scene::setEnvironment): ambient light from the sky and the
 // environment's reflection. ambientColor is then the mean of the light from above and from below,
@@ -102,18 +103,25 @@ void main(float3 viewPos : TEXCOORD0,
 	float4 k = lit(dot(n, dirLightDirection.xyz), dot(n, h), shininess);
 
 	float d = -viewPos.z;
-	float3 past = step(shadowSplits.xyz, float3(d, d, d));	// beyond splits 1, 2, 3
-	float4 c = shadowCascade0 + past.x * shadowCascade1 + past.y * shadowCascade2 + past.z * shadowCascade3;
+	// How far into cascades 1, 2, 3, rising from 0 to 1 before each split. One lookup reads cascade
+	// 0 or 2, the other 1 or 3, each changing over while it has no weight.
+	float3 into = saturate(d * shadowSplits.xyz + shadowSplits.w);
+	float2 later = ceil(into.yz);
+	float3 ce = shadowCascade0.xyz + later.x * shadowCascade2.xyz;
+	float3 co = shadowCascade1.xyz + later.y * shadowCascade3.xyz;
+	float offset = shadowCascade0.w + dot(into, float3(shadowCascade1.w, shadowCascade2.w, shadowCascade3.w));
 #if defined(NUCLEUS_GBUFFER_NORMAL)
-	float4 p = float4(viewPos + normalize(normal) * c.w, 1.0f);
+	float4 p = float4(viewPos + normalize(normal) * offset, 1.0f);
 #elif defined(NUCLEUS_NORMAL_MAP)
-	float4 p = float4(viewPos + normal * c.w, 1.0f);
+	float4 p = float4(viewPos + normal * offset, 1.0f);
 #else
-	float4 p = float4(viewPos + n * c.w, 1.0f);
+	float4 p = float4(viewPos + n * offset, 1.0f);
 #endif
 	float4 s = float4(dot(shadowX, p), dot(shadowY, p), dot(shadowZ, p), 1.0f);
-	s.xy = s.xy * c.x + c.yz;
-	k.yz *= lerp(1.0f, tex2Dproj(shadowMap, s).x, saturate(d * shadowFade.x + shadowFade.y));
+	float4 so = float4(s.xy * co.x + co.yz, s.zw);
+	s.xy = s.xy * ce.x + ce.yz;
+	float sun = lerp(tex2Dproj(shadowMap, s).x, tex2Dproj(shadowMap, so).x, dot(into, float3(1.0f, -1.0f, 1.0f)));
+	k.yz *= lerp(1.0f, sun, saturate(d * shadowFade.x + shadowFade.y));
 
 	float4 points = tex2Dproj(lightBuffer, screen);	// halved
 	half2 ao = h4tex2Dproj(aoBuffer, screen).xy;
