@@ -1392,7 +1392,9 @@ bool writeFile(const char *prefix, const char *name, const void *data, u32 bytes
 		printf("nucleus: cannot write %s\n", path);
 		return false;
 	}
-	// In pieces: under ps3run single large writes to the host break off.
+	// In pieces: under ps3run single large writes to the host break off. The buffer sets the size of one
+	// request; the default of 512 bytes takes over ten times as long.
+	setvbuf(f, nullptr, _IOFBF, 32 * 1024);
 	constexpr u32 kPiece = 64 * 1024;
 	u32 done = 0;
 	while (done < bytes) {

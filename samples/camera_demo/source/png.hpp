@@ -83,12 +83,14 @@ inline u8 *encode(const u8 *pixels, u32 w, u32 h, u32 &size)
 	return file;
 }
 
-// To the file, in pieces: under ps3run single large writes to the host break off.
+// To the file, in pieces: under ps3run single large writes to the host break off. The buffer sets the
+// size of one request; the default of 512 bytes takes over ten times as long.
 inline bool writeFile(const char *path, const u8 *data, u32 size)
 {
 	FILE *f = fopen(path, "wb");
 	if (!f)
 		return false;
+	setvbuf(f, nullptr, _IOFBF, 32 * 1024);
 	bool good = true;
 	for (u32 done = 0; done < size && good;) {
 		const u32 piece = std::min<u32>(64 * 1024, size - done);
