@@ -83,9 +83,11 @@ void main(float3 position : POSITION,
 #ifdef NUCLEUS_SPOT
 	oLightSpot = lightSpot;
 	// The spot shadow map's coordinate (projective), from the position moved along the normal
-	// by about a texel at its distance from the light.
-	float4 q = float4(oViewPos + normalize(oNormal) * (length(lightPosition.xyz - oViewPos) * spotShadowParams.x),
-					  1.0f);
+	// by about a texel at its distance from the light: at most the light's range, or the far
+	// corners of large triangles would move what the light reaches much too far.
+	float3 toLight = lightPosition.xyz - oViewPos;
+	float distance = sqrt(min(dot(toLight, toLight), 1.0f / lightPosition.w));
+	float4 q = float4(oViewPos + normalize(oNormal) * (distance * spotShadowParams.x), 1.0f);
 	oShadow = float4(dot(spotShadowX, q), dot(spotShadowY, q), dot(spotShadowZ, q), dot(spotShadowW, q));
 #endif
 #ifdef NUCLEUS_GROUND
