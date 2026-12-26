@@ -17,7 +17,6 @@
 #include <nucleus/math.hpp>
 #include <nucleus/result.hpp>
 
-struct NucleusLight;
 struct NucleusLightCounters;
 struct NucleusLabelReport;
 
@@ -331,7 +330,7 @@ public:
 	Each frame the shadow-casting spot lights in view that cover the most of the screen get a map
 	(the others are drawn unshadowed). Shaders that declare spotShadowMap (the built-in LitSpot
 	family) receive the shadows; Deferred's light pass too, while DeferredSpu draws shadowed spots
-	as forward passes.
+	as forward passes, or on the SPUs with setSpotShadowsOnSpus().
 
 	\param renderer The renderer; it must be initialized.
 	\param size A map's width and height; size * maps at most 4096.
@@ -344,11 +343,12 @@ public:
 	/*! \brief Returns whether initSpotShadows() succeeded. */
 	bool spotShadowsReady() const { return spotShadows_.ready; }
 
-	/*! \brief DeferredSpu: gives the SPUs copies of the spot shadow maps.
+	/*! \brief DeferredSpu: the SPUs light with the shadowed spot lights too, shadows included.
 
-	The maps are drawn before the G-buffer and copied into main memory. Takes, per map of
-	initSpotShadows(), size x size x 4 bytes more RSX memory and twice that in main memory; they are
-	kept when it is turned off again.
+	A shadowed spot then costs the GPU no forward pass over all it reaches, only its map and a copy
+	of it into main memory (0.18 ms at 512), and the SPUs more time. Objects outside deferred
+	lighting keep their forward passes. Takes, per map of initSpotShadows(), size x size x 4 bytes
+	more RSX memory and twice that in main memory; they are kept when it is turned off again.
 
 	\param renderer The renderer.
 	\param on Off by default.
@@ -356,7 +356,7 @@ public:
 	an error of the textures.
 	*/
 	Result setSpotShadowsOnSpus(Renderer &renderer, bool on);
-	/*! \brief Returns whether the SPUs get the spot shadow maps. */
+	/*! \brief Returns whether the SPUs draw the spot lights' shadows. */
 	bool spotShadowsOnSpus() const { return spotShadows_.onSpus; }
 	/*! \brief Returns whether initDeferred() prepared LightingMode::DeferredSpu too. */
 	bool deferredSpuReady() const { return deferred_.spuReady; }
@@ -838,7 +838,7 @@ private:
 		SpuFence fences[kLightSets];
 		void *spuMemory = nullptr;
 		SpuJob *lightJobs = nullptr;					// [kLightSets][jobsPerFrame]
-		struct ::NucleusLight *lightLists = nullptr;	// [kLightSets][NUCLEUS_LIGHT_MAX]
+		u8 *lightLists = nullptr;	// [kLightSets][kLightListBytes]
 		struct ::NucleusLightCounters *counters = nullptr;	// [kLightSets]
 		struct ::NucleusLabelReport *gateReports = nullptr;	// [kLightSets]
 		u32 tilesX = 0;

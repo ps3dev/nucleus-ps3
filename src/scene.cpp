@@ -67,6 +67,9 @@ constexpr u32 kLabelLightsDone = Renderer::kEngineLabelFirst + 1;	// + light buf
 // The light and AO jobs' queue groups, one per frame in flight: a label job in the group waits for
 // kLabelGBufferReady, then a barrier, then the jobs. So one SPU waits, not all of them.
 constexpr u32 kGroupLights = 5;		// + frameIndex % kLightSets
+// A frame's input for the light jobs: the lights, then the shadow maps of the first ones.
+constexpr u32 kLightListBytes = NUCLEUS_LIGHT_MAX * sizeof(NucleusLight) +
+									NUCLEUS_LIGHT_SHADOWS * sizeof(NucleusSpotShadow);
 constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
 // An AO job's scratch, at most (its band's rows follow): a job has MARS_JOB_LS_MAX (232.5 KB) for
 // its program (11 KB), scratch and stack (8 KB). Fewer, taller bands load and shade fewer margin
@@ -743,7 +746,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	// Deferred: the light pass reads the spot shadow maps, so they come first (their time counts
 	// into the G-buffer's). Otherwise only the forward passes read them, after the base pass
 	// (DeferredSpu: shadowed spots are forward passes; adding them into the SPUs' light buffer in
-	// main memory was slower), unless the SPUs get copies.
+	// main memory was slower), unless the SPUs light with them, from copies.
 	spotShadows_.copied = spotShadows_.onSpus && spuFrame_ && !spuLightsOnGpu() && spotShadows_.count;
 	const bool spotMapsFirst = deferredFrame_ && spotShadows_.count && (!spuFrame_ || spotShadows_.copied);
 	if (spotMapsFirst)
@@ -934,7 +937,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 		constexpr u32 kSets = Deferred::kLightSets;
 		const u32 jobCount = kSets * (d.jobsPerFrame + d.aoJobsPerFrame + 1);
 		const u32 jobBytes = jobCount * sizeof(SpuJob);
-		const u32 listBytes = kSets * NUCLEUS_LIGHT_MAX * sizeof(NucleusLight);
+		const u32 listBytes = kSets * kLightListBytes;
 		d.spuMemory = memalign(128, jobBytes + listBytes +
 								kSets * (sizeof(NucleusLightCounters) + sizeof(NucleusLabelReport)));
 		if (!d.spuMemory) {
@@ -946,7 +949,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 				new (&d.lightJobs[i]) SpuJob();
 			d.aoJobs = d.lightJobs + kSets * d.jobsPerFrame;
 			d.gateJobs = d.aoJobs + kSets * d.aoJobsPerFrame;
-			d.lightLists = reinterpret_cast<NucleusLight *>(p + jobBytes);
+			d.lightLists = p + jobBytes;
 			d.counters = reinterpret_cast<NucleusLightCounters *>(p + jobBytes + listBytes);
 			memset(d.counters, 0, kSets * sizeof(NucleusLightCounters));
 			d.gateReports = reinterpret_cast<NucleusLabelReport *>(d.counters + kSets);
@@ -1192,20 +1195,45 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	const Matrix4 projection = camera.projection();
 
 	// The frame's lights in view space, as the light pass takes them.
-	NucleusLight *list = d.lightLists + set * NUCLEUS_LIGHT_MAX;
-	u32 count = 0;
+	NucleusLight *list = reinterpret_cast<NucleusLight *>(d.lightLists + set * kLightListBytes);
+	u32 count = 0, shadowed = 0;
 	static_assert(kMaxPointLights <= NUCLEUS_LIGHT_MAX, "the light job takes every point light");
-	for (u32 li = 0; li < kMaxPointLights; ++li) {
-		const PointLight &light = lighting_.points[li];
-		ViewLight v;
-		if (spotShadowSlot_[li] >= 0 || !viewLight(light, view, frustum, v))
-			continue;	// shadowed spots: forward passes
-		NucleusLight &l = list[count++];
-		memcpy(l.position, v.position, sizeof(l.position));
-		memcpy(l.spot, v.spot, sizeof(l.spot));
-		setColor(l.color, light.color, light.intensity * 0.5f);
-		l.color[3] = (l.color[0] + l.color[1] + l.color[2]) * (1.0f / 3.0f);
+	static_assert(kMaxSpotShadows <= NUCLEUS_LIGHT_SHADOWS, "the light job takes every spot shadow map");
+	const SpotShadows &s = spotShadows_;
+	NucleusSpotShadow shadows[kMaxSpotShadows];
+	// The shadowed spots first, if the SPUs have their maps (else they are forward passes).
+	for (u32 pass = s.copied ? 0 : 1; pass < 2; ++pass) {
+		for (u32 li = 0; li < kMaxPointLights; ++li) {
+			const PointLight &light = lighting_.points[li];
+			const s32 slot = spotShadowSlot_[li];
+			ViewLight v;
+			if ((slot >= 0) != (pass == 0) || !viewLight(light, view, frustum, v))
+				continue;
+			NucleusLight &l = list[count++];
+			memcpy(l.position, v.position, sizeof(l.position));
+			memcpy(l.spot, v.spot, sizeof(l.spot));
+			setColor(l.color, light.color, light.intensity * 0.5f);
+			l.color[3] = (l.color[0] + l.color[1] + l.color[2]) * (1.0f / 3.0f);
+			if (slot < 0)
+				continue;
+			// The rows give 0..1 across the texture: in texels, from the first one's centre.
+			NucleusSpotShadow &m = shadows[shadowed++];
+			const f32 width = static_cast<f32>(s.map.width()), height = static_cast<f32>(s.map.height());
+			const f32 first = static_cast<f32>(static_cast<u32>(slot) * s.size), size = static_cast<f32>(s.size);
+			for (u32 c = 0; c < 4; ++c) {
+				const f32 w = s.rows[slot][3][c];
+				m.rows[0][c] = width * s.rows[slot][0][c] - 0.5f * w;
+				m.rows[1][c] = height * s.rows[slot][1][c] - 0.5f * w;
+				m.rows[2][c] = s.rows[slot][2][c];
+				m.rows[3][c] = w;
+			}
+			m.offset = s.params[slot][0];
+			m.x0 = first;
+			m.x1 = first + size - 1.01f;
+			m.y1 = size - 1.01f;
+		}
 	}
+	memcpy(list + count, shadows, shadowed * sizeof(NucleusSpotShadow));
 	NUCLEUS_STAT(stats_.deferredLights = count);
 
 	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
@@ -1235,7 +1263,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		SpuJob &job = d.lightJobs[set * d.jobsPerFrame + j];
 		job.reset(d.lightProgram);
 		if (count)
-			job.addInput(list, count * sizeof(NucleusLight));
+			job.addInput(list, count * sizeof(NucleusLight) + shadowed * sizeof(NucleusSpotShadow));
 		job.setScratchSize(NUCLEUS_LIGHT_SCRATCH);
 		NucleusLightParams *p = job.params<NucleusLightParams>();
 		if (!p || !job.valid())
@@ -1260,6 +1288,9 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->p11 = projection.getCol1().getY();
 		p->z_far = p23 / (p22 + 1.0f);
 		p->half_res = halfResLights_ ? 1 : 0;
+		p->map_ea = shadowed ? reinterpret_cast<uintptr_t>(s.host[buffer].data()) : 0;
+		p->map_pitch = shadowed ? s.host[buffer].pitch() : 0;
+		p->shadow_count = shadowed;
 		batch[batched++] = &job;
 		if (batched == 64 || j + 1 == d.jobsPerFrame) {
 			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
@@ -1384,7 +1415,7 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 		written = f != nullptr;
 		if (f) {
 			fprintf(f, "%u %u %.9g %.9g %.9g\n", w, h, d.lastP00, d.lastP11, d.lastZFar);
-			const NucleusLight *list = d.lightLists + d.lastSet * NUCLEUS_LIGHT_MAX;
+			const NucleusLight *list = reinterpret_cast<const NucleusLight *>(d.lightLists + d.lastSet * kLightListBytes);
 			for (u32 i = 0; i < d.lastLightCount; ++i) {
 				const NucleusLight &l = list[i];
 				fprintf(f, "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n", l.position[0],
@@ -2650,8 +2681,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 		f32 color[4];
 		setColor(color, light.color, light.intensity);
 		const f32 lx = v.boundWorld.getX(), ly = v.boundWorld.getY(), lz = v.boundWorld.getZ();
-		// A shadowed spot: its map, and in DeferredSpu it lights the deferred objects too. Other
-		// spots look up a white texture at (0, 0, 0, 1).
+		// A shadowed spot: its map, and in DeferredSpu it lights the deferred objects too, unless the
+		// SPUs have its map. Other spots look up a white texture at (0, 0, 0, 1).
 		const s32 slot = spotShadowSlot_[li];
 		static const f32 kNoShadow[4][4] = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 1 } };
 		const f32(*shadowRows)[4] = slot >= 0 ? spotShadows_.rows[slot] : kNoShadow;
@@ -2667,8 +2698,8 @@ void Scene::drawLightPasses(Renderer &renderer, const Camera &camera, const Frus
 			const DrawItem &item = draws_[i];
 			if (item.layer == LayerBlended)
 				break;	// sorted last; blended objects get no point light passes
-			if (item.deferred && !(slot >= 0 && spuFrame_))
-				continue;	// lit from the light buffer (DeferredSpu: shadowed spots not)
+			if (item.deferred && !(slot >= 0 && spuFrame_ && !spotShadows_.copied))
+				continue;	// lit from the light buffer
 			const Material &material = *item.node->material_;
 			ShaderProgram *shader = v.isSpot && material.spotShader ? material.spotShader : material.lightShader;
 			ShaderProgram *const own = shader;
