@@ -40,9 +40,9 @@ post_.apply(renderer(), &camera_);	// then the overlay, untouched by it
 - `setEnabled(false)` returns to drawing into the back buffer. `gpuMs(renderer)` times
   `apply()`: 1.8 ms with bloom, 0.8 ms with tone mapping alone, in every view.
 
-camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, tone mapping alone, off;
+camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, + MLAA, tone mapping alone, off;
 Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky, its
-reflection, its ambient light and the fog. `--no-post`, `--no-bloom`, `--fxaa`, `--no-sky` and
+reflection, its ambient light and the fog. `--no-post`, `--no-bloom`, `--fxaa`, `--mlaa`, `--no-sky` and
 `--no-fog` set how it starts.
 
 ## MLAA: smoothing edges on the SPUs {#guide_post_mlaa}
@@ -75,6 +75,10 @@ four shadow lamps, `DeferredSpu`, 960x1080:
 - With few lights the SPUs then have nothing else to do and wait for the image, which counts as busy
   time: up to 4 ms on each. Work on another queue of the same SPUs, such as physics, starts that much
   later.
-- A frame with no time to spare is better off without: no frame of lamplighter's demo game was late
-  with it, but its GPU has some 3 ms to spare on average.
+- A frame with no time to spare is better off without. In a full frame of camera_demo MLAA adds 2.7 to
+  3.0 ms: with `DeferredSpu` four of its five bench views keep 60 fps, the close one takes 17.6 ms.
+  No frame of lamplighter's demo game was late with it.
+- It smooths steps of one pixel. The edge of a shadow whose map is coarser than the screen has larger
+  ones and keeps them: more or closer cascades help there (`Scene::initShadows`,
+  `DirectionalLight::shadowSplit`).
 - It takes 8 bytes a pixel of the renderer's host memory (8 MB at 960x1080).

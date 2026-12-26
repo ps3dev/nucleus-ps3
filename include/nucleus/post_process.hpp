@@ -156,6 +156,9 @@ public:
 	*/
 	void setMlaa(bool on) { mlaa_ = on && mlaaMemory_; }
 
+	/*! \brief Returns whether initMlaa() succeeded, so that setMlaa() can turn it on. */
+	bool mlaaReady() const { return mlaaMemory_ != nullptr; }
+
 	/*! \brief Returns whether MLAA is on. */
 	bool mlaa() const { return mlaa_; }
 

@@ -91,6 +91,7 @@ protected:
 		if (ok(r)) r = scene_.initDeferred(renderer(), &jobs_);
 		if (ok(r) && lampShadows_) r = scene_.initSpotShadows(renderer(), 512, kLampShadows);
 		if (ok(r)) r = post_.init(renderer());
+		if (ok(r)) r = post_.initMlaa(jobs_);	// the edges smoothed on the SPUs
 		if (ok(r)) r = font_.loadBuiltin();
 		if (ok(r)) r = canvas_.init(renderer());
 		if (ok(r)) r = createMaterials();

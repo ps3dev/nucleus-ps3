@@ -53,7 +53,7 @@
 //   Post-processing (PostProcess): the frame is drawn in half floats, tone mapped, with bloom.
 //   Select + D-pad right cycles tone mapping + bloom, + FXAA, tone mapping alone, off (straight
 //   into the back buffer); Select + D-pad up/down changes the exposure. --no-post: starts off;
-//   --no-bloom: with tone mapping alone; --fxaa: with FXAA.
+//   --no-bloom: with tone mapping alone; --fxaa: with FXAA; --mlaa: with MLAA (on the SPUs).
 //   Sky (Scene::setSky): a generated sky cube map with the sun where the directional light comes
 //   from, bright enough to bloom; the scene reflects it (Scene::setEnvironment) and takes its
 //   ambient light from it (bluish from above, the ground's colour from below). Select + D-pad
@@ -191,7 +191,7 @@ public:
 	}
 	void setCompressed() { colorOptions_.compression = TextureCompression::Auto; }
 	void setNoAudio() { audioOn_ = false; }
-	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping + bloom, 1: + FXAA, 2: tone mapping, 3: off
+	void setPostMode(u32 mode) { postMode_ = mode; }	// 0: tone mapping + bloom, 1: + FXAA, 2: + MLAA, 3: tone mapping, 4: off
 	void setMusic(const char *path) { musicPath_ = path; }
 	void setNoSky() { skyOn_ = false; }
 	void setNoFog() { fogOn_ = false; }
@@ -648,9 +648,12 @@ protected:
 
 	void applyPostMode()
 	{
-		post_.setEnabled(postMode_ < 3);
-		post_.setBloom(postMode_ < 2);
+		post_.setEnabled(postMode_ < 4);
+		post_.setBloom(postMode_ < 3);
 		post_.setFxaa(postMode_ == 1);
+		if (postMode_ == 2 && !post_.mlaaReady() && !ok(post_.initMlaa(jobs_)))
+			printf("camera_demo: no MLAA\n");
+		post_.setMlaa(postMode_ == 2);
 	}
 
 	// The point lights: the twelve set up in init, the swarm.
@@ -985,7 +988,7 @@ protected:
 			}
 		}
 		if (in.pressed(BtnRight) && in.held(BtnSelect)) {
-			postMode_ = (postMode_ + 1) % 4;
+			postMode_ = (postMode_ + 1) % 5;
 			applyPostMode();
 		} else if (in.pressed(BtnRight)) {
 			textures_ = (textures_ + 1) % 3;
@@ -1323,6 +1326,7 @@ protected:
 			y = t.printf(0, y, "post: %s  exposure %.2f  %.2f ms  sky %s%s",
 						 !post_.enabled() ? "off"
 						 : post_.fxaa()	  ? "tone mapping + bloom + fxaa"
+						 : post_.mlaa()	  ? "tone mapping + bloom + mlaa"
 						 : post_.bloom()  ? "tone mapping + bloom"
 										  : "tone mapping",
 						 post_.exposure(), post_.enabled() ? post_.gpuMs(renderer()) : 0.0f, scene_.sky() ? "on" : "off",
@@ -1762,7 +1766,7 @@ private:
 	u32 spotMaps_ = 4;
 	u32 textures_ = 0;	// 0: with normal maps, 1: without, 2: off
 	PostProcess post_;
-	u32 postMode_ = 0;	// 0: tone mapping + bloom, 1: + FXAA, 2: tone mapping, 3: off
+	u32 postMode_ = 0;	// 0: tone mapping + bloom, 1: + FXAA, 2: + MLAA, 3: tone mapping, 4: off
 	bool paused_ = false;
 	char dumpDir_[256] = "/host_root/tmp/";
 	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping
@@ -1807,9 +1811,9 @@ int main(int argc, const char **argv)
 		else if (strcmp(argv[i], "--no-audio") == 0)
 			demo.setNoAudio();
 		else if (strcmp(argv[i], "--no-post") == 0)
-			demo.setPostMode(3);
+			demo.setPostMode(4);
 		else if (strcmp(argv[i], "--no-bloom") == 0)
-			demo.setPostMode(2);
+			demo.setPostMode(3);
 		else if (strcmp(argv[i], "--no-sky") == 0)
 			demo.setNoSky();
 		else if (strcmp(argv[i], "--no-fog") == 0)
@@ -1836,6 +1840,8 @@ int main(int argc, const char **argv)
 			demo.setHalfResLights();
 		else if (strcmp(argv[i], "--fxaa") == 0)
 			demo.setPostMode(1);
+		else if (strcmp(argv[i], "--mlaa") == 0)
+			demo.setPostMode(2);
 		else if (strcmp(argv[i], "--music") == 0 && i + 1 < argc)
 			demo.setMusic(argv[++i]);
 		else
