@@ -1,5 +1,5 @@
 /*! \file nucleus/post_process.hpp
-\brief Post-processing: tone mapping, bloom, fog and FXAA.
+\brief Post-processing: tone mapping, bloom, fog, FXAA and MLAA.
 */
 
 #ifndef NUCLEUS_POST_PROCESS_HPP
@@ -10,6 +10,7 @@
 #include <nucleus/mesh.hpp>
 #include <nucleus/result.hpp>
 #include <nucleus/shader.hpp>
+#include <nucleus/spu_jobs.hpp>
 #include <nucleus/texture.hpp>
 
 namespace nucleus {
@@ -51,7 +52,8 @@ resolves it:
  - Fog (off by default, setFog()): distance fog, in the tone-mapping pass (0.7 ms more at 960 x
    1080). It reads the depth buffer, so apply() needs the camera.
  - FXAA (off by default, setFxaa()): smooths edges in the tone-mapped image. One more full-screen
-   pass, through an 8-bit target of its own; about 2.4 ms at 960 x 1080.
+   pass, through an 8-bit target of its own; about 1.9 ms at 960 x 1080.
+ - MLAA (off by default, initMlaa()): smooths them on the SPUs instead, and keeps textures sharp.
 
 Scene fills the scene target's background (the pixels it drew nothing into) with its sky or the
 renderer's clear colour, after its opaque objects (Renderer::setSceneTargetCovered). In a frame
@@ -134,6 +136,34 @@ public:
 	/*! \brief Returns whether the anti-aliasing pass is on. */
 	bool fxaa() const { return fxaa_; }
 
+	/*! \brief Prepares anti-aliasing on the SPUs (MLAA), and turns it on.
+
+	It smooths the slanted edges of the tone-mapped image and leaves the rest as it is, sharper than
+	FXAA; the GPU copies the image to main memory, waits for the SPUs and copies the result into the
+	back buffer. \ref guide_post_mlaa has its times. It takes 8 bytes a pixel of the renderer's host
+	memory (8 MB at 960 x 1080).
+
+	\param jobs The queue its jobs go to: with LightingMode::DeferredSpu the Scene's, so that they
+	run among its light jobs. It must outlive this object, or its release().
+	\return Result::Ok, ErrNotInitialized (init() first), ErrInvalidArgument, or an allocation's error;
+	without it, everything else works as before.
+	*/
+	Result initMlaa(SpuJobs &jobs);
+
+	/*! \brief Turns MLAA on or off (initMlaa() does the first time). While on, FXAA is not run.
+
+	\param on True: edges are smoothed on the SPUs.
+	*/
+	void setMlaa(bool on) { mlaa_ = on && mlaaMemory_; }
+
+	/*! \brief Returns whether MLAA is on. */
+	bool mlaa() const { return mlaa_; }
+
+	/*! \brief Returns the SPU time of a recent frame's MLAA jobs, summed over the SPUs, in ms (0
+	before the first).
+	*/
+	f32 mlaaSpuMs() const { return mlaaSpuMs_; }
+
 	/*! \brief Sets or removes the distance fog. It needs the frame's camera, passed to apply().
 
 	\param fog The fog, copied; nullptr: none (the default).
@@ -205,7 +235,24 @@ private:
 
 	Renderer *renderer_ = nullptr;
 	Texture scene_;		// Half4: the frame's drawing
-	Texture ldr_;		// Argb8: tone mapped, luma in alpha (FXAA's input)
+	Texture ldr_;		// Argb8: tone mapped, luma in alpha (FXAA's and MLAA's input)
+	// MLAA: the GPU copies ldr_ to mlaaHost_[0], the jobs smooth it into [1], the GPU copies that into
+	// the back buffer. One pair will do: the GPU is done with a frame's before it writes the next.
+	static constexpr u32 kMlaaSets = 3;	// Renderer::kFramesInFlight
+	void releaseMlaa();
+	void runMlaa(Renderer &renderer);
+	static void submitMlaa(void *self);
+	Texture mlaaHost_[2];
+	SpuJobs *mlaaJobs_ = nullptr;
+	SpuProgram mlaaProgram_;
+	SpuFence mlaaFences_[kMlaaSets];
+	void *mlaaMemory_ = nullptr;	// SpuJob[kMlaaSets][mlaaPerFrame_], then a NucleusMlaaCounters a set
+	u32 mlaaPerFrame_ = 0;			// jobs a frame: one an SPU
+	u32 mlaaSet_ = 0;				// whose jobs submitMlaa() queues
+	u32 mlaaValue_ = 0;				// ... and the labels' value
+	f32 mlaaSpuMs_ = 0.0f;
+	f32 mlaaAfter_ = 0.75f;			// Renderer::setSideWork
+	bool mlaa_ = false;
 	Pass toneMap_;
 	Pass fxaaPass_;
 	Pass fill_;

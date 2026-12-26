@@ -43,6 +43,7 @@ enum class Id {
 	run by Scene.
 	*/
 	Ao,
+	Mlaa,				/*!< \brief Smooths the edges of a band of the finished picture; run by PostProcess. */
 	Particles,			/*!< \brief A frame's step of a run of particles and their quads; run by ParticleSystem. */
 	PhysicsChanges,		/*!< \brief PhysicsWorld's step: applies the game's changes. */
 	PhysicsPairs,		/*!< \brief PhysicsWorld's step: finds the pairs of bodies near each other. */

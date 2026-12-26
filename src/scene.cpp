@@ -1258,7 +1258,9 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 				ok(d.jobs->barrier(static_cast<u16>(1u << group)));
 	}
 	const SpuJob *batch[64];
-	u32 batched = 0;
+	u32 batched = 0, queued = 0;
+	// The jobs the frame before's second part waits for go in between (Renderer::setSideWork).
+	const u32 workAt = renderer.hasSideWork() ? std::max(1u, static_cast<u32>(renderer.sideWorkAfter() * totalJobs)) : 0;
 	for (u32 j = 0; j < d.jobsPerFrame; ++j) {
 		SpuJob &job = d.lightJobs[set * d.jobsPerFrame + j];
 		job.reset(d.lightProgram);
@@ -1292,7 +1294,8 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->map_pitch = shadowed ? s.host[buffer].pitch() : 0;
 		p->shadow_count = shadowed;
 		batch[batched++] = &job;
-		if (batched == 64 || j + 1 == d.jobsPerFrame) {
+		const bool workNext = ++queued == workAt;
+		if (batched == 64 || j + 1 == d.jobsPerFrame || workNext) {
 			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
 			if (!ok(r)) {
 				printf("nucleus: light jobs not queued: %s; deferred lighting on the SPUs given up\n",
@@ -1302,6 +1305,8 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 			}
 			batched = 0;
 		}
+		if (workNext)
+			renderer.runSideWork();
 	}
 	for (u32 j = 0; ao && j < d.aoJobsPerFrame; ++j) {
 		SpuJob &job = d.aoJobs[set * d.aoJobsPerFrame + j];
@@ -1333,7 +1338,8 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->bias = ao_.bias;
 		p->direct = ao_.direct < 0.0f ? 0.0f : ao_.direct > 1.0f ? 1.0f : ao_.direct;
 		batch[batched++] = &job;
-		if (batched == 64 || j + 1 == d.aoJobsPerFrame) {
+		const bool workNext = ++queued == workAt;
+		if (batched == 64 || j + 1 == d.aoJobsPerFrame || workNext) {
 			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
 			if (!ok(r)) {
 				printf("nucleus: AO jobs not queued: %s; deferred lighting on the SPUs given up\n", resultString(r));
@@ -1342,6 +1348,8 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 			}
 			batched = 0;
 		}
+		if (workNext)
+			renderer.runSideWork();
 	}
 	aoFrame_ = ao;
 	d.setUsed[set] = true;

@@ -1,4 +1,5 @@
-/* The MLAA job: smooths the edges of a band of rows of the finished picture (src/mlaa_params.h).
+/* The MLAA job: smooths the edges of the finished picture, a band of rows at a time
+ * (src/mlaa_params.h).
  *
  * After A. Reshetov, "Morphological Antialiasing" (2009): where a slanted edge steps from one row
  * (or column) to the next, the pixels along the step are blended with those across the edge, by the
@@ -13,6 +14,7 @@
  * 3. the pixels with weights are blended in place, and the band written out.
  * Every band finds the same steps as its neighbours do, so none can be seen. */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <spu_intrinsics.h>
@@ -373,24 +375,38 @@ static void blend_band(uint32_t rows, uint32_t groups)
 	}
 }
 
-void marsJobMain(const marsJobEnv *env, const marsJob *job)
+/* adds a band to the frame's counters; the bands finished now */
+static uint32_t count_band(uint64_t ea, uint32_t ticks)
 {
-	const NucleusMlaaParams *p = MARS_JOB_USER_DATA(job);
+	static volatile NucleusMlaaCounters line;
+	uint32_t done;
+
+	do {
+		mfc_getllar(&line, ea, 0, 0);
+		mfc_read_atomic_status();
+		done = line.done + 1;
+		line.done = done;
+		line.ticks += ticks;
+		line.groups += used - 1;
+		line.dropped += dropped;
+		mfc_putllc(&line, ea, 0, 0);
+	} while (mfc_read_atomic_status() & MFC_PUTLLC_STATUS);
+	return done;
+}
+
+static void smooth_band(const NucleusMlaaParams *p, int first, int rows)
+{
 	const uint32_t pitch = p->width * 4, vectors = (p->width + 127u) / 128, y16 = p->width / 16;
-	const int first = p->first_row, rows = p->rows, height = p->height;
+	const int height = p->height;
 	const int from = first - REACH < 0 ? 0 : first - REACH, to = first + rows + REACH > height ? height : first + rows + REACH;
 	const int in0 = first ? first - 1 : 0, in1 = first + rows < height ? first + rows + 1 : height;	/* rows in colours */
 	const uint32_t slot_rows = sizeof(work) / (SLOTS * pitch);
 	const uint32_t slot_size = (slot_rows * pitch + 127) & ~127u;
-	uint32_t timeout = 0, start, label, k, asked = 0, slot = 0;
+	uint32_t k, asked = 0, slot = 0;
 	int next, r;
 	/* the last vector's bits within the picture: past it the brightness is 0, a false edge */
 	const uint32_t beyond = vectors * 128 - p->width;
 	const vu inside = spu_slqwbytebc(spu_slqw(spu_splats(~0u), beyond & 7), beyond);
-
-	if (p->ready_label_ea && !nucleus_wait_label(p->ready_label_ea, p->value, p->max_polls ? p->max_polls : 1000000, &label))
-		timeout = 1;
-	start = spu_readch(SPU_RdDec);
 
 	for (k = 0; k < sizeof(below_) / 16; k++) {
 		((vu *)&below_)[k] = spu_splats(0u);
@@ -452,14 +468,30 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	dma(colours + pitch / 16, p->dst_ea + (uint64_t)first * pitch, rows * pitch, TAG_BAND, 1);
 	mfc_sync(TAG_BAND);
 	wait_tags(1 << TAG_BAND);
-	nucleus_atomic_add(p->counters_ea + 4, start - spu_readch(SPU_RdDec));
-	nucleus_atomic_add(p->counters_ea + 8, used - 1);
-	if (dropped)
-		nucleus_atomic_add(p->counters_ea + 12, dropped);
+}
+
+void marsJobMain(const marsJobEnv *env, const marsJob *job)
+{
+	const NucleusMlaaParams *p = MARS_JOB_USER_DATA(job);
+	const uint32_t wait_start = spu_readch(SPU_RdDec);
+	uint32_t start, label, band, timeout = 0;
+
+	if (p->ready_label_ea && !nucleus_wait_label(p->ready_label_ea, p->value, p->max_polls ? p->max_polls : 1000000, &label))
+		timeout = 1;
+	start = spu_readch(SPU_RdDec);
+	nucleus_atomic_add(p->counters_ea + offsetof(NucleusMlaaCounters, wait_ticks), wait_start - start);
 	if (timeout)
-		nucleus_atomic_add(p->counters_ea + 16, 1);
-	if (nucleus_atomic_add(p->counters_ea, 1) + 1 == p->jobs)
-		nucleus_write_label(p->done_label_ea, p->value);
+		nucleus_atomic_add(p->counters_ea + offsetof(NucleusMlaaCounters, timeouts), 1);
+	while ((band = nucleus_atomic_add(p->counters_ea + offsetof(NucleusMlaaCounters, next), 1)) < p->bands) {
+		const uint32_t first = band * p->rows;
+		uint32_t now;
+
+		smooth_band(p, first, p->height - first < p->rows ? p->height - first : p->rows);
+		now = spu_readch(SPU_RdDec);
+		if (count_band(p->counters_ea, start - now) == p->bands)
+			nucleus_write_label(p->done_label_ea, p->value);
+		start = now;
+	}
 	if (timeout)
 		marsJobFail(env, 1);
 }

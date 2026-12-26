@@ -44,3 +44,37 @@ camera_demo: Select + D-pad right cycles bloom and tone mapping, + FXAA, tone ma
 Select + D-pad up/down changes the exposure; Select + D-pad left toggles the sky, its
 reflection, its ambient light and the fog. `--no-post`, `--no-bloom`, `--fxaa`, `--no-sky` and
 `--no-fog` set how it starts.
+
+## MLAA: smoothing edges on the SPUs {#guide_post_mlaa}
+
+Reference: [initMlaa](@ref nucleus::PostProcess::initMlaa).
+
+`initMlaa(jobs)` smooths edges as FXAA does, but on the SPUs and only where a slanted edge steps
+from one row or column of pixels to the next: textures, straight edges and thin bars stay sharp. It
+changes 1 to 3% of the pixels, FXAA about 8%. (The method: A. Reshetov, "Morphological
+Antialiasing", 2009.)
+
+```cpp
+post_.init(renderer());
+post_.initMlaa(jobs_);		// the queue given to Scene::initDeferred
+```
+
+The GPU copies the tone-mapped image to main memory, waits for the SPUs and copies the result into
+the back buffer; what is drawn after `apply()`, such as text, is not smoothed. In lamplighter with
+four shadow lamps, `DeferredSpu`, 960x1080:
+
+| | GPU | SPUs, all together |
+|---|---|---|
+| FXAA | 1.9 ms | - |
+| MLAA: copies | 1.0 ms | - |
+| MLAA: the wait for the SPUs | 1.6 to 2.0 ms | 4.6 to 5.6 ms |
+
+- With `DeferredSpu` the SPUs light the next frame while the GPU finishes this one. The MLAA jobs run
+  among those light jobs, so give it the same queue. Where among them adjusts itself over some
+  frames, so that the jobs are there just before the image is.
+- With few lights the SPUs then have nothing else to do and wait for the image, which counts as busy
+  time: up to 4 ms on each. Work on another queue of the same SPUs, such as physics, starts that much
+  later.
+- A frame with no time to spare is better off without: no frame of lamplighter's demo game was late
+  with it, but its GPU has some 3 ms to spare on average.
+- It takes 8 bytes a pixel of the renderer's host memory (8 MB at 960x1080).

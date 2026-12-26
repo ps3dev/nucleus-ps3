@@ -241,7 +241,7 @@ public:
 
 	\param job The job; it must stay unchanged until it finished.
 	\param fence Counts the job.
-	\param group The job's group for barrier(), 0 to 15. 5 to 7 are the Scene's DeferredSpu lights',
+	\param group The job's group for barrier(), 0 to 15. 4 is PostProcess's MLAA's, 5 to 7 are the Scene's DeferredSpu lights',
 	8 to 15 the \ref ParticleSystem "ParticleSystems'", one each.
 	\return Result::Ok, ErrNotInitialized, ErrInvalidArgument or ErrSpu.
 	*/

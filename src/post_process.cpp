@@ -1,14 +1,36 @@
 #include <nucleus/post_process.hpp>
 
+#include <malloc.h>
+#include <math.h>
+#include <new>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include <rsx/rsx.h>
 
+#include <nucleus/builtin_jobs.hpp>
 #include <nucleus/builtin_shaders.hpp>
 #include <nucleus/camera.hpp>
 #include <nucleus/renderer.hpp>
 
+#include "mlaa_params.h"
+
 namespace nucleus {
+
+namespace {
+
+// Labels: the image is in main memory (written frameIndex + 1 by the GPU), smoothed (by the last job).
+constexpr u32 kLabelMlaaReady = Renderer::kEngineLabelFirst + 3;
+constexpr u32 kLabelMlaaDone = Renderer::kEngineLabelFirst + 4;
+constexpr u32 kGroupMlaa = 4;			// of the job queue
+constexpr u32 kMlaaThreshold = 16;		// brightness steps from this on are edges (of 255)
+constexpr u32 kMlaaMaxPolls = 100000;	// of the ready label, about two microseconds each
+
+// SPU time the jobs should wait for the image, all together (ms).
+constexpr f32 kMlaaWaitLeast = 1.5f, kMlaaWaitMost = 4.0f;
+
+} // namespace
 
 PostProcess::~PostProcess()
 {
@@ -113,6 +135,7 @@ void PostProcess::release()
 {
 	if (renderer_ && renderer_->sceneTarget() == &scene_)
 		renderer_->setSceneTarget(nullptr);
+	releaseMlaa();
 	renderer_ = nullptr;
 	enabled_ = false;
 	ready_ = false;
@@ -230,8 +253,8 @@ void PostProcess::apply(Renderer &renderer, const Camera *camera)
 		renderer.invalidateTextureCache();
 	}
 
-	// Tone mapping, into FXAA's target or straight into the back buffer.
-	if (fxaa_)
+	// Tone mapping, into FXAA's and MLAA's target or straight into the back buffer.
+	if (fxaa_ || mlaa_)
 		renderer.setRenderTarget(ldr_);
 	else
 		renderer.setBackBufferTarget();
@@ -257,8 +280,10 @@ void PostProcess::apply(Renderer &renderer, const Camera *camera)
 		drawPass(renderer, fill_, nullptr, clear);
 	}
 
+	if (mlaa_)
+		runMlaa(renderer);
 	renderer.setBackBufferTarget();
-	if (fxaa_) {
+	if (fxaa_ && !mlaa_) {
 		renderer.invalidateTextureCache();	// FXAA's target was just drawn
 		const f32 none[4] = {};
 		drawPass(renderer, fxaaPass_, &ldr_, none);	// its parameters are constants in the shader
@@ -269,6 +294,150 @@ void PostProcess::apply(Renderer &renderer, const Camera *camera)
 	rsxSetDepthFunc(ctx, GCM_LESS);
 	renderer.setCullMode(renderer.cullMode());
 	renderer.gpuMark(kGpuMarkEnd);
+}
+
+Result PostProcess::initMlaa(SpuJobs &jobs)
+{
+	if (!ready_ || !jobs.ready())
+		return Result::ErrNotInitialized;
+	releaseMlaa();
+	const u32 w = ldr_.width(), h = ldr_.height();
+	if (w > NUCLEUS_MLAA_WIDTH || (w & 15))
+		return Result::ErrInvalidArgument;
+	static_assert(kMlaaSets == Renderer::kFramesInFlight, "a set of jobs per frame in flight");
+	mlaaPerFrame_ = jobs.spuCount();
+	const u32 count = kMlaaSets * mlaaPerFrame_, jobBytes = (count * sizeof(SpuJob) + 127) & ~127u;
+	Result r = BuiltinJobs::load(mlaaProgram_, BuiltinJobs::Id::Mlaa);
+	for (Texture &t : mlaaHost_)
+		if (ok(r)) r = t.createInHostMemory(*renderer_, w, h);
+	for (SpuFence &f : mlaaFences_)
+		if (ok(r)) r = f.init();
+	if (ok(r)) {
+		mlaaMemory_ = memalign(128, jobBytes + kMlaaSets * sizeof(NucleusMlaaCounters));
+		if (!mlaaMemory_)
+			r = Result::ErrOutOfMemory;
+	}
+	if (!ok(r)) {
+		releaseMlaa();
+		return r;
+	}
+	SpuJob *job = static_cast<SpuJob *>(mlaaMemory_);
+	for (u32 i = 0; i < count; ++i)
+		new (&job[i]) SpuJob();
+	memset(static_cast<u8 *>(mlaaMemory_) + jobBytes, 0, kMlaaSets * sizeof(NucleusMlaaCounters));
+	*renderer_->labelAddress(kLabelMlaaReady) = 0;
+	*renderer_->labelAddress(kLabelMlaaDone) = 0;
+	mlaaJobs_ = &jobs;
+	mlaaSpuMs_ = 0.0f;
+	mlaa_ = true;
+	printf("nucleus: MLAA on the SPUs: bands of %u rows\n", NUCLEUS_MLAA_BAND(w));
+	return Result::Ok;
+}
+
+void PostProcess::releaseMlaa()
+{
+	mlaa_ = false;
+	if (mlaaMemory_)
+		renderer_->setSideWork(nullptr, nullptr, 0.0f);
+	// Jobs still running would write into what is freed here: then everything is left as it is.
+	for (SpuFence &f : mlaaFences_) {
+		if (f.valid() && !ok(f.wait(1000000))) {
+			printf("nucleus: MLAA jobs still running, their memory is not freed\n");
+			return;
+		}
+	}
+	for (SpuFence &f : mlaaFences_)
+		f.release();
+	mlaaProgram_.release();
+	for (Texture &t : mlaaHost_)
+		t.release();
+	free(mlaaMemory_);
+	mlaaMemory_ = nullptr;
+	mlaaJobs_ = nullptr;
+}
+
+// Queues the jobs of the set prepared last.
+void PostProcess::submitMlaa(void *self)
+{
+	PostProcess &p = *static_cast<PostProcess *>(self);
+	const SpuJob *jobs = static_cast<const SpuJob *>(p.mlaaMemory_) + p.mlaaSet_ * p.mlaaPerFrame_;
+	const SpuJob *list[8];
+	for (u32 i = 0; i < p.mlaaPerFrame_; ++i)
+		list[i] = &jobs[i];
+	if (!ok(p.mlaaJobs_->submitList(list, p.mlaaPerFrame_, p.mlaaFences_[p.mlaaSet_], kGroupMlaa))) {
+		// The GPU must not wait for them. From the next frame on without.
+		printf("nucleus: MLAA jobs not queued, MLAA is off\n");
+		*p.renderer_->labelAddress(kLabelMlaaDone) = p.mlaaValue_;
+		p.mlaa_ = false;
+	}
+}
+
+// ldr_, smoothed on the SPUs, into the back buffer.
+void PostProcess::runMlaa(Renderer &renderer)
+{
+	renderer.runSideWork();	// the frame before's, if no Scene did: this one's take its place
+	gcmContextData *ctx = renderer.context();
+	const u32 set = static_cast<u32>(renderer.frameIndex() % kMlaaSets);
+	const u32 value = static_cast<u32>(renderer.frameIndex()) + 1;
+	const u32 w = ldr_.width(), h = ldr_.height(), band = NUCLEUS_MLAA_BAND(w);
+	const Texture &from = mlaaHost_[0], &to = mlaaHost_[1];
+	SpuJob *jobs = static_cast<SpuJob *>(mlaaMemory_) + set * mlaaPerFrame_;
+	const u32 jobBytes = (kMlaaSets * mlaaPerFrame_ * sizeof(SpuJob) + 127) & ~127u;
+	NucleusMlaaCounters &c = reinterpret_cast<NucleusMlaaCounters *>(static_cast<u8 *>(mlaaMemory_) + jobBytes)[set];
+	// Finished long ago, normally: the GPU has waited for them, and the renderer for the GPU.
+	bool good = ok(mlaaFences_[set].wait(1000000));
+	if (good && c.done) {
+		constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
+		mlaaSpuMs_ = static_cast<f32>(c.ticks) / kTicksPerMs;
+		// Among the Scene's jobs they should start just before the image is there: later the GPU
+		// waits for them, earlier the SPUs wait for the GPU. So a little of the latter, all told.
+		const f32 waited = static_cast<f32>(c.wait_ticks) / kTicksPerMs;
+		if (waited > kMlaaWaitMost)
+			mlaaAfter_ = fminf(mlaaAfter_ + 0.01f, 1.0f);
+		else if (waited < kMlaaWaitLeast)
+			mlaaAfter_ = fmaxf(mlaaAfter_ - 0.01f, 0.1f);
+	}
+	memset(&c, 0, sizeof(c));
+	for (u32 i = 0; i < mlaaPerFrame_ && good; ++i) {
+		jobs[i].reset(mlaaProgram_);
+		NucleusMlaaParams *p = jobs[i].params<NucleusMlaaParams>();
+		good = p && jobs[i].valid();
+		if (!good)
+			break;
+		p->src_ea = reinterpret_cast<uintptr_t>(from.data());
+		p->dst_ea = reinterpret_cast<uintptr_t>(to.data());
+		p->ready_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelMlaaReady));
+		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelMlaaDone));
+		p->counters_ea = reinterpret_cast<uintptr_t>(&c);
+		p->value = value;
+		p->bands = (h + band - 1) / band;
+		p->max_polls = kMlaaMaxPolls;
+		p->threshold = kMlaaThreshold;
+		p->width = static_cast<u16>(w);
+		p->height = static_cast<u16>(h);
+		p->rows = band;
+	}
+	// In strips the transfer takes.
+	constexpr u32 kStrip = 1024;
+	for (u32 x = 0; x < w; x += kStrip)
+		rsxSetTransferImage(ctx, GCM_TRANSFER_LOCAL_TO_MAIN, from.offset() + x * 4, from.pitch(), 0, 0, ldr_.offset() + x * 4,
+							ldr_.pitch(), 0, 0, w - x < kStrip ? w - x : kStrip, h, 4);
+	renderer.gpuWriteLabel(kLabelMlaaReady, value);
+	if (!good) {	// the image as it is
+		printf("nucleus: MLAA jobs did not finish or are invalid, MLAA is off\n");
+		mlaa_ = false;
+		renderer.gpuWaitLabel(kLabelMlaaReady, value);
+		renderer.copyToBackBuffer(from);
+		return;
+	}
+	mlaaSet_ = set;
+	mlaaValue_ = value;
+	if (renderer.frameSplit())
+		renderer.setSideWork(submitMlaa, this, mlaaAfter_);
+	else
+		submitMlaa(this);
+	renderer.gpuWaitLabel(kLabelMlaaDone, value);
+	renderer.copyToBackBuffer(to);
 }
 
 f32 PostProcess::gpuMs(const Renderer &renderer) const

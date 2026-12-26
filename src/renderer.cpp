@@ -1,6 +1,7 @@
 #include <nucleus/clock.hpp>
 #include <nucleus/renderer.hpp>
 
+#include <algorithm>
 #include <malloc.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -838,6 +839,34 @@ bool Renderer::splitFrame()
 	return true;
 }
 
+void Renderer::setSideWork(void (*submit)(void *), void *arg, f32 after)
+{
+	if (!submit)
+		sideWork_ = nextSideWork_ = SideWork();
+	else
+		nextSideWork_ = { submit, arg, after };
+}
+
+void Renderer::runSideWork()
+{
+	const SideWork work = sideWork_;
+	sideWork_ = SideWork();
+	if (work.submit)
+		work.submit(work.arg);
+}
+
+void Renderer::copyToBackBuffer(const Texture &picture)
+{
+	if (!context_ || !inFrame_ || !picture.inHostMemory() || picture.width() != width_ || picture.height() != height_)
+		return;
+	claimBackBuffer();
+	// In strips the transfer takes.
+	constexpr u32 kStrip = 1024;
+	for (u32 x = 0; x < width_; x += kStrip)
+		rsxSetTransferImage(context_, GCM_TRANSFER_MAIN_TO_LOCAL, colorOffset_[backBuffer_] + x * 4, colorPitch_, 0, 0,
+							picture.offset() + x * 4, picture.pitch(), 0, 0, std::min(kStrip, width_ - x), height_, 4);
+}
+
 // The end of a part of the main command buffer: the system goes on in the next one, once the GPU has
 // left it.
 s32 Renderer::mainBufferFull([[maybe_unused]] gcmContextData *context, [[maybe_unused]] u32 count)
@@ -874,6 +903,7 @@ void Renderer::callPendingSide()
 {
 	if (pendingSide_ < 0)
 		return;
+	runSideWork();	// the GPU will wait for it
 	rsxSetCallCommand(context_, sideOffset_[pendingSide_]);
 	pendingSide_ = -1;
 	queueFlip(pendingBuffer_, pendingSeq_);
@@ -895,6 +925,8 @@ void Renderer::endFrame()
 		resumeMainBuffer();
 		split_ = false;
 		callPendingSide();
+		sideWork_ = nextSideWork_;
+		nextSideWork_ = SideWork();
 		pendingSide_ = static_cast<s32>(frameIndex_ % kFramesInFlight);
 		pendingBuffer_ = backBuffer_;
 		pendingSeq_ = seq;

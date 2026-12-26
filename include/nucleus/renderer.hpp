@@ -172,6 +172,32 @@ public:
 	*/
 	bool splitFrame();
 
+	/*! \brief Library-internal: has SPU jobs that a split frame's second part waits for submitted
+	in the next frame, among the Scene's.
+
+	The GPU runs that part after the next frame's first one, when the SPUs already light the next
+	frame: queued behind those jobs, or before them, it would wait. Without such jobs in the next
+	frame they are submitted when it ends, or in finish().
+
+	\param submit Submits them, with arg; nullptr takes the last call back.
+	\param arg For submit.
+	\param after The share of the Scene's jobs that goes before them, 0 to 1.
+	*/
+	void setSideWork(void (*submit)(void *), void *arg, f32 after);
+	/*! \brief Library-internal: whether the frame before left such jobs, not submitted yet. */
+	bool hasSideWork() const { return sideWork_.submit != nullptr; }
+	/*! \brief Library-internal: the share of the Scene's jobs before them. */
+	f32 sideWorkAfter() const { return sideWork_.after; }
+	/*! \brief Library-internal: submits them, if any. */
+	void runSideWork();
+
+	/*! \brief Library-internal: copies a picture of the screen's size from main memory (Argb8) into
+	the back buffer, which it claims.
+
+	\param picture The picture (Texture::createInHostMemory()).
+	*/
+	void copyToBackBuffer(const class Texture &picture);
+
 	/*! \brief Returns whether the frame being built was split. */
 	bool frameSplit() const { return split_; }
 	/*! \brief Bytes of a side command buffer (splitFrame()). */
@@ -629,6 +655,12 @@ private:
 	u32 *sideBuffer_[kFramesInFlight] = {};
 	u32 sideOffset_[kFramesInFlight] = {};
 	s32 pendingSide_ = -1;
+	struct SideWork {
+		void (*submit)(void *) = nullptr;
+		void *arg = nullptr;
+		f32 after = 0.0f;
+	};
+	SideWork sideWork_, nextSideWork_;	// the frame before's, this one's
 	u32 pendingBuffer_ = 0;				// its frame's back buffer and seq (frameIndex + 1)
 	u32 pendingSeq_ = 0;
 	bool split_ = false;
