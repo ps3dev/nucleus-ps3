@@ -841,13 +841,13 @@ private:
 		SpuJob *gateJobs = nullptr;	// [kLightSets], after aoJobs: waits for the G-buffer copy
 		SpuFence fences[kLightSets];
 		void *spuMemory = nullptr;
-		SpuJob *lightJobs = nullptr;					// [kLightSets][jobsPerFrame]
+		SpuJob *lightJobs = nullptr;					// [kLightSets][2 parts][jobsPerPart]
 		u8 *lightLists = nullptr;	// [kLightSets][kLightListBytes]
 		struct ::NucleusLightCounters *counters = nullptr;	// [kLightSets]
 		struct ::NucleusLabelReport *gateReports = nullptr;	// [kLightSets]
 		u32 tilesX = 0;
 		u32 tiles = 0;
-		u32 jobsPerFrame = 0;
+		u32 jobsPerPart = 0;		// of the tiles' parts, see submitLightJobs
 		bool setUsed[kLightSets] = {};	// the set's jobs ran (its counters hold a frame)
 		// The last frame's light jobs, for dumpLighting.
 		u32 lastSet = 0;

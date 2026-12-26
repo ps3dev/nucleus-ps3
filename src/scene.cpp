@@ -72,7 +72,11 @@ constexpr u32 kGroupLights = 5;		// + frameIndex % kLightSets
 // A frame's input for the light jobs: the lights, then the shadow maps of the first ones.
 constexpr u32 kLightListBytes = NUCLEUS_LIGHT_MAX * sizeof(NucleusLight) +
 									NUCLEUS_LIGHT_SHADOWS * sizeof(NucleusSpotShadow);
-constexpr u32 kTilesPerJob = 10;			// 51 jobs at 960 x 1080
+// The light jobs take tiles until none is left. An SPU keeps up to 3 jobs of the queue, the one it
+// runs and 2 more: with 3 for each, every SPU finds one. Side work (Renderer::setSideWork) goes
+// between two parts of the tiles, each with its jobs; its place counts this many as one AO job.
+constexpr u32 kLightJobsPerSpu = 3;
+constexpr u32 kTilesPerStep = 10;
 // An AO job's scratch, at most (its band's rows follow): a job has MARS_JOB_LS_MAX (232.5 KB) for
 // its program (11 KB), scratch and stack (8 KB). Fewer, taller bands load and shade fewer margin
 // rows: 20 jobs of 27 rows at 960 x 1080.
@@ -928,7 +932,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	if (ok(s)) {
 		d.tilesX = w / NUCLEUS_LIGHT_TILE_W;
 		d.tiles = d.tilesX * ((h + NUCLEUS_LIGHT_TILE_H - 1) / NUCLEUS_LIGHT_TILE_H);
-		d.jobsPerFrame = (d.tiles + kTilesPerJob - 1) / kTilesPerJob;
+		d.jobsPerPart = kLightJobsPerSpu * jobs->spuCount();
 		// AO: as many half-resolution rows a job as its scratch holds, spread evenly.
 		const u32 h2 = h / 2;
 		const u32 fixed = NUCLEUS_AO_SCRATCH(w, 0), perRow = NUCLEUS_AO_SCRATCH(w, 1) - fixed;
@@ -937,7 +941,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 		d.aoRows = (h2 + d.aoJobsPerFrame - 1) / d.aoJobsPerFrame;
 		d.aoScratch = NUCLEUS_AO_SCRATCH(w, d.aoRows);
 		constexpr u32 kSets = Deferred::kLightSets;
-		const u32 jobCount = kSets * (d.jobsPerFrame + d.aoJobsPerFrame + 1);
+		const u32 jobCount = kSets * (2 * d.jobsPerPart + d.aoJobsPerFrame + 1);
 		const u32 jobBytes = jobCount * sizeof(SpuJob);
 		const u32 listBytes = kSets * kLightListBytes;
 		d.spuMemory = memalign(128, jobBytes + listBytes +
@@ -949,7 +953,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 			d.lightJobs = reinterpret_cast<SpuJob *>(p);
 			for (u32 i = 0; i < jobCount; ++i)
 				new (&d.lightJobs[i]) SpuJob();
-			d.aoJobs = d.lightJobs + kSets * d.jobsPerFrame;
+			d.aoJobs = d.lightJobs + kSets * 2 * d.jobsPerPart;
 			d.gateJobs = d.aoJobs + kSets * d.aoJobsPerFrame;
 			d.lightLists = p + jobBytes;
 			d.counters = reinterpret_cast<NucleusLightCounters *>(p + jobBytes + listBytes);
@@ -975,8 +979,8 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	for (bool &used : d.setUsed)
 		used = false;
 	d.spuReady = true;
-	printf("nucleus: deferred lighting on the SPUs: %u tiles of %u x %u, %u jobs per frame; AO %u jobs of %u rows\n",
-		   d.tiles, NUCLEUS_LIGHT_TILE_W, NUCLEUS_LIGHT_TILE_H, d.jobsPerFrame, d.aoJobsPerFrame, d.aoRows);
+	printf("nucleus: deferred lighting on the SPUs: %u tiles of %u x %u, shared out among %u jobs; AO %u jobs of %u rows\n",
+		   d.tiles, NUCLEUS_LIGHT_TILE_W, NUCLEUS_LIGHT_TILE_H, d.jobsPerPart, d.aoJobsPerFrame, d.aoRows);
 	return Result::Ok;
 }
 
@@ -1239,9 +1243,16 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	NUCLEUS_STAT(stats_.deferredLights = count);
 
 	const f32 p22 = projection.getCol2().getZ(), p23 = projection.getCol3().getZ();
-	// The AO jobs, if on, count into the frame's jobs: the last of all of them lets the GPU on.
+	// The AO jobs, if on, count too: the last of all tiles and AO jobs lets the GPU on.
 	const bool ao = aoOn_ && d.aoJobsPerFrame;
-	const u32 totalJobs = d.jobsPerFrame + (ao ? d.aoJobsPerFrame : 0);
+	// The jobs the frame before's second part waits for go in between (Renderer::setSideWork): between
+	// two parts of the light jobs' tiles, or among the AO jobs.
+	const u32 aoJobs = ao ? d.aoJobsPerFrame : 0, lightSteps = (d.tiles + kTilesPerStep - 1) / kTilesPerStep;
+	const bool work = renderer.hasSideWork();
+	const u32 workAt = work ? std::max(1u, static_cast<u32>(renderer.sideWorkAfter() * (lightSteps + aoJobs))) : 0;
+	const bool split = work && workAt < lightSteps;
+	const u32 partTiles[2] = {split ? workAt * kTilesPerStep : d.tiles, split ? d.tiles - workAt * kTilesPerStep : 0};
+	const u32 lightJobs = (split ? 2 : 1) * d.jobsPerPart;
 	// One job waits for the G-buffer copy, the others behind a barrier. If either is not queued,
 	// each waits for itself. Giving up, it lets them run all the same: the GPU never stalls.
 	const u32 group = kGroupLights + set;
@@ -1260,11 +1271,10 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 				ok(d.jobs->barrier(static_cast<u16>(1u << group)));
 	}
 	const SpuJob *batch[64];
-	u32 batched = 0, queued = 0;
-	// The jobs the frame before's second part waits for go in between (Renderer::setSideWork).
-	const u32 workAt = renderer.hasSideWork() ? std::max(1u, static_cast<u32>(renderer.sideWorkAfter() * totalJobs)) : 0;
-	for (u32 j = 0; j < d.jobsPerFrame; ++j) {
-		SpuJob &job = d.lightJobs[set * d.jobsPerFrame + j];
+	u32 batched = 0;
+	for (u32 j = 0; j < lightJobs; ++j) {
+		const u32 part = j / d.jobsPerPart;
+		SpuJob &job = d.lightJobs[set * 2 * d.jobsPerPart + j];
 		job.reset(d.lightProgram);
 		if (count)
 			job.addInput(list, count * sizeof(NucleusLight) + shadowed * sizeof(NucleusSpotShadow));
@@ -1278,15 +1288,15 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + buffer));
 		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
 		p->value = value;
-		p->jobs = totalJobs;
+		p->total = d.tiles + aoJobs;
 		p->pitch = d.lightHost[buffer].pitch();
 		p->packed_pitch = d.packedHost[buffer].pitch();
 		p->max_polls = kLightJobMaxPolls;
 		p->width = static_cast<u16>(d.packedHost[buffer].width());
 		p->height = static_cast<u16>(d.packedHost[buffer].height());
 		p->tiles_x = static_cast<u16>(d.tilesX);
-		p->first_tile = static_cast<u16>(j * kTilesPerJob);
-		p->tile_count = static_cast<u16>(std::min(kTilesPerJob, d.tiles - j * kTilesPerJob));
+		p->first_tile = static_cast<u16>(part ? partTiles[0] : 0);
+		p->tile_count = static_cast<u16>(partTiles[part]);
 		p->light_count = static_cast<u16>(count);
 		p->p00 = projection.getCol0().getX();
 		p->p11 = projection.getCol1().getY();
@@ -1295,9 +1305,10 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->map_ea = shadowed ? reinterpret_cast<uintptr_t>(s.host[buffer].data()) : 0;
 		p->map_pitch = shadowed ? s.host[buffer].pitch() : 0;
 		p->shadow_count = shadowed;
+		p->part = part;
 		batch[batched++] = &job;
-		const bool workNext = ++queued == workAt;
-		if (batched == 64 || j + 1 == d.jobsPerFrame || workNext) {
+		const bool workNext = work && workAt <= lightSteps && j + 1 == d.jobsPerPart;
+		if (batched == 64 || j + 1 == lightJobs || workNext) {
 			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
 			if (!ok(r)) {
 				printf("nucleus: light jobs not queued: %s; deferred lighting on the SPUs given up\n",
@@ -1324,7 +1335,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->done_label_ea = reinterpret_cast<uintptr_t>(renderer.labelAddress(kLabelLightsDone + buffer));
 		p->counters_ea = reinterpret_cast<uintptr_t>(&d.counters[set]);
 		p->value = value;
-		p->jobs = totalJobs;
+		p->total = d.tiles + aoJobs;
 		p->max_polls = kLightJobMaxPolls;
 		p->packed_pitch = d.packedHost[buffer].pitch();
 		p->ao_pitch = d.aoHost[buffer].pitch();
@@ -1340,7 +1351,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 		p->bias = ao_.bias;
 		p->direct = ao_.direct < 0.0f ? 0.0f : ao_.direct > 1.0f ? 1.0f : ao_.direct;
 		batch[batched++] = &job;
-		const bool workNext = ++queued == workAt;
+		const bool workNext = work && lightSteps + j + 1 == workAt;
 		if (batched == 64 || j + 1 == d.aoJobsPerFrame || workNext) {
 			const Result r = d.jobs->submitList(batch, batched, d.fences[set], group);
 			if (!ok(r)) {

@@ -343,18 +343,19 @@ static void blur_column(const float *const rows[RING], const float *const depth[
 	}
 }
 
-/* adds the job to the counter line atomically; returns the jobs finished with this one */
+/* adds the job to the counter line atomically; returns the tiles and AO jobs landed with this one */
 static uint32_t count_job(uint64_t ea, uint32_t ticks, uint32_t wait_ticks, uint32_t timeout)
 {
 	static volatile NucleusLightCounters line;
-	uint32_t jobs;
+	uint32_t landed;
 
 	do {
 		mfc_getllar(&line, ea, 0, 0);
 		mfc_read_atomic_status();
-		jobs = line.jobs + 1;
-		line.jobs = jobs;
+		landed = line.landed + 1;
+		line.landed = landed;
 #ifdef NUCLEUS_DEBUG
+		line.jobs += 1;
 		line.ao_jobs += 1;
 		line.ao_ticks += ticks;
 		line.wait_ticks += wait_ticks;
@@ -366,7 +367,7 @@ static uint32_t count_job(uint64_t ea, uint32_t ticks, uint32_t wait_ticks, uint
 #endif
 		mfc_putllc(&line, ea, 0, 0);
 	} while (mfc_read_atomic_status() & MFC_PUTLLC_STATUS);
-	return jobs;
+	return landed;
 }
 
 void marsJobMain(const marsJobEnv *env, const marsJob *job)
@@ -458,7 +459,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	wait_tags((1 << TAG_OUT) | (1 << (TAG_OUT + 1)));
 	mfc_sync(TAG_OUT);
 	wait_tags(1 << TAG_OUT);
-	if (count_job(p->counters_ea, start - spu_readch(SPU_RdDec), wait_start - start, timeout) == p->jobs)
+	if (count_job(p->counters_ea, start - spu_readch(SPU_RdDec), wait_start - start, timeout) == p->total)
 		nucleus_write_label(p->done_label_ea, p->value);
 	if (timeout)
 		marsJobFail(env, NUCLEUS_LIGHT_TIMEOUT);

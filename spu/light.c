@@ -1,5 +1,6 @@
-/* The light job: deferred point and spot lights for a run of screen tiles (src/light_params.h). */
+/* The light job: deferred point and spot lights for the screen tiles it takes (src/light_params.h). */
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <spu_intrinsics.h>
@@ -1368,18 +1369,19 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 
 /* adds the job's numbers to the counter line atomically (without NUCLEUS_DEBUG only the job
  * count, which tells the last job); returns the jobs finished with this one */
-static uint32_t count_job(uint64_t ea, uint32_t tiles_lit, uint32_t tile_lights, uint32_t ticks,
+static uint32_t count_job(uint64_t ea, uint32_t tiles, uint32_t tiles_lit, uint32_t tile_lights, uint32_t ticks,
 						  uint32_t wait_ticks, uint32_t timeout)
 {
 	static volatile NucleusLightCounters line;
-	uint32_t jobs;
+	uint32_t landed;
 
 	do {
 		mfc_getllar(&line, ea, 0, 0);
 		mfc_read_atomic_status();
-		jobs = line.jobs + 1;
-		line.jobs = jobs;
+		landed = line.landed + tiles;
+		line.landed = landed;
 #ifdef NUCLEUS_DEBUG
+		line.jobs += 1;
 		line.tiles_lit += tiles_lit;
 		line.tile_lights += tile_lights;
 		line.spu_ticks += ticks;
@@ -1417,7 +1419,25 @@ static uint32_t count_job(uint64_t ea, uint32_t tiles_lit, uint32_t tile_lights,
 #endif
 		mfc_putllc(&line, ea, 0, 0);
 	} while (mfc_read_atomic_status() & MFC_PUTLLC_STATUS);
-	return jobs;
+	return landed;
+}
+
+#define TAKE	2		/* tiles a job takes at a time: neighbours, and half as many atomic operations */
+
+static uint32_t take_next, take_end;
+
+/* the next tile for this job of those its part's jobs share: false when none is left */
+static int take_tile(const NucleusLightParams *p, uint32_t *x0, uint32_t *y0, uint32_t *rows)
+{
+	if (take_next == take_end) {
+		const uint32_t first = nucleus_atomic_add(p->counters_ea + offsetof(NucleusLightCounters, taken) + 4 * p->part, TAKE);
+		if (first >= p->tile_count)
+			return 0;
+		take_next = first;
+		take_end = first + TAKE < p->tile_count ? first + TAKE : p->tile_count;
+	}
+	tile_rect(p, p->first_tile + take_next++, x0, y0, rows);
+	return 1;
 }
 
 void marsJobMain(const marsJobEnv *env, const marsJob *job)
@@ -1429,6 +1449,7 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	vu *out[2] = { scratch + 4 * TILE_QUADS, scratch + 5 * TILE_QUADS };
 	const uint32_t max_polls = p->max_polls ? p->max_polls : 1000000;
 	uint32_t label, wait_start, start, i, x0 = 0, y0 = 0, rows = 0, nx0 = 0, ny0 = 0, nrows = 0;
+	int more;
 	uint32_t tiles_lit = 0, tile_lights = 0, timeout = 0;
 
 	/* the GPU has copied the frame's G-buffer: without a label, a barrier has seen to it */
@@ -1441,7 +1462,12 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	px_window = px_facing = spu_splats(0u);
 	d_min = 0xffffffffu;
 
-	for (i = 0; i < p->light_count; i += 4) {
+	take_next = take_end = 0;
+	more = take_tile(p, &x0, &y0, &rows);
+	if (more)
+		dma_tile(p->packed_ea, p->packed_pitch, 8, x0, y0, rows, in_list[0], in[0], TAG_IN, 0);
+
+	for (i = 0; more && i < p->light_count; i += 4) {
 		const vf w = { lights[i].position[3], lights[i + 1 < p->light_count ? i + 1 : i].position[3],
 					   lights[i + 2 < p->light_count ? i + 2 : i].position[3],
 					   lights[i + 3 < p->light_count ? i + 3 : i].position[3] };
@@ -1460,18 +1486,13 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	}
 
 	/* tile i lit in buffer i & 1 while tile i + 1 comes in; its output goes out meanwhile */
-	if (p->tile_count) {
-		tile_rect(p, p->first_tile, &x0, &y0, &rows);
-		dma_tile(p->packed_ea, p->packed_pitch, 8, x0, y0, rows, in_list[0], in[0], TAG_IN, 0);
-	}
-	for (i = 0; i < p->tile_count; i++) {
+	for (i = 0; more; i++) {
 		const uint32_t b = i & 1;
 		uint32_t n;
 
-		if (i + 1 < p->tile_count) {
-			tile_rect(p, p->first_tile + i + 1, &nx0, &ny0, &nrows);
+		more = take_tile(p, &nx0, &ny0, &nrows);
+		if (more)
 			dma_tile(p->packed_ea, p->packed_pitch, 8, nx0, ny0, nrows, in_list[b ^ 1], in[b ^ 1], TAG_IN + (b ^ 1), 0);
-		}
 		wait_tags((1 << (TAG_IN + b)) | (1 << (TAG_OUT + b)));
 		n = shade_tile(p, lights, x0, y0, rows, in[b], out[b]);
 		if (n)
@@ -1487,8 +1508,8 @@ void marsJobMain(const marsJobEnv *env, const marsJob *job)
 	wait_tags((1 << TAG_OUT) | (1 << (TAG_OUT + 1)));
 	mfc_sync(TAG_OUT);
 	wait_tags(1 << TAG_OUT);
-	if (count_job(p->counters_ea, tiles_lit, tile_lights, start - spu_readch(SPU_RdDec), wait_start - start,
-				  timeout) == p->jobs)
+	if (count_job(p->counters_ea, i, tiles_lit, tile_lights, start - spu_readch(SPU_RdDec), wait_start - start,
+				  timeout) == p->total && i)
 		nucleus_write_label(p->done_label_ea, p->value);
 	if (timeout)
 		marsJobFail(env, NUCLEUS_LIGHT_TIMEOUT);

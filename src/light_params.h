@@ -3,7 +3,10 @@
 
 /*
  * The light job (BuiltinJobs::Id::Light), shared by the PPU and the SPU: point and spot lights
- * of deferred lighting on the SPUs (LightingMode::DeferredSpu), for a run of screen tiles.
+ * of deferred lighting on the SPUs (LightingMode::DeferredSpu). The jobs share
+ * out a run of screen tiles: each takes the next ones, by a counter, until none is left. There are
+ * more of them than SPUs: an SPU takes a few jobs from the queue at once and keeps them, and every
+ * SPU should find one. Those that find no tile left end at once.
  *
  * The frame's packed G-buffer (shaders/nucleus_gbuffer_packed.cgh) lies in main memory, where the
  * RSX copies it; the job writes the light buffer next to it, in the format of the GPU's light pass
@@ -16,8 +19,9 @@
  *
  * The jobs start once the GPU wrote value to ready_label_ea (once the G-buffer copy landed): a
  * label job waits for it, on one SPU, and a barrier holds these back until it finished, off their
- * SPUs. With ready_label_ea set, each job waits for the label itself instead. After its tiles landed it adds to the counter line, and the job
- * that brings the count to jobs writes value to done_label_ea, which the GPU waits for. A job that
+ * SPUs. With ready_label_ea set, each job waits for the label itself instead. A job adds its tiles
+ * to the counter line's landed once they are, and the job that brings it to total writes value to
+ * done_label_ea, which the GPU waits for: not for jobs an SPU still keeps, with no tile. A job that
  * gives up waiting still lights its tiles (from whatever the buffer holds), so the GPU never
  * stalls, and fails with NUCLEUS_LIGHT_TIMEOUT.
  *
@@ -86,7 +90,9 @@ typedef struct NucleusLightCounters {
 	uint32_t shadow_bytes;	/* loaded of their maps */
 	uint32_t shadow_spans;	/* half tiles whose part of a map was loaded by row spans */
 	uint32_t shadow_skips;	/* ... leaving out rows */
-	uint32_t pad[5];
+	uint32_t taken[2];		/* tiles the jobs have taken: of each part (NucleusLightParams::part) */
+	uint32_t landed;		/* tiles and AO jobs whose output has landed */
+	uint32_t pad[2];
 } __attribute__((aligned(128))) NucleusLightCounters;
 
 typedef struct NucleusLightParams {
@@ -96,12 +102,12 @@ typedef struct NucleusLightParams {
 	uint64_t done_label_ea;		/* written value by the job that finishes the frame */
 	uint64_t counters_ea;		/* NucleusLightCounters */
 	uint32_t value;				/* the frame's label value */
-	uint32_t jobs;				/* the frame's jobs */
+	uint32_t total;				/* the frame's tiles and AO jobs: landed's end */
 	uint32_t pitch;				/* the light buffer's, a multiple of 128 */
 	uint32_t max_polls;			/* of the ready label, about two microseconds each */
 	uint16_t width, height;		/* width a multiple of NUCLEUS_LIGHT_TILE_W */
 	uint16_t tiles_x;			/* tiles per row */
-	uint16_t first_tile;		/* row-major */
+	uint16_t first_tile;		/* the tiles, row-major, the jobs of a part share out among them */
 	uint16_t tile_count;
 	uint16_t light_count;
 	float p00, p11;				/* the projection's scale: ndc = view xy * (p00, p11) / distance */
@@ -112,6 +118,7 @@ typedef struct NucleusLightParams {
 	uint64_t map_ea;			/* the shadow maps: depth in the top 24 bits of a word, map_pitch bytes a row */
 	uint32_t map_pitch;			/* a multiple of 16 */
 	uint32_t shadow_count;		/* the first lights that have one, at most NUCLEUS_LIGHT_SHADOWS */
+	uint32_t part;				/* 0 or 1: whose NucleusLightCounters::taken the jobs count on */
 } NucleusLightParams;
 
 /*
@@ -154,7 +161,7 @@ typedef struct NucleusAoParams {
 	uint64_t done_label_ea;
 	uint64_t counters_ea;
 	uint32_t value;
-	uint32_t jobs;
+	uint32_t total;
 	uint32_t max_polls;
 	uint32_t packed_pitch;
 	uint32_t ao_pitch;			/* a multiple of 16 */
