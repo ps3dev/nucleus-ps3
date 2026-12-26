@@ -21,7 +21,8 @@
  * gives up waiting still lights its tiles (from whatever the buffer holds), so the GPU never
  * stalls, and fails with NUCLEUS_LIGHT_TIMEOUT.
  *
- * Input: light_count NucleusLight back to back (none when 0), at most NUCLEUS_LIGHT_MAX.
+ * Input: light_count NucleusLight back to back (none when 0), at most NUCLEUS_LIGHT_MAX, then
+ * shadow_count NucleusSpotShadow: the first lights' shadow maps, in the lights' order.
  * Scratch: NUCLEUS_LIGHT_SCRATCH bytes (two tiles in, 8 bytes a pixel; two out, 4 bytes a pixel).
  */
 
@@ -34,6 +35,7 @@ extern "C" {
 #define NUCLEUS_LIGHT_TILE_W	64
 #define NUCLEUS_LIGHT_TILE_H	32
 #define NUCLEUS_LIGHT_MAX		256
+#define NUCLEUS_LIGHT_SHADOWS	8		/* shadowed spot lights at most */
 #define NUCLEUS_LIGHT_SCRATCH	(2 * NUCLEUS_LIGHT_TILE_W * NUCLEUS_LIGHT_TILE_H * (8 + 4))
 
 #define NUCLEUS_LIGHT_TIMEOUT	0x4c54	/* marsJobFail error of a job that gave up waiting */
@@ -45,6 +47,16 @@ typedef struct NucleusLight {
 	float spot[4];		/* the cone: xyz = direction * a, w = b, factor saturate(b - l . xyz)^2 (l: unit
 						   vector to the light); (0, 0, 0, 1): a point light */
 } NucleusLight;
+
+/* a spot light's shadow map, in the texels of the map all of them share (map_ea): 80 bytes. A pixel
+ * at view position q, moved along its normal by offset times its distance to the light, takes the
+ * 4 texels around (x, y) = (rows[0] . q, rows[1] . q) / rows[3] . q, half a texel taken off, and
+ * compares them with the depth rows[2] . q / rows[3] . q. */
+typedef struct NucleusSpotShadow {
+	float rows[4][4];
+	float offset;
+	float x0, x1, y1;		/* x lies in x0..x1 and y in 0..y1, their neighbours + 1 included in the map */
+} NucleusSpotShadow;
 
 /* the counter line the jobs add to (128 bytes, main memory, zeroed by the PPU per frame) */
 typedef struct NucleusLightCounters {
@@ -70,7 +82,11 @@ typedef struct NucleusLightCounters {
 	uint32_t list_ticks;	/* of shade_ticks: the rows' light lists */
 	uint32_t ao_ticks;		/* SPU time of the AO jobs (NucleusAoParams), waits excluded */
 	uint32_t ao_jobs;		/* AO jobs finished */
-	uint32_t pad[9];
+	uint32_t shadow_ticks;	/* of shade_ticks: the spot lights' shadows */
+	uint32_t shadow_bytes;	/* loaded of their maps */
+	uint32_t shadow_spans;	/* half tiles whose part of a map was loaded by row spans */
+	uint32_t shadow_skips;	/* ... leaving out rows */
+	uint32_t pad[5];
 } __attribute__((aligned(128))) NucleusLightCounters;
 
 typedef struct NucleusLightParams {
@@ -93,6 +109,9 @@ typedef struct NucleusLightParams {
 	uint32_t packed_pitch;		/* the packed G-buffer's, a multiple of 128 */
 	uint32_t half_res;			/* nonzero: light one pixel of each 2 x 2 (its top left) and fill the
 								   others from those around, weighted by depth (see light.c) */
+	uint64_t map_ea;			/* the shadow maps: depth in the top 24 bits of a word, map_pitch bytes a row */
+	uint32_t map_pitch;			/* a multiple of 16 */
+	uint32_t shadow_count;		/* the first lights that have one, at most NUCLEUS_LIGHT_SHADOWS */
 } NucleusLightParams;
 
 /*
