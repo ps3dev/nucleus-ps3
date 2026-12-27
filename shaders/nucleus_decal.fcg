@@ -38,7 +38,8 @@ void main(float4 color : COLOR0,
 
 	// The surface's normal from the position's change to the next pixels, turned to the camera:
 	// the decal lies on surfaces facing its +y, not on walls (it would smear down them) or undersides.
-	const float3 n = cross(ddx(p), ddy(p));
+	const float3 px = ddx(p), py = ddy(p);
+	const float3 n = cross(px, py);
 	float up = (dot(n, ray.xyz) < 0.0f ? n.y : -n.y) / sqrt(dot(n, n) + 1e-30f);
 #ifdef NUCLEUS_DECAL_NORMALS
 	// The larger of the two, so that a normal map's or a relief's bumps leave no holes in the decal.
@@ -55,7 +56,7 @@ void main(float4 color : COLOR0,
 
 	// A pixel's step on the surface is its size at that distance / the cosine to the ray:
 	// size * along * |ray|^2 / |facing|, times 2 for bumps. A longer one is a jump to another surface.
-	const float2 stepX = ddx(p.xz) * fade.zw, stepY = ddy(p.xz) * fade.zw;
+	const float2 stepX = px.xz * fade.zw, stepY = py.xz * fade.zw;
 	const float measured = max(dot(stepX, stepX), dot(stepY, stepY));
 	const float size = axisY.w * along * distance2;
 	const float size2 = size * size;
@@ -68,16 +69,16 @@ void main(float4 color : COLOR0,
 	up = max(up, facing < 0.0f || (edgeOn && jump) ? stored : -stored);
 
 	// The mip level. The limit stops at the same 6 degrees: towards an outline that cosine goes to 0.
-	const float level = 0.5f * log2(min(measured, size2 / max(facing2, 0.01f * distance2)) + 1e-12f);
+	const float level = 0.5f * log2(min(measured, size2 / max(facing2, 0.01f * distance2)));
 #endif
 
 	const float3 q = abs(p * scale.xyz);	// 1 at the box's faces
-	const float inside = max(q.x, q.z) < 1.0f ? 1.0f : 0.0f;
+	const float inside = step(max(q.x, q.z), 1.0f);
 #ifdef NUCLEUS_DECAL_NORMALS
-	const float4 t = tex2Dlod(diffuseMap, float4(p.xz * uvScale.xy + uvScale.zw, 0.0f, level)) * color;
+	const half4 t = tex2Dlod(diffuseMap, float4(p.xz * uvScale.xy + uvScale.zw, 0.0f, level)) * color;
 #else
 	const float4 t = tex2D(diffuseMap, p.xz * uvScale.xy + uvScale.zw) * color;
 #endif
-	const float a = t.a * inside * saturate((1.0f - q.y) * ray.w) * saturate(up * fade.x + fade.y);
-	oColor = float4(lerp(float3(1.0f, 1.0f, 1.0f), t.rgb, a), 1.0f);
+	const half a = t.a * inside * saturate((1.0f - q.y) * ray.w) * saturate(up * fade.x + fade.y);
+	oColor = float4(lerp(half3(1.0f, 1.0f, 1.0f), t.rgb, a), 1.0f);
 }
