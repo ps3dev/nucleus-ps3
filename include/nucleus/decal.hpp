@@ -75,7 +75,8 @@ struct Decal {
 
 	For marks that stand out on surfaces with holes (fences, grates, leaves), whose edges would show as
 	bright rims. In the deferred lighting modes only, and where no material with a shader of its own (not
-	BuiltinShaders Lit and its twins) reaches into the box. Costs about 65 % more GPU time.
+	BuiltinShaders Lit and its twins) reaches into the box. Costs about 90 % more GPU time,
+	and the texture's maxAnisotropy has no effect.
 	*/
 	bool cleanEdges = false;
 };

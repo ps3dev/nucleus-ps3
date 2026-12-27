@@ -4,7 +4,7 @@
 // NUCLEUS_DECAL_NORMALS (nucleus_decal_normals.fcg, Decal::cleanEdges): the G-buffer's normal too.
 // The one from the depth is wrong in the pixels along a surface's edges, which then miss the decal.
 // There the texture's place jumps too, to the surface behind: the lookup would take the smallest mip
-// level, so it is held to the one the normal and the distance give.
+// level, so the level is worked out here and held to the one the normal and the distance give.
 // NUCLEUS_GBUFFER_PACKED (nucleus_decal_normals_packed.fcg): DeferredSpu's packed G-buffer.
 
 #include "nucleus_gbuffer_packed.cgh"
@@ -15,11 +15,13 @@ void main(float4 color : COLOR0,
 		  float4 camera : TEXCOORD2,
 		  float4 scale : TEXCOORD3,
 		  float4 uvScale : TEXCOORD4,
-		  float2 fade : TEXCOORD5,
 #ifdef NUCLEUS_DECAL_NORMALS
-		  float4 axisY : TEXCOORD6,		// the box's, in view space; w: twice a pixel's size at distance 1
+		  float4 fade : TEXCOORD5,		// zw: texels per unit along the box's x and z
+		  float4 axisY : TEXCOORD6,		// the box's, in view space; w: twice a pixel's size at distance 1, in texels
 		  float3 viewRay : TEXCOORD7,	// ray in view space
 		  uniform sampler2D normalBuffer,
+#else
+		  float2 fade : TEXCOORD5,
 #endif
 		  uniform sampler2D diffuseMap,
 		  uniform sampler2D depthBuffer,
@@ -46,23 +48,33 @@ void main(float4 color : COLOR0,
 #else
 	const float3 s = normalize(g.xyz - 0.5f);
 #endif
-	// Turned to the camera as well: a double-sided surface stores the same normal for both sides.
 	const float stored = dot(s, axisY.xyz);
 	const float facing = dot(s, viewRay);
-	up = max(up, facing < 0.0f ? stored : -stored);
+	const float facing2 = facing * facing;
+	const float distance2 = dot(viewRay, viewRay);
 
 	// A pixel's step on the surface is its size at that distance / the cosine to the ray:
-	// size * along * |ray|^2 / |facing|, times 2 for bumps. The bias takes off what is above it.
-	const float2 stepX = ddx(p.xz), stepY = ddy(p.xz);
-	const float expected = axisY.w * along * dot(viewRay, viewRay) / (abs(facing) + 1e-4f);
-	const float measured = max(dot(stepX, stepX), dot(stepY, stepY)) + 1e-12f;
-	const float bias = min(0.5f * log2(expected * expected / measured), 0.0f);
+	// size * along * |ray|^2 / |facing|, times 2 for bumps. A longer one is a jump to another surface.
+	const float2 stepX = ddx(p.xz) * fade.zw, stepY = ddy(p.xz) * fade.zw;
+	const float measured = max(dot(stepX, stepX), dot(stepY, stepY));
+	const float size = axisY.w * along * distance2;
+	const float size2 = size * size;
+	const bool edgeOn = facing2 < 0.01f * distance2;	// within 6 degrees
+	const bool jump = measured * facing2 > size2;
+
+	// Turned to the camera as well: a double-sided surface stores the same normal for both sides.
+	// Not at a jump within 6 degrees: along a round object's outline the normals between the vertices
+	// point a little away from the camera, and turned round the outline would miss the decal.
+	up = max(up, facing < 0.0f || (edgeOn && jump) ? stored : -stored);
+
+	// The mip level. The limit stops at the same 6 degrees: towards an outline that cosine goes to 0.
+	const float level = 0.5f * log2(min(measured, size2 / max(facing2, 0.01f * distance2)) + 1e-12f);
 #endif
 
 	const float3 q = abs(p * scale.xyz);	// 1 at the box's faces
 	const float inside = max(q.x, q.z) < 1.0f ? 1.0f : 0.0f;
 #ifdef NUCLEUS_DECAL_NORMALS
-	const float4 t = tex2Dbias(diffuseMap, float4(p.xz * uvScale.xy + uvScale.zw, 0.0f, bias)) * color;
+	const float4 t = tex2Dlod(diffuseMap, float4(p.xz * uvScale.xy + uvScale.zw, 0.0f, level)) * color;
 #else
 	const float4 t = tex2D(diffuseMap, p.xz * uvScale.xy + uvScale.zw) * color;
 #endif

@@ -15,7 +15,7 @@
 // NUCLEUS_RELIEF (nucleus_decal_relief.vcg): also the box's x and z axes in view space as
 // TEXCOORD6 (w: the relief's strength) and TEXCOORD7.
 // NUCLEUS_DECAL_NORMALS (nucleus_decal_normals.vcg): the box's y axis (TEXCOORD6, w: decalAxisY's) and box - camera
-// (TEXCOORD7), both in view space.
+// (TEXCOORD7), both in view space; TEXCOORD5 zw: texels per unit along x and z (decalAxisX's and decalAxisZ's w).
 void main(float3 position : POSITION,
 		  uniform float4x4 modelViewProj,
 		  uniform float4 decalSize,
@@ -43,8 +43,12 @@ void main(float3 position : POSITION,
 		  out float4 oRay : TEXCOORD1,
 		  out float4 oCamera : TEXCOORD2,
 		  out float4 oScale : TEXCOORD3,
-		  out float4 oUv : TEXCOORD4,
-		  out float2 oFade : TEXCOORD5)
+#ifdef NUCLEUS_DECAL_NORMALS
+		  out float4 oFade : TEXCOORD5,
+#else
+		  out float2 oFade : TEXCOORD5,
+#endif
+		  out float4 oUv : TEXCOORD4)
 {
 	const float4 p = mul(modelViewProj, float4(position, 1.0f));
 	oPosition = p;
@@ -54,13 +58,15 @@ void main(float3 position : POSITION,
 	oCamera = decalCamera;
 	oScale = decalScale;
 	oUv = float4(decalScale.xz * 0.5f * uvTransform.xy, uvTransform.xy * 0.5f + uvTransform.zw);
-	oFade = decalFade.yz;
 #ifdef NUCLEUS_RELIEF
 	oAxisX = decalAxisX;
 	oAxisZ = decalAxisZ.xyz;
 #endif
 #ifdef NUCLEUS_DECAL_NORMALS
+	oFade = float4(decalFade.yz, decalAxisX.w, decalAxisZ.w);
 	oAxisY = decalAxisY;
 	oViewRay = decalAxisX.xyz * oRay.x + decalAxisY.xyz * oRay.y + decalAxisZ.xyz * oRay.z;
+#else
+	oFade = decalFade.yz;
 #endif
 }

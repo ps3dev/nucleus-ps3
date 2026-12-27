@@ -2339,12 +2339,18 @@ void Scene::drawDecals(Renderer &renderer, const Camera &camera, const Frustum &
 		setDecal(ctx, *shader, decal, camera);
 		if (shader != &decalShader_) {
 			const Matrix3 toView = camera.view().getUpper3x3() * Matrix3(decal.orientation);
-			// Twice a pixel's larger side at view distance 1: the shader's limit for the mip level.
+			// Texels per unit along the box's x and z, and twice a pixel's larger side at view distance 1
+			// in texels: the shader works out the mip level itself.
+			const f32 texelsX = fabsf(decal.uvTransform.getX()) * static_cast<f32>(decal.texture->width()) /
+								static_cast<f32>(decal.size.getX());
+			const f32 texelsZ = fabsf(decal.uvTransform.getY()) * static_cast<f32>(decal.texture->height()) /
+								static_cast<f32>(decal.size.getZ());
 			const Matrix4 projection = camera.projection();
 			const f32 pixel = 2.0f * std::max(2.0f / (projection.getCol0().getX() * static_cast<f32>(renderer.width())),
 											  2.0f / (projection.getCol1().getY() * static_cast<f32>(renderer.height())));
+			const f32 w[3] = { texelsX, pixel * std::max(texelsX, texelsZ), texelsZ };
 			for (u32 a = 0; a < 3; ++a)
-				shader->program.setVertexConst(ctx, shader->axes[a], Vector4(toView.getCol(a), a == 1 ? pixel : 0.0f));
+				shader->program.setVertexConst(ctx, shader->axes[a], Vector4(toView.getCol(a), w[a]));
 		}
 		decal.texture->bind(renderer, static_cast<u32>(shader->program.standardParams().diffuseMap));
 		decalBox_.draw(renderer);
