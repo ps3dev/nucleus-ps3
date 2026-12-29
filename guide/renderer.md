@@ -40,9 +40,10 @@ Reference: [Renderer](@ref nucleus::Renderer), [RendererConfig](@ref nucleus::Re
 - **GPU timing.** `gpuMark(m)` / `gpuMs(from, to)` time parts of the frame the GPU finished
   three frames ago, `gpuFrameMs()` the whole frame, `gpuIdleMs()` how long the GPU waited
   before it (for commands, or without a scene target for the back buffer). With a scene target
-  the wait for the back buffer falls into the frame: into `PostProcess`'s time, which then
-  shows a frame's slack. Marks 0 and 7-9 belong to the renderer, 1-6 and 10 to `Scene`, 12
-  and 13 to `PostProcess`; 11 is free.
+  the wait for the back buffer falls into the frame: `gpuFrameMs()` and `PostProcess::gpuMs()`
+  leave it out, `gpuBackBufferWaitMs()` returns it (at a steady 60 fps, the time the GPU has
+  left over), and `gpuWorkMs(from, to)` is `gpuMs()` without it. Marks 0, 7-9, 16 and 17 belong
+  to the renderer, 1-6, 10, 11, 14 and 15 to `Scene`, 12 and 13 to `PostProcess`.
 - **GPU faults.** On a graphics exception or a GPU wait over 3 s the renderer logs
   `nucleus: GPU stalled ...` and the application quits instead of hanging. Exception `0x105` is
   the RSX refusing a state. Under ps3run with output to a file, use `stdbuf -oL ps3run ...`.

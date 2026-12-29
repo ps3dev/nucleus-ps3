@@ -595,8 +595,10 @@ void Renderer::claimBackBuffer()
 {
 	if (backBufferClaimed_)
 		return;
+	gpuMark(kGpuMarkBackBufferWait);
 	rsxSetWaitLabel(context_, kLabelBufferStatus + backBuffer_, kBufferIdle);
 	rsxSetWriteCommandLabel(context_, kLabelBufferStatus + backBuffer_, kBufferBusy);
+	gpuMark(kGpuMarkBackBufferFree);
 	backBufferClaimed_ = true;
 }
 
@@ -1044,7 +1046,7 @@ void Renderer::gpuMark(u32 mark)
 		return;
 	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
 	rsxSetTimeStamp(context_, kReportGpuMarks + slot * kGpuMarks + mark);
-	gpuMarksSet_[slot] |= static_cast<u16>(1u << mark);
+	gpuMarksSet_[slot] |= 1u << mark;
 #else
 	(void)mark;
 #endif
@@ -1057,13 +1059,27 @@ f32 Renderer::gpuMs(u32 from, u32 to) const
 	return static_cast<f32>(static_cast<s64>(gpuTimes_[to] - gpuTimes_[from])) * 1e-6f;
 }
 
+f32 Renderer::gpuWorkMs(u32 from, u32 to) const
+{
+	const f32 ms = gpuMs(from, to);
+	const f32 wait = gpuBackBufferWaitMs();
+	const bool within = ms >= 0.0f && wait >= 0.0f && gpuTimes_[kGpuMarkBackBufferWait] >= gpuTimes_[from] &&
+						gpuTimes_[kGpuMarkBackBufferFree] <= gpuTimes_[to];
+	return within ? ms - wait : ms;
+}
+
+f32 Renderer::gpuBackBufferWaitMs() const
+{
+	return gpuMs(kGpuMarkBackBufferWait, kGpuMarkBackBufferFree);
+}
+
 f32 Renderer::gpuFrameMs() const
 {
-	const f32 first = gpuMs(kGpuMarkFrameStart, kGpuMarkSplit);
-	const f32 second = gpuMs(kGpuMarkResume, kGpuMarkFrameEnd);
+	const f32 first = gpuWorkMs(kGpuMarkFrameStart, kGpuMarkSplit);
+	const f32 second = gpuWorkMs(kGpuMarkResume, kGpuMarkFrameEnd);
 	if (first >= 0.0f && second >= 0.0f)
 		return first + second;
-	return gpuMs(kGpuMarkFrameStart, kGpuMarkFrameEnd);
+	return gpuWorkMs(kGpuMarkFrameStart, kGpuMarkFrameEnd);
 }
 
 // From the latest end of an earlier frame's work before this frame's start (a split frame's

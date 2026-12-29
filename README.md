@@ -180,15 +180,15 @@ changes, and gets its page in the API reference from a block in `examples/exampl
 ## Performance
 
 GPU time of camera_demo's scene per frame on a PS3 at 960x1080, with 112 point lights, 4 spot lights,
-shadows, normal maps, sky reflections, decals and particles; post-processing adds 2.55 ms:
+shadows, normal maps, sky reflections, decals and particles; post-processing adds 2.6 ms:
 
 | View | Forward | Deferred | Deferred on the SPUs |
 |---|---|---|---|
-| field (43 lights in view) | 13.7 ms | 9.2 ms | 8.0 ms |
-| row (the start view) | 17.2 ms | 13.3 ms | 9.5 ms |
-| fence (low, under the spots) | 18.3 ms | 16.9 ms | 10.8 ms |
-| overview (from high above) | 11.4 ms | 9.9 ms | 8.0 ms |
-| close (low over the floor, in the cones) | 24.3 ms | 21.7 ms | 12.8 ms |
+| field (43 lights in view) | 13.9 ms | 9.6 ms | 8.2 ms |
+| row (the start view) | 17.5 ms | 13.9 ms | 9.8 ms |
+| fence (low, under the spots) | 18.3 ms | 17.0 ms | 10.7 ms |
+| overview (from high above) | 11.8 ms | 10.6 ms | 8.4 ms |
+| close (low over the floor, in the cones) | 24.5 ms | 21.9 ms | 12.9 ms |
 
 Deferred on the SPUs holds 60 Hz in every view, with ambient occlusion on top. How it is measured, and
 more figures, are in the [lighting guide](https://ps3dev.github.io/nucleus-ps3/guide_lighting.html); 1000 falling

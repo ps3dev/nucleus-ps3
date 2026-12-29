@@ -480,7 +480,7 @@ public:
 	Marks 1 to 6 and 10 to 15 are free to use; Scene uses 1 to 6, 10, 11, 14 and 15, PostProcess 12
 	and 13.
 	*/
-	static constexpr u32 kGpuMarks = 16;
+	static constexpr u32 kGpuMarks = 18;
 
 	/*! \brief Set by the renderer at the start of the frame's work, after waiting for the back
 	buffer.
@@ -492,6 +492,9 @@ public:
 	static constexpr u32 kGpuMarkResume = 8;	/*!< \brief Set at the start of a split frame's second part. */
 	/*! \brief Set at the end of the frame's work, before the flip. */
 	static constexpr u32 kGpuMarkFrameEnd = 9;
+	/*! \brief Set before the GPU waits for the back buffer to leave the screen. */
+	static constexpr u32 kGpuMarkBackBufferWait = 16;
+	static constexpr u32 kGpuMarkBackBufferFree = 17;	/*!< \brief Set once that wait is over. */
 
 	/*! \brief Has the GPU record the time it reaches this point of the frame (a report timestamp,
 	ns).
@@ -514,8 +517,24 @@ public:
 	*/
 	f32 gpuMs(u32 from, u32 to) const;
 
-	/*! \brief Returns the GPU time of the frame's own work in ms, split or not (as gpuMs()). */
+	/*! \brief As gpuMs(), without the wait for the back buffer if that lies between the marks.
+
+	\param from The earlier mark.
+	\param to The later mark.
+	\return Milliseconds; negative as with gpuMs().
+	*/
+	f32 gpuWorkMs(u32 from, u32 to) const;
+
+	/*! \brief Returns the GPU time of the frame's own work in ms, split or not (as gpuWorkMs()). */
 	f32 gpuFrameMs() const;
+
+	/*! \brief Returns how long the GPU waited for the frame's back buffer to leave the screen, in ms
+	(as gpuMs()).
+
+	With a scene target (setSceneTarget()) that is within the frame, and is time the GPU has left
+	over; without one it is before the frame's work, a part of gpuIdleMs().
+	*/
+	f32 gpuBackBufferWaitMs() const;
 
 	/*! \brief Returns how long the GPU had nothing to do before the frame's work began, in ms (as
 	gpuMs()).
@@ -688,8 +707,8 @@ private:
 
 	u32 backBuffer_ = 0;
 	u32 lastPreparedBuffer_ = 0;
-	u16 gpuMarksSet_[kFramesInFlight] = {};	// per frame slot: bit m = gpuMark(m) was called
-	u16 gpuTimesSet_ = 0;					// gpuTimes_: marks of the newest finished frame
+	u32 gpuMarksSet_[kFramesInFlight] = {};	// per frame slot: bit m = gpuMark(m) was called
+	u32 gpuTimesSet_ = 0;					// gpuTimes_: marks of the newest finished frame
 	u64 gpuTimes_[kGpuMarks] = {};
 	u64 gpuEnds_[2] = {};	// kGpuMarkFrameEnd of the two frames before gpuTimes_' (0: not set)
 	u64 frameIndex_ = 0;

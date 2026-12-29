@@ -445,7 +445,7 @@ void PostProcess::runMlaa(Renderer &renderer)
 
 f32 PostProcess::gpuMs(const Renderer &renderer) const
 {
-	return renderer.gpuMs(kGpuMarkStart, kGpuMarkEnd);
+	return renderer.gpuWorkMs(kGpuMarkStart, kGpuMarkEnd);
 }
 
 } // namespace nucleus

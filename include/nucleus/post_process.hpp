@@ -206,7 +206,8 @@ public:
 	*/
 	void apply(Renderer &renderer, const Camera *camera = nullptr);
 
-	/*! \brief GPU time of apply() in the newest frame the GPU has finished (Renderer::gpuMs).
+	/*! \brief GPU time of apply() in the newest frame the GPU has finished, without its wait for the
+	back buffer (Renderer::gpuWorkMs).
 
 	\param renderer The renderer given to init().
 	\return Milliseconds; negative without a finished frame and in builds without NUCLEUS_DEBUG.

@@ -1197,6 +1197,7 @@ protected:
 		add(perf_.decals, st.gpuDecalsMs);
 		add(perf_.gpuFrame, renderer().gpuFrameMs());
 		add(perf_.gpuIdle, renderer().gpuIdleMs());
+		add(perf_.backBuffer, renderer().gpuBackBufferWaitMs());
 		add(perf_.post, post_.gpuMs(renderer()));
 		perf_.cpu += cpuMs();
 		perf_.frame += frameMs();
@@ -1207,12 +1208,12 @@ protected:
 		const Point3 &pos = camera_.position();
 		const Vector3 fwd = camera_.forward();
 		printf("perf: %s gpu %.2f = gbuffer %.2f (copy %.2f) + lights %.2f + shading %.2f (shadows %.2f, %u casters, "
-			   "%u spot maps, %u casters; light passes %.2f, decals %.3f of %u) | gpu frame %.2f idle %.2f"
+			   "%u spot maps, %u casters; light passes %.2f, decals %.3f of %u) | gpu frame %.2f idle %.2f back buffer %.2f"
 			   " | post %.2f | cpu %.2f frame %.2f | draws %u lights %u | spu %.2f wait %.2f ao %.2f particles %.2f gpu %.2f (%u, hits %u) tiles %u/%u lights/tile %.1f timeouts %u"
 			   " | pos %.1f %.1f %.1f fwd %.2f %.2f %.2f\n",
 			   mode, perf_.total / n, perf_.gbuffer / n, perf_.copy / n, perf_.lights / n, perf_.shading / n,
 			   perf_.shadow / n, st.shadowCasters, st.spotShadows, st.spotShadowCasters, perf_.passes / n, perf_.decals / n, st.decals,
-			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
+			   perf_.gpuFrame / n, perf_.gpuIdle / n, perf_.backBuffer / n, perf_.post / n, perf_.cpu / n, perf_.frame / n, st.drawn, st.deferredLights, perf_.spu / n, perf_.spuWait / n, perf_.ao / n,
 			   perf_.particles / n, perf_.particlesGpu / n, sparks_.alive() + smoke_.alive() + mist_.alive(),
 			   sparks_.sceneHits(), st.spuTilesLit, st.spuTiles, st.spuTilesLit ? static_cast<f32>(st.spuTileLights) / st.spuTilesLit : 0.0f,
 			   st.spuTimeouts, static_cast<f32>(pos.getX()),
@@ -1743,7 +1744,7 @@ private:
 	f32 shininess_ = 32.0f;
 	struct Perf {
 		f32 total = 0, gbuffer = 0, copy = 0, lights = 0, shading = 0, shadow = 0, cpu = 0, frame = 0, spu = 0, spuWait = 0;
-		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0, decals = 0;
+		f32 passes = 0, gpuFrame = 0, gpuIdle = 0, backBuffer = 0, post = 0, ao = 0, particles = 0, particlesGpu = 0, decals = 0;
 		f32 load = 0, frameMax = 0;
 		u32 loadLate = 0;
 		f32 physics = 0, physicsMax = 0, physicsPpu = 0, physicsWait = 0, physicsWaitMax = 0;
