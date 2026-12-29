@@ -6,12 +6,12 @@
 //   Left stick: walk, run    Right stick: turn the camera
 //   Cross: jump              Square, held by a lamp: light it
 //   Triangle: begin anew     Start: quit
-//   Select: times on screen (debug builds, make DEBUG=1)
+//   Select: times on screen (profile builds, make PROFILE=1)
 //
 // Arguments:
 //   --demo: plays one game by itself, prints a "lamplighter:" line every ten seconds, and
-//   quits. In debug builds it also writes pictures to <dir>lamplighter-<n>.png.
-//   --bench (debug builds): prints the times of six views with every lamp burning and all robots in
+//   quits. In profile builds it also writes pictures to <dir>lamplighter-<n>.png.
+//   --bench (profile builds): prints the times of six views with every lamp burning and all robots in
 //   the square, with the lamps' shadows and without, writes a picture of each and quits
 //   --no-lamp-shadows: the four lamps about the square throw none, as the others
 //   <a number>: seconds after which the demo ends at the latest
@@ -141,7 +141,7 @@ protected:
 
 	void onUpdate(f32 dt) override
 	{
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		if (picture_ && !--picture_) {	// of the frame before: one that is being drawn can't be read
 			screenshot();
 			timed_ = 0;			// the next frames' times count that too
@@ -200,7 +200,7 @@ protected:
 			follow_.update(input(), &world_, feet, frameTime_, camera_);
 		}
 		robot_.setVisible(follow_.distance() > 0.55f || bench_);
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		if (bench_)
 			benchView();
 #endif
@@ -690,7 +690,7 @@ private:
 			quit();
 	}
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	// --bench: each view with 4, 3, 2, 1 and 0 of the lamps throwing shadows.
 	void benchView()
 	{

@@ -80,7 +80,7 @@ export PATH=$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin
 make             # lib/libnucleus.a, the samples and the examples
 make lib         # the library only
 make examples    # the library and the examples only
-make DEBUG=1     # development build (see below)
+make PROFILE=1   # profile build (see below)
 make install     # into $(PSL1GHT): INSTALL_DIR=<dir> installs elsewhere
 make doc         # the documentation (HTML) into docs/ (see Documentation)
 make clean
@@ -91,14 +91,18 @@ converters (`tools/*.py`) to `bin`.
 SPU jobs, the built-in ones and a game's own, build through `spu/Makefile`, which finds their
 headers in the repository.
 
-`make DEBUG=1` defines `NUCLEUS_DEBUG` (`include/nucleus/debug.hpp`) for the library, its SPU
-jobs and the samples. Only that build measures: GPU timestamps, PPU frame times and the stats
+`make PROFILE=1` is the release build with measuring in it: it defines `NUCLEUS_PROFILE`
+(`include/nucleus/profile.hpp`) for the library, its SPU jobs and the samples. Only that build measures: GPU timestamps, PPU frame times and the stats
 overlay, the `RenderStats` / `SceneStats` / SPU light job counters. It also has the debug
 readbacks `Scene::dumpLighting`, `Texture::readTexels` and `Renderer::readFrame`. Without it the
 API stays the same: counters read 0, GPU times -1, `dumpLighting` returns `ErrNotInBuild` and
 the readbacks return false; the samples then show no stats, and `Scene::setSpuLightsOnGpu`
-(DeferredSpu lit by the GPU, for comparing) does nothing. Run `make clean` when switching. `make DEBUG_RSX=1` also has the
-GPU label every draw, for finding the draw that faults.
+(DeferredSpu lit by the GPU, for comparing) does nothing. Run `make clean` when switching.
+
+`make DEBUG=1` is PSL1GHT's build for a debugger: easy to step through, slower, and without the
+measuring unless `PROFILE=1` is given too. (Until December 2026 `DEBUG=1` was the name of the
+profile build, and `NUCLEUS_PROFILE` was `NUCLEUS_DEBUG`.) `make DEBUG_RSX=1` has the GPU label every
+draw, for finding the draw that faults.
 
 Each sample builds a `.self`: `make run` loads it with `ps3load`, `make pkg` builds a package
 for the XMB. Each shows its controls on screen and lists them at the top of its `main.cpp`.

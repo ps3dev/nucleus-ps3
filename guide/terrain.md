@@ -54,7 +54,7 @@ ground.specular = Color(0, 0, 0);
 ## What it costs {#guide_terrain_cost}
 
 GPU time a frame of 256 x 256 m of hills with 24 columns, a sun with shadows, a point light and a spot
-light, at 960x1080 (debug build):
+light, at 960x1080 (profile build):
 
 | View | Triangles | Forward, one texture | Forward, four | Deferred, four | Deferred on the SPUs, four |
 |---|---|---|---|---|---|

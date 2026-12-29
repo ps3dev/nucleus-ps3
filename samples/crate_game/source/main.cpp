@@ -4,11 +4,11 @@
 //   Left stick: walk        Right stick: look around
 //   R1 (or R2): throw; the longer it is held, the harder
 //   Cross: jump             Triangle: begin anew          Start: quit
-//   Select: times on screen (debug builds, make DEBUG=1)
+//   Select: times on screen (profile builds, make PROFILE=1)
 //
 // Arguments:
 //   --demo: the game plays by itself, for two rounds, prints a "crate_game:" line every ten
-//   seconds, and quits. In debug builds it also writes pictures to <dir>crate-game-<n>.png.
+//   seconds, and quits. In profile builds it also writes pictures to <dir>crate-game-<n>.png.
 //   <a number>: seconds after which the demo ends at the latest
 //   <dir>: where to, with a trailing slash (default /host_root/tmp/)
 //
@@ -137,7 +137,7 @@ protected:
 
 	void onUpdate(f32 dt) override
 	{
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		if (picture_) {			// of the frame before: one that is being drawn can't be read
 			picture_ = false;
 			screenshot();
@@ -505,7 +505,7 @@ private:
 			quit();
 	}
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	void screenshot()
 	{
 		Renderer &r = renderer();

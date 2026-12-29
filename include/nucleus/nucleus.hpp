@@ -80,7 +80,7 @@ Short programs, one per topic, in <tt>examples/</tt>:
    \ref nucleus::ShaderProgram "ShaderProgram".
  - Your own SPU programs: \ref nucleus::SpuJobs "SpuJobs",
    \ref nucleus::BuiltinJobs "BuiltinJobs".
- - Measuring: debug.hpp, \ref nucleus::SceneStats "SceneStats",
+ - Measuring: profile.hpp, \ref nucleus::SceneStats "SceneStats",
    \ref nucleus::RenderStats "RenderStats", \ref nucleus::DebugText "DebugText".
 
 \section main_conventions Conventions

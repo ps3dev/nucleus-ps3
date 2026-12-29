@@ -87,7 +87,7 @@ enum class TextureFormat : u8 {
 /*! \brief Whether textures created from pixels are compressed, by the PPU as they are created.
 
 The encoder is fast: 256 x 256 with its mip levels took 15 ms compressed against 18 ms for Argb8
-(debug build; writing RSX memory costs more than encoding). Compressed textures take less memory and
+(profile build; writing RSX memory costs more than encoding). Compressed textures take less memory and
 less bandwidth when sampled, at some loss of quality: each 4x4 block holds at most 4 colours on a
 line between two endpoints. Hard edges and noise suffer most. For normal maps keep None.
 */
@@ -250,8 +250,8 @@ public:
 
 	\param out Receives height rows of width * bytesPerTexel() bytes, top to bottom, without
 	padding.
-	\return False for swizzled and compressed textures, and in builds without NUCLEUS_DEBUG
-	(debug.hpp).
+	\return False for swizzled and compressed textures, and in builds without NUCLEUS_PROFILE
+	(profile.hpp).
 	*/
 	bool readTexels(void *out) const;
 

@@ -83,7 +83,7 @@
 #include "nucleus_unlit_fpo.h"
 #include "nucleus_unlit_skinned_vpo.h"
 #include "nucleus_unlit_vpo.h"
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 // Scene::setSpuLightsOnGpu only: release programs leave them out.
 #include "nucleus_deferred_light_packed_fpo.h"
 #include "nucleus_deferred_spot_packed_fpo.h"
@@ -180,7 +180,7 @@ Result load(ShaderProgram &program, Id id)
 	case Id::DeferredLight:
 		return program.load("deferred_light", nucleus_deferred_light_vpo, nucleus_deferred_light_fpo);
 	case Id::DeferredLightPacked:
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		return program.load("deferred_light_packed", nucleus_deferred_light_vpo, nucleus_deferred_light_packed_fpo);
 #else
 		return Result::ErrNotInBuild;
@@ -190,7 +190,7 @@ Result load(ShaderProgram &program, Id id)
 	case Id::DeferredSpot:
 		return program.load("deferred_spot", nucleus_deferred_light_vpo, nucleus_deferred_spot_fpo);
 	case Id::DeferredSpotPacked:
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		return program.load("deferred_spot_packed", nucleus_deferred_light_vpo, nucleus_deferred_spot_packed_fpo);
 #else
 		return Result::ErrNotInBuild;

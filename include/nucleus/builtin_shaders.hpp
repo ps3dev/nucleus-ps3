@@ -172,12 +172,12 @@ enum class Id {
 	/*! \brief DeferredLight from the packed G-buffer (DeferredSpu lit by the GPU,
 	Scene::setSpuLightsOnGpu).
 
-	NUCLEUS_DEBUG builds only: otherwise load() returns ErrNotInBuild. Uses lightPosition,
+	NUCLEUS_PROFILE builds only: otherwise load() returns ErrNotInBuild. Uses lightPosition,
 	lightColor, deferredParams, packedBuffer.
 	*/
 	DeferredLightPacked,
 	DeferredSpot,		/*!< \brief DeferredLight for spot lights: times the cone. Uses also lightSpot. */
-	DeferredSpotPacked,	/*!< \brief DeferredLightPacked for spot lights, in NUCLEUS_DEBUG builds only. */
+	DeferredSpotPacked,	/*!< \brief DeferredLightPacked for spot lights, in NUCLEUS_PROFILE builds only. */
 
 	/*! \brief DeferredSpot with the spot light's shadow (Scene::initSpotShadows).
 
@@ -301,7 +301,7 @@ const void *oneCascadeTwin(const ShaderProgram &program);
 
 \param program Receives the shader.
 \param id Which one.
-\return Result::Ok, ErrInvalidArgument, ErrNotInBuild for a shader only NUCLEUS_DEBUG builds have,
+\return Result::Ok, ErrInvalidArgument, ErrNotInBuild for a shader only NUCLEUS_PROFILE builds have,
 or ErrRsxAlloc.
 */
 Result load(ShaderProgram &program, Id id);

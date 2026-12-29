@@ -15,14 +15,14 @@
 //   The camera flies freely (FlyCameraController): yaw, pitch and roll about its own axes.
 //   D-pad left switches the point lights between forward (a pass per light) and deferred
 //   lighting (G-buffer, light buffer); the overlay shows the frame time of both.
-//   L3 (click) writes the frame on screen to <dir>nucleus-shot-<n>.png (debug builds), with
+//   L3 (click) writes the frame on screen to <dir>nucleus-shot-<n>.png (profile builds), with
 //   shadows the shadow map too (nucleus-shot-<n>-shadow.*, Scene::dumpShadows).
 //   Select + L3 (click) dumps the light buffers for comparing: the animation freezes, the same frame is
 //   rendered deferred, deferred-spu lit by the GPU and deferred-spu lit by the SPUs, and each
 //   light buffer goes to <dir>nucleus-<n>-<mode>-light.argb (Scene::dumpLighting; the SPU
 //   frame adds its G-buffer and lights). <dir>: the program's first argument, by default
 //   /host_root/tmp/ (the host's /tmp under ps3run).
-//   --bench: a fixed benchmark tour for comparing builds (debug builds only, make DEBUG=1;
+//   --bench: a fixed benchmark tour for comparing builds (profile builds only, make PROFILE=1;
 //   ignored otherwise): every light on, the animation frozen, the camera visits kBenchStops views; at
 //   each it runs every lighting mode for kBenchLines perf lines, prints "bench: <view> <mode>
 //   gpu <ms>" and writes the frame to <dir>nucleus-bench-<view>-<mode>.png. After the first
@@ -165,13 +165,13 @@ Color hueColor(f32 h)
 class CameraDemo : public Application {
 public:
 	void setDumpDir(const char *dir) { snprintf(dumpDir_, sizeof(dumpDir_), "%s", dir); }
-	// --bench measures: a debug build only (the stats it reads stay unset otherwise).
+	// --bench measures: a profile build only (the stats it reads stay unset otherwise).
 	void setBench()
 	{
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		bench_ = true;
 #else
-		printf("bench: needs a debug build (make DEBUG=1); ignored\n");
+		printf("bench: needs a profile build (make PROFILE=1); ignored\n");
 #endif
 	}
 	// The colour textures (floor, grid, fence) DXT-compressed; the normal maps stay A8R8G8B8.
@@ -978,7 +978,7 @@ protected:
 			applySky();
 		} else if (in.pressed(BtnLeft) && dumpStep_ < 0) {
 			// forward -> deferred -> deferred-spu lit by the GPU (the packed G-buffer, for comparing;
-			// debug builds) -> deferred-spu (when available)
+			// profile builds) -> deferred-spu (when available)
 			const LightingMode m = scene_.lightingMode();
 			if (m == LightingMode::Forward) {
 				scene_.setLightingMode(LightingMode::Deferred);
@@ -1064,7 +1064,7 @@ protected:
 		const u32 w = r.width(), h = r.height();
 		u8 *pixels = static_cast<u8 *>(malloc(w * h * 3));
 		if (!pixels || !r.readFrame(pixels)) {
-			printf("screenshot: not in this build (make DEBUG=1)\n");
+			printf("screenshot: not in this build (make PROFILE=1)\n");
 			free(pixels);
 			return;
 		}
@@ -1158,7 +1158,7 @@ protected:
 	// first kFramesSettle frames are skipped: their stats are of frames drawn in the old mode.
 	void logPerf()
 	{
-#ifndef NUCLEUS_DEBUG
+#ifndef NUCLEUS_PROFILE
 		return;	// nothing measured
 #endif
 		static constexpr u32 kPerfFrames = 120;
@@ -1262,7 +1262,7 @@ protected:
 		t.setColor(0.6f, 0.9f, 1.0f);
 		y = t.print(0, y, "nucleus camera_demo - fly camera, forward / deferred lights");
 		t.setColor(1.0f, 1.0f, 1.0f);
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  candidates %u  culled %u  drawn %u  dropped %u",
 					 st.nodes, st.candidates, st.culled, st.drawn, st.dropped);
@@ -1275,7 +1275,7 @@ protected:
 					 : swarmOn_		 ? (noSpots_ ? "112" : "112 + 4 spots")
 									 : (noSpots_ ? "12" : "12 + 4 spots"),
 					 shininess_, textures_ == 0 ? "on, normal maps" : textures_ == 1 ? "on" : "off");
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		const bool deferred = scene_.lightingMode() != LightingMode::Forward;
 		if (deferred) {
 			y = t.printf(0, y, "%s  g-buffer draws %u  lights %u  forward light passes %u",
@@ -1312,7 +1312,7 @@ protected:
 		y = t.printf(0, y, "decals: %u drawn, %.2f ms GPU time; %u with relief, over %u objects", st.decals,
 					 st.gpuDecalsMs > 0.0f ? st.gpuDecalsMs : 0.0f, st.reliefDecals, st.reliefDraws);
 #else
-		// The stats and times are measured in debug builds only: just the mode.
+		// The stats and times are measured in profile builds only: just the mode.
 		y = t.print(0, y, scene_.lightingMode() == LightingMode::Forward	 ? "FORWARD"
 						  : scene_.lightingMode() == LightingMode::Deferred ? "DEFERRED"
 																			 : "DEFERRED SPU");

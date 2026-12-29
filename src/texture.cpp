@@ -761,7 +761,7 @@ Result Texture::createInHostMemory(Renderer &renderer, u32 width, u32 height, Te
 
 bool Texture::readTexels(void *out) const
 {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	if (!data_ || swizzled_ || compressed() || !out)
 		return false;
 	const u32 row = width_ * bytesPerTexel();

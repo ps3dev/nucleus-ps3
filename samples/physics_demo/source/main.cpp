@@ -15,7 +15,7 @@
 // Arguments:
 //   --bench: every scene on the SPUs, then on the PPU, kBenchSteps steps each, one a frame
 //   (the storm on the SPUs only)
-//   (debug builds only, make DEBUG=1). Prints a "physics:" line each: times per step, how far the
+//   (profile builds only, make PROFILE=1). Prints a "physics:" line each: times per step, how far the
 //   bodies sank into the floor, how fast they still move, the PPU's places against the SPUs', and
 //   what a line through the bodies takes;
 //   writes the last frame to <dir>nucleus-physics-<scene>-<spu|ppu>.png, then quits.
@@ -61,10 +61,10 @@ class PhysicsDemo : public Application {
 public:
 	void setBench()
 	{
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		bench_ = true;
 #else
-		printf("bench: needs a debug build (make DEBUG=1); ignored\n");
+		printf("bench: needs a profile build (make PROFILE=1); ignored\n");
 #endif
 	}
 	void setDir(const char *dir) { dir_ = dir; }
@@ -188,7 +188,7 @@ protected:
 		y = t.printf(0, y, "bodies %u, asleep %u  pairs %u  contacts %u  hits %u", p.bodies, p.asleep, p.pairs, p.contacts, world_.hitCount());
 		if (seen)
 			y = t.printf(0, y, "looking at body %u, %.2f m away", hit.body & 0xffff, kLook * hit.fraction);
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		if (onSpus_)
 			y = t.printf(0, y, "a step: SPUs %.2f ms (solver %.2f), PPU %.2f ms, of it waiting %.2f", p.spuMs, p.solveMs,
 						 p.ppuMs, p.waitMs);

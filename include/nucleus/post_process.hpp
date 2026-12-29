@@ -210,7 +210,7 @@ public:
 	back buffer (Renderer::gpuWorkMs).
 
 	\param renderer The renderer given to init().
-	\return Milliseconds; negative without a finished frame and in builds without NUCLEUS_DEBUG.
+	\return Milliseconds; negative without a finished frame and in builds without NUCLEUS_PROFILE.
 	*/
 	f32 gpuMs(const Renderer &renderer) const;
 	static constexpr u32 kGpuMarkStart = 12;	/*!< \brief Renderer GPU mark at the start of apply(). */

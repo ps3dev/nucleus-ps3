@@ -45,7 +45,7 @@ are shaded (`Scene::setSpotMasks`, on by default; for half angles up to 75°). I
 
   The renderer's width must be a multiple of 64. DeferredSpu needs about 27 MB of host memory;
   camera_demo uses a 48 MB host buffer. `setSpuLightsOnGpu(true)` lights the packed G-buffer on
-  the GPU, for comparing (debug builds only). The SPUs' light buffer is at most 1/255 from an exact reference.
+  the GPU, for comparing (profile builds only). The SPUs' light buffer is at most 1/255 from an exact reference.
 
 ## Half-resolution lights
 
@@ -176,7 +176,7 @@ are left out: lamplighter's village showed no difference from it.
 
 ## Measured times {#guide_lighting_times}
 
-camera_demo `--bench` (debug builds) tours five views with every light on (112 point lights,
+camera_demo `--bench` (profile builds) tours five views with every light on (112 point lights,
 4 spot lights), the animation frozen, and runs each lighting mode in each; it prints the GPU
 times, writes a screenshot of each and quits. 960x1080, normal maps, shadows (3 cascades of
 1024) and spot shadows (4 maps of 512), the sky with its reflections, and fog. GPU time of the

@@ -65,7 +65,7 @@ typedef struct PhysJob {
 typedef struct PhysCount {
 	uint32_t first;				/* contacts: where its run starts */
 	uint32_t count;				/* pairs: found, also those there was no room for */
-	uint32_t ticks;				/* its SPU time (debug builds) */
+	uint32_t ticks;				/* its SPU time (profile builds) */
 	uint32_t awake;				/* contacts: those to solve, constraints from first on */
 } __attribute__((aligned(16))) PhysCount;
 
@@ -74,7 +74,7 @@ typedef struct PhysResult {
 	uint32_t dropped;
 	uint32_t contacts;
 	uint32_t hits;
-	uint32_t ticks;				/* the solve job's SPU time (debug builds) */
+	uint32_t ticks;				/* the solve job's SPU time (profile builds) */
 	uint32_t asleep;			/* bodies */
 	uint32_t pad[2];
 } __attribute__((aligned(16))) PhysResult;

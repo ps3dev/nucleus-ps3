@@ -88,7 +88,7 @@ constexpr u32 kMaskSlices = 16;
 constexpr f32 kMaskMaxAngle = 1.3f;
 constexpr f32 kMaskMargin = 1.02f;	// about a second: the GPU should be there long before
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 // A positive half float's bits (the light job's depth range) as a float; no infinities or NaNs.
 f32 halfToFloat(u32 bits)
 {
@@ -677,7 +677,7 @@ void Scene::render(Renderer &renderer, const Camera &camera)
 	const u32 nodes = stats_.nodes;
 	stats_ = SceneStats();
 	stats_.nodes = nodes;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	stats_.gpuGBufferMs = renderer.gpuMs(kGpuMarkScene, kGpuMarkGBuffer);
 	stats_.gpuLightsMs = renderer.gpuMs(kGpuMarkGBuffer, kGpuMarkLights);
 	stats_.gpuShadingMs = renderer.gpuMs(kGpuMarkLights, kGpuMarkSceneEnd);
@@ -917,7 +917,7 @@ Result Scene::initDeferredSpu(Renderer &renderer, SpuJobs *jobs)
 	if (ok(s)) s = BuiltinShaders::load(d.reliefPacked[3], BuiltinShaders::Id::LitEnvReliefPackedSkinned);
 	if (ok(s)) s = BuiltinShaders::load(d.reliefSpot[0], BuiltinShaders::Id::LitSpotRelief);
 	if (ok(s)) s = BuiltinShaders::load(d.reliefSpot[1], BuiltinShaders::Id::LitSpotReliefSkinned);
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	// setSpuLightsOnGpu: the GPU's light passes on the packed G-buffer.
 	if (ok(s)) s = BuiltinShaders::load(d.lightPackedShader, BuiltinShaders::Id::DeferredLightPacked);
 	if (ok(s)) s = BuiltinShaders::load(d.spotPackedShader, BuiltinShaders::Id::DeferredSpotPacked);
@@ -1159,7 +1159,7 @@ bool Scene::beginSpuFrame(Renderer &renderer)
 		d.spuReady = false;
 		return false;
 	}
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	if (d.setUsed[set]) {
 		const NucleusLightCounters &c = d.counters[set];
 		constexpr f32 kTicksPerMs = 79800.0f;	// the SPU decrementer: the timebase, 79.8 MHz
@@ -1369,7 +1369,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	}
 	aoFrame_ = ao;
 	d.setUsed[set] = true;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	d.lastSet = set;
 	d.lastBuffer = buffer;
 	d.lastLightCount = count;
@@ -1380,7 +1380,7 @@ bool Scene::submitLightJobs(Renderer &renderer, const Camera &camera, const Frus
 	return true;
 }
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 namespace {
 
 bool writeFile(const char *prefix, const char *name, const void *data, u32 bytes)
@@ -1415,7 +1415,7 @@ bool writeFile(const char *prefix, const char *name, const void *data, u32 bytes
 
 Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]] const char *prefix)
 {
-#ifndef NUCLEUS_DEBUG
+#ifndef NUCLEUS_PROFILE
 	return Result::ErrNotInBuild;
 #else
 	const Deferred &d = deferred_;
@@ -1457,7 +1457,7 @@ Result Scene::dumpLighting([[maybe_unused]] Renderer &renderer, [[maybe_unused]]
 
 Result Scene::dumpShadows([[maybe_unused]] Renderer &renderer, [[maybe_unused]] const char *prefix)
 {
-#ifndef NUCLEUS_DEBUG
+#ifndef NUCLEUS_PROFILE
 	return Result::ErrNotInBuild;
 #else
 	if (!shadowFrame_ || !prefix)

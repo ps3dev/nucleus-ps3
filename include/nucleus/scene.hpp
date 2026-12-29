@@ -140,7 +140,7 @@ private:
 
 /*! \brief What Scene::render did in its last frame.
 
-Counted and measured in NUCLEUS_DEBUG builds only (debug.hpp), except for nodes.
+Counted and measured in NUCLEUS_PROFILE builds only (profile.hpp), except for nodes.
 
 The gpu* times are in ms, from Renderer GPU marks: of the frame the GPU finished last
 (Renderer::kFramesInFlight frames old), negative where that frame had no such pass. The spu* figures
@@ -400,13 +400,13 @@ public:
 
 /*! \brief DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
 
-NUCLEUS_DEBUG builds only (nucleus/debug.hpp): otherwise it does nothing, and the scene does not
+NUCLEUS_PROFILE builds only (nucleus/profile.hpp): otherwise it does nothing, and the scene does not
 load the shaders it needs.
 */
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	/*! \brief DeferredSpu, for comparing: the GPU lights the packed G-buffer instead of the SPUs.
 
-	NUCLEUS_DEBUG builds only (debug.hpp): otherwise it does nothing, and the scene does not load
+	NUCLEUS_PROFILE builds only (profile.hpp): otherwise it does nothing, and the scene does not load
 	the shaders it needs.
 
 	\param on Off by default.
@@ -414,7 +414,7 @@ load the shaders it needs.
 	void setSpuLightsOnGpu(bool on) { spuLightsOnGpu_ = on; }
 
 	/*! \brief Returns whether the GPU lights DeferredSpu's G-buffer; false in builds without
-	NUCLEUS_DEBUG.
+	NUCLEUS_PROFILE.
 	*/
 	bool spuLightsOnGpu() const { return spuLightsOnGpu_; }
 #else
@@ -440,7 +440,7 @@ load the shaders it needs.
 	\param renderer The renderer.
 	\param prefix A directory and name start, such as "/host_root/tmp/lights-".
 	\return Result::Ok; ErrInvalidArgument when the last frame was not deferred; ErrOutOfMemory;
-	ErrFileWrite; ErrNotInBuild in builds without NUCLEUS_DEBUG (debug.hpp), where it does nothing.
+	ErrFileWrite; ErrNotInBuild in builds without NUCLEUS_PROFILE (profile.hpp), where it does nothing.
 	*/
 	Result dumpLighting(Renderer &renderer, const char *prefix);
 

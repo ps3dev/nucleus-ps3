@@ -11,8 +11,9 @@
 #                   spu/Makefile, which finds their headers in the repository.
 #   make doc        the API reference (HTML) from the public headers, into docs/; needs Doxygen
 #   make clean
-#   make DEBUG=1       development build: GPU and PPU timing, stats, diagnostics, dumps
-#                      (NUCLEUS_DEBUG, see include/nucleus/debug.hpp)
+#   make PROFILE=1     profile build: the release build with GPU and PPU timing, stats, dumps
+#                      (NUCLEUS_PROFILE, see include/nucleus/profile.hpp)
+#   make DEBUG=1       PSL1GHT's build for a debugger; goes with PROFILE=1 too
 #   make DEBUG_RSX=1   library with GPU fault diagnostics (see Renderer::stalled)
 #
 # Built-in shaders: shaders/*.vcg and *.fcg, compiled offline and linked into the library.
@@ -44,10 +45,10 @@ SAMPLES		:=	samples/camera_demo samples/texture_demo samples/model_demo samples/
 CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
 
-# make DEBUG=1: the development build (NUCLEUS_DEBUG). The library, its SPU jobs and the samples
+# make PROFILE=1: the profile build (NUCLEUS_PROFILE). The library, its SPU jobs and the samples
 # follow it; rebuild everything when switching (make clean).
-ifneq ($(strip $(DEBUG)),)
-CFLAGS		+=	-DNUCLEUS_DEBUG
+ifneq ($(strip $(PROFILE)),)
+CFLAGS		+=	-DNUCLEUS_PROFILE
 endif
 
 # make DEBUG_RSX=1: GPU fault diagnostics (a label after every draw, FIFO dump in the stall log).
@@ -99,7 +100,7 @@ examples: lib
 # SPU jobs first: the library embeds them.
 spujobs:
 	@for d in $(SPUJOBS); do \
-		$(MAKE) --no-print-directory -C spu SRCDIR=$(CURDIR)/$$d OUTDIR=$(CURDIR)/$(BUILD)/spu DEBUG=$(DEBUG) || exit 1; \
+		$(MAKE) --no-print-directory -C spu SRCDIR=$(CURDIR)/$$d OUTDIR=$(CURDIR)/$(BUILD)/spu PROFILE=$(PROFILE) || exit 1; \
 	done
 
 $(BUILD): spujobs
@@ -107,7 +108,7 @@ $(BUILD): spujobs
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 # The installed headers replace the previous ones as a whole, so none outlive a rename. A game
-# using the installed library builds with DEBUG=1 exactly when the library was (nucleus/debug.hpp).
+# using the installed library builds with PROFILE=1 exactly when the library was (nucleus/profile.hpp).
 INSTALL_DIR	?=	$(PSL1GHT)
 
 install: lib

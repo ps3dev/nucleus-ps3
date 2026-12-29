@@ -64,7 +64,7 @@ protected:
 		Canvas &c = canvas_;
 		c.printf(font_, c.right(), c.top(), 48.0f, {Color(1.0f, 0.85f, 0.35f), TextAlign::Right, 2.5f}, "%u", score_);
 
-		const f32 bar = c.top() + 40.0f;	// below the statistics of debug builds
+		const f32 bar = c.top() + 40.0f;	// below the statistics of profile builds
 		c.image(disc_, c.left(), bar, 40.0f, 40.0f, Color(0.95f, 0.2f, 0.2f));
 		c.rect(c.left() + 50.0f, bar + 10.0f, 240.0f, 20.0f, Color(0.0f, 0.0f, 0.0f, 0.5f));
 		c.rect(c.left() + 53.0f, bar + 13.0f, 234.0f * health_, 14.0f, Color(0.95f, 0.2f, 0.2f));

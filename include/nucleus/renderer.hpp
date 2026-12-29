@@ -10,7 +10,7 @@
 #include <sys/heap.h>
 
 #include <nucleus/color.hpp>
-#include <nucleus/debug.hpp>
+#include <nucleus/profile.hpp>
 #include <nucleus/result.hpp>
 
 namespace nucleus {
@@ -24,7 +24,7 @@ enum class CullMode : u8 {
 
 /*! \brief What a frame drew.
 
-Counted only in NUCLEUS_DEBUG builds (debug.hpp); 0 otherwise.
+Counted only in NUCLEUS_PROFILE builds (profile.hpp); 0 otherwise.
 */
 struct RenderStats {
 	u32 drawCalls = 0;		/*!< \brief Draws. */
@@ -215,7 +215,7 @@ public:
 	frame.
 
 	\param out Receives width() x height() pixels of 3 bytes (R, G, B), row by row.
-	\return False in builds without NUCLEUS_DEBUG, or when there is no frame yet.
+	\return False in builds without NUCLEUS_PROFILE, or when there is no frame yet.
 	*/
 	bool readFrame(u8 *out);
 
@@ -499,7 +499,7 @@ public:
 	/*! \brief Has the GPU record the time it reaches this point of the frame (a report timestamp,
 	ns).
 
-	It does nothing in builds without NUCLEUS_DEBUG.
+	It does nothing in builds without NUCLEUS_PROFILE.
 
 	\param mark The mark to set, below kGpuMarks.
 	*/
@@ -513,7 +513,7 @@ public:
 	\param from The earlier mark.
 	\param to The later mark.
 	\return Milliseconds; negative when either mark was not set in that frame, and in builds without
-	NUCLEUS_DEBUG.
+	NUCLEUS_PROFILE.
 	*/
 	f32 gpuMs(u32 from, u32 to) const;
 

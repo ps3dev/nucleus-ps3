@@ -82,11 +82,11 @@ static vu row_none[ROW_QUADS];
 /* the tile's quad column edges (ndc x) and row edges (ndc y), and 1 / |their plane's normal| */
 static union { vf v[(ROW_QUADS + 1 + 3) / 4]; float f[ROW_QUADS + 4]; } col_edge, col_inv;
 static union { vf v[(TH + 1 + 3) / 4]; float f[TH + 4]; } row_edge, row_inv;
-/* the job's diagnostics (NucleusLightCounters), kept in NUCLEUS_DEBUG builds only */
+/* the job's diagnostics (NucleusLightCounters), kept in NUCLEUS_PROFILE builds only */
 static uint32_t tiles_surface, d_min, d_max, culled_depth, culled_side, setup_ticks, shade_ticks, quad_setups,
 	quad_lights, row_ticks, groups_tested, out_ticks, list_ticks, shadow_ticks, shadow_bytes, shadow_spans, shadow_skips;
 static vu px_window, px_facing;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 #define STAT(statement) do { statement; } while (0)
 #else
 #define STAT(statement) do { } while (0)
@@ -244,7 +244,7 @@ static uint32_t cull(const NucleusLightParams *p, const NucleusLight *lights, ui
 											  spu_sub(spu_splats(0.0f), spu_madd(vp11, y, spu_mul(vyt, z)))));
 		side_out = spu_or(side_out, spu_cmpgt(spu_mul(spu_mul(r, nb), spu_splats(-1.0f)),
 											  spu_madd(vp11, y, spu_mul(vyb, z))));
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		{
 			/* counted over the frame's lights only, not the padding */
 			const uint32_t valid = p->light_count - i >= 4 ? 0xf : (0xf0u >> (p->light_count - i)) & 0xf;
@@ -1103,7 +1103,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 	const uint32_t quads = rows * ROW_QUADS;
 	vu dmin = spu_splats(0xffffffffu), dmax = spu_splats(0u);
 	uint32_t q, lo, hi, n, row, k, kept;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	const uint32_t t0 = spu_readch(SPU_RdDec);
 	uint32_t t1;
 #endif
@@ -1176,7 +1176,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 		STAT(setup_ticks += t0 - spu_readch(SPU_RdDec));
 		return 0;
 	}
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	t1 = spu_readch(SPU_RdDec);
 	setup_ticks += t0 - t1;
 #endif
@@ -1197,7 +1197,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			const vu *src = in + (half ? 2 * row : row) * (TW / 2);	/* 8 bytes a pixel */
 			vu *dst = out + row * ROW_QUADS;
 			uint32_t m = 0, g0 = rquads, g1 = 0;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 			uint32_t l0;
 #endif
 
@@ -1251,7 +1251,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			STAT(quad_setups += g1 - g0);
 
 			{
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 				const uint32_t r0 = spu_readch(SPU_RdDec);
 #endif
 				const float ndc_y = 1.0f - 2.0f * (y0 + (half ? 2 * row : row) + 0.5f) / p->height;
@@ -1339,7 +1339,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 					}
 				}
 			} else {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 				const uint32_t o0 = spu_readch(SPU_RdDec);
 #endif
 				for (q = 0; q < g0; q++)
@@ -1356,7 +1356,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 			}
 		}
 		if (half) {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 			const uint32_t o0 = spu_readch(SPU_RdDec);
 #endif
 			half_fill(in, out, rows);
@@ -1367,7 +1367,7 @@ static uint32_t shade_tile(const NucleusLightParams *p, const NucleusLight *ligh
 	return kept;
 }
 
-/* adds the job's numbers to the counter line atomically (without NUCLEUS_DEBUG only the job
+/* adds the job's numbers to the counter line atomically (without NUCLEUS_PROFILE only the job
  * count, which tells the last job); returns the jobs finished with this one */
 static uint32_t count_job(uint64_t ea, uint32_t tiles, uint32_t tiles_lit, uint32_t tile_lights, uint32_t ticks,
 						  uint32_t wait_ticks, uint32_t timeout)
@@ -1380,7 +1380,7 @@ static uint32_t count_job(uint64_t ea, uint32_t tiles, uint32_t tiles_lit, uint3
 		mfc_read_atomic_status();
 		landed = line.landed + tiles;
 		line.landed = landed;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		line.jobs += 1;
 		line.tiles_lit += tiles_lit;
 		line.tile_lights += tile_lights;

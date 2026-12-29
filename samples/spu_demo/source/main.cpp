@@ -465,7 +465,7 @@ protected:
 		t.setColor(1.0f, 1.0f, 1.0f);
 		y = t.printf(0, y, "benchmark %s (see TTY)  %u band jobs of %u rows a frame on %u SPUs, no barriers",
 					 benchmarkPassed_ ? "PASSED" : "FAILED", kBands, kBandRows, jobs_.spuCount());
-#ifdef NUCLEUS_DEBUG	// GPU timestamps: debug builds only
+#ifdef NUCLEUS_PROFILE	// GPU timestamps: profile builds only
 		y = t.printf(0, y, "GPU waited for the SPUs %.2f ms  PPU fence wait %llu us", renderer().gpuMs(5, 6),
 					 static_cast<unsigned long long>(fenceWaitUs_));
 #else

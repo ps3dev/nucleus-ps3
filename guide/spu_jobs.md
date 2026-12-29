@@ -40,4 +40,4 @@ fence.wait();
   work delays the lights. camera_demo's close view, the heaviest, has room for 22.5 ms of SPU
   time per frame in jobs of 0.5 ms that don't use main memory; from 25 ms on some frames' work
   is late, and from about 32 ms the frame rate drops. 3 SPUs for the second queue instead of 5
-  made no difference. `--bench --spu-load <SPUs>` (debug builds) measures it.
+  made no difference. `--bench --spu-load <SPUs>` (profile builds) measures it.

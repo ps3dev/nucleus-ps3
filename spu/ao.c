@@ -354,7 +354,7 @@ static uint32_t count_job(uint64_t ea, uint32_t ticks, uint32_t wait_ticks, uint
 		mfc_read_atomic_status();
 		landed = line.landed + 1;
 		line.landed = landed;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		line.jobs += 1;
 		line.ao_jobs += 1;
 		line.ao_ticks += ticks;

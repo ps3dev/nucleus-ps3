@@ -19,7 +19,7 @@ const char *resultString(Result r)
 	case Result::ErrInvalidArgument:	return "invalid argument";
 	case Result::ErrFileRead:			return "file could not be read";
 	case Result::ErrFileWrite:			return "file could not be written";
-	case Result::ErrNotInBuild:			return "not in this build (NUCLEUS_DEBUG)";
+	case Result::ErrNotInBuild:			return "not in this build (NUCLEUS_PROFILE)";
 	case Result::ErrDecode:				return "image could not be decoded";
 	case Result::ErrInvalidData:		return "invalid or unsupported file data";
 	case Result::ErrOutOfMemory:		return "out of memory";

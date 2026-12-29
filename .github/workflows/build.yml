@@ -76,11 +76,11 @@ jobs:
       - name: Test lamplighter's guards
         run: make -j$(nproc) -C samples/lamplighter/tests
 
-      # Both builds, since NUCLEUS_DEBUG changes what is compiled. The release one last: it is
+      # Both builds, since NUCLEUS_PROFILE changes what is compiled. The release one last: it is
       # what the artifact holds.
-      - name: Build nucleus-ps3 (DEBUG=1)
+      - name: Build nucleus-ps3 (PROFILE=1)
         run: |
-          make -j$(nproc) DEBUG=1
+          make -j$(nproc) PROFILE=1
           make clean
 
       - name: Build nucleus-ps3

@@ -23,7 +23,7 @@
 //   R3: reset camera   Cross: floor texture   Circle: filter   Square: anisotropy   Start: quit
 //   Triangle: the mip level test panels repeat their texture 1, 48 or 160 times, which shows
 //   the smallest levels up close (48: magenta and white, 160: white)
-//   Select: screenshot to /host_root/tmp/nucleus-tex-<n>.ppm (make DEBUG=1)
+//   Select: screenshot to /host_root/tmp/nucleus-tex-<n>.ppm (make PROFILE=1)
 //   --shots: takes a screenshot at each repeat by itself at the start (for checking from the host)
 //   D-pad up: present mode (fifo: every frame at 60 Hz / latest: uncapped, for measuring)
 
@@ -317,7 +317,7 @@ private:
 		const u32 w = r.width(), h = r.height();
 		u8 *pixels = static_cast<u8 *>(malloc(w * h * 3));
 		if (!pixels || !r.readFrame(pixels)) {
-			printf("screenshot: not in this build (make DEBUG=1)\n");
+			printf("screenshot: not in this build (make PROFILE=1)\n");
 			free(pixels);
 			return;
 		}

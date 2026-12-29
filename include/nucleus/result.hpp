@@ -31,7 +31,7 @@ enum class Result {
 	ErrInvalidData,	/*!< \brief File data is malformed or of an unsupported version (details printed to TTY). */
 	ErrSpu,	/*!< \brief SPU setup or an SPU job failed (MARS error printed to TTY). */
 	ErrFileWrite,	/*!< \brief A file could not be created or written. */
-	ErrNotInBuild,	/*!< \brief A development feature this build leaves out (see nucleus/debug.hpp). */
+	ErrNotInBuild,	/*!< \brief A profile build's feature, which this build leaves out (see nucleus/profile.hpp). */
 };
 
 /*! \brief The name of a Result, for messages.

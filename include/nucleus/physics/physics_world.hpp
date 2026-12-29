@@ -168,7 +168,7 @@ struct PhysicsConfig {
 
 /*! \brief What a step did (PhysicsWorld::stats).
 
-The times are measured in NUCLEUS_DEBUG builds; -1 otherwise.
+The times are measured in NUCLEUS_PROFILE builds; -1 otherwise.
 */
 struct PhysicsStats {
 	u32 bodies = 0;		/*!< \brief Bodies in the world. */

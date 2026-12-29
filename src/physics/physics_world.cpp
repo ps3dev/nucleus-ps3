@@ -9,7 +9,7 @@
 
 #include <nucleus/builtin_jobs.hpp>
 #include <nucleus/clock.hpp>
-#include <nucleus/debug.hpp>
+#include <nucleus/profile.hpp>
 #include <nucleus/height_field.hpp>
 #include <nucleus/scene.hpp>
 
@@ -707,7 +707,7 @@ bool PhysicsWorld::takeStep(bool wait)
 	publish(step, q.poses, sizeof(PhysPose), q.frame->body_count, q.hits, r.hits);
 	stats_.asleep = r.asleep;
 	stats_.behind = running_;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	const PhysCount *c = counts(q.frame);
 	u32 pairTicks = 0, contactTicks = 0;
 	for (u32 i = 0; i < q.frame->pair_jobs; ++i)
@@ -733,7 +733,7 @@ void PhysicsWorld::step(f32 dt)
 {
 	if (!memory_ || dt <= 0.0f || stuck_)
 		return;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	const u64 start = Clock::now();
 #endif
 	hitCount_ = 0;
@@ -744,12 +744,12 @@ void PhysicsWorld::step(f32 dt)
 	if (jobs_) {
 		while (takeStep(false)) {
 		}
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		const u64 waitStart = Clock::now();
 #endif
 		if (running_ == 2)
 			takeStep(true);
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		stats_.waitMs = static_cast<f32>(Clock::toSeconds(Clock::now() - waitStart) * 1000.0);
 #endif
 		if (stuck_)
@@ -771,7 +771,7 @@ void PhysicsWorld::step(f32 dt)
 			hits += phys_hit(&work_->manifolds[i], hitSpeed_, &found[hits]) ? 1 : 0;
 		publish(++step_, bodies_, sizeof(PhysBody), end_, found, hits);
 	}
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	stats_.ppuMs = static_cast<f32>(Clock::toSeconds(Clock::now() - start) * 1000.0);
 #endif
 }

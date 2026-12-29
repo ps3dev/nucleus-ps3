@@ -90,13 +90,13 @@ void Application::shutdownEngine()
 void Application::frame()
 {
 	const f32 dt = clock_.tick();
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	const u64 cpuStart = Clock::now();
 #endif
 
 	System::pollEvents();
 	input_.update();
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	if (input_.pressed(BtnSelect))
 		showStats_ = !showStats_;
 #endif
@@ -114,7 +114,7 @@ void Application::frame()
 
 	onUpdate(dt);
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	const u64 waitStart = Clock::now();
 	renderer_.beginFrame();
 	const u64 waitTicks = Clock::now() - waitStart;
@@ -147,7 +147,7 @@ void Application::frame()
 
 void Application::drawStats()
 {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	DebugText &t = debugText_;
 	t.setColor(1.0f, 1.0f, 0.2f);
 	const RenderStats &rs = renderer_.lastFrameStats();

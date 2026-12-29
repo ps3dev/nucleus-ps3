@@ -61,7 +61,7 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
 - A body slower than `PhysicsConfig::sleepSpeed` for half a second sleeps: it stays where it is
   and costs little. Whatever comes near wakes it before it is hit, and so do changes to it or to
   what it touches, a fixed body moving near it, and `setGravity()`. 0: nothing sleeps.
-- SPU time per step in `physics_demo --bench` (debug builds; mean over 8 s, longest), and the
+- SPU time per step in `physics_demo --bench` (profile builds; mean over 8 s, longest), and the
   PPU's without jobs:
 
   | Scene | Contacts | SPUs | of it the solver | on the PPU instead |
@@ -89,7 +89,7 @@ if (world.rayCast(world.position(player), below, hit, player)) // ... but for th
   boxes tumbling (at most 3.9 ms of SPU time a step, 1.7 at rest) and with 24 crates drawn;
   few steps are late, and the PPU spends 0.2 ms a step. More than one needs PSL1GHT a9b007e or
   later: before it, a step queued behind an unfinished one could get stuck until the lights were
-  done. `--bench --boxes` (debug builds) measures it, `--box-spus <n>` with more SPUs.
+  done. `--bench --boxes` (profile builds) measures it, `--box-spus <n>` with more SPUs.
 - `PhysicsCharacter` walks, climbs steps and jumps:
 
   ```cpp

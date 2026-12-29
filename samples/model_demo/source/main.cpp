@@ -181,7 +181,7 @@ protected:
 		t.setColor(0.6f, 0.9f, 1.0f);
 		y = t.print(0, y, "nucleus model_demo - glTF 2.0 models");
 		t.setColor(1.0f, 1.0f, 1.0f);
-#ifdef NUCLEUS_DEBUG	// the scene's counters: debug builds only
+#ifdef NUCLEUS_PROFILE	// the scene's counters: profile builds only
 		const SceneStats &st = scene_.stats();
 		y = t.printf(0, y, "nodes %u  drawn %u  culled %u  light passes %u  light draws %u  skinned %u (%u joints)",
 					 st.nodes, st.drawn, st.culled, st.lightPasses, st.lightDraws, st.skinned, st.joints);

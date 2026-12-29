@@ -37,7 +37,7 @@ constexpr u32 kTileCount = 15;
 
 // Commands that did not fit into a side buffer (Renderer::splitFrame), dropped.
 volatile u32 g_sideDropped = 0;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 u64 g_bufferFull[3];	// the system's callback for a full command buffer, as a function descriptor
 u64 g_bufferTicks;		// spent in it this frame
 u32 g_bufferWaits;
@@ -114,7 +114,7 @@ Result Renderer::init(const RendererConfig &config)
 		return Result::ErrRsxInit;
 	}
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	// Times the system's callback. It is a function of 32-bit descriptors (code, TOC).
 	const u32 *full = reinterpret_cast<const u32 *>(reinterpret_cast<uintptr_t>(static_cast<gcmContextCallback>(context_->callback)));
 	g_bufferFull[0] = full[0];
@@ -739,7 +739,7 @@ void Renderer::beginFrame()
 	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
 	if (frameIndex_ >= kFramesInFlight) {
 		waitLabel(kLabelFrameDone, static_cast<u32>(frameIndex_ - kFramesInFlight + 1));
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 		// The backend writes reports in order: that frame's timestamps have landed too.
 		gpuEnds_[1] = gpuEnds_[0];
 		gpuEnds_[0] = (gpuTimesSet_ & (1u << kGpuMarkFrameEnd)) ? gpuTimes_[kGpuMarkFrameEnd] : 0;
@@ -873,7 +873,7 @@ void Renderer::copyToBackBuffer(const Texture &picture)
 // left it.
 s32 Renderer::mainBufferFull([[maybe_unused]] gcmContextData *context, [[maybe_unused]] u32 count)
 {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	const u64 start = Clock::now();
 	const s32 r = reinterpret_cast<s32 (*)(gcmContextData *, u32)>(g_bufferFull)(context, count);
 	g_bufferTicks += Clock::now() - start;
@@ -947,7 +947,7 @@ void Renderer::endFrame()
 	backBuffer_ = (backBuffer_ + 1) % kFrameBufferCount;
 	++frameIndex_;
 	inFrame_ = false;
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	frameStats_.bufferWaitMs = static_cast<f32>(Clock::toSeconds(g_bufferTicks) * 1000.0);
 	frameStats_.bufferWaits = g_bufferWaits;
 	g_bufferTicks = 0;
@@ -1041,7 +1041,7 @@ void Renderer::releaseTile(s32 tile)
 
 void Renderer::gpuMark(u32 mark)
 {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	if (!context_ || !inFrame_ || mark >= kGpuMarks)
 		return;
 	const u32 slot = static_cast<u32>(frameIndex_ % kFramesInFlight);
@@ -1174,7 +1174,7 @@ void Renderer::finish()
 
 bool Renderer::readFrame([[maybe_unused]] u8 *out)
 {
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 	if (!context_ || inFrame_ || !out)
 		return false;
 	finish();

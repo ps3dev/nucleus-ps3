@@ -26,7 +26,7 @@ struct AppConfig {
 	*/
 	u32 maxStepsPerFrame = 5;
 
-	/*! \brief FPS and frame time overlay; Select toggles it at run time (NUCLEUS_DEBUG builds only). */
+	/*! \brief FPS and frame time overlay; Select toggles it at run time (NUCLEUS_PROFILE builds only). */
 	bool showStats = true;
 };
 
@@ -118,22 +118,22 @@ protected:
 	/*! \brief Returns the fixed steps run in the last frame. */
 	u32 stepsLastFrame() const { return stepsLastFrame_; }
 
-	/*! \brief Returns the frames per second, averaged over the last half second (NUCLEUS_DEBUG
+	/*! \brief Returns the frames per second, averaged over the last half second (NUCLEUS_PROFILE
 	builds; 0 otherwise).
 	*/
 	f32 fps() const { return fps_; }
 
 	/*! \brief Returns the last frame's update and render command building in ms, without waiting
-	for the GPU (NUCLEUS_DEBUG builds; 0 otherwise).
+	for the GPU (NUCLEUS_PROFILE builds; 0 otherwise).
 	*/
 	f32 cpuMs() const { return cpuMs_; }
 
 	/*! \brief Returns how long the last frame's beginFrame() waited for the GPU, in ms
-	(NUCLEUS_DEBUG builds; 0 otherwise).
+	(NUCLEUS_PROFILE builds; 0 otherwise).
 	*/
 	f32 waitMs() const { return waitMs_; }
 
-	/*! \brief Returns the whole last frame's time in ms (NUCLEUS_DEBUG builds; 0 otherwise). */
+	/*! \brief Returns the whole last frame's time in ms (NUCLEUS_PROFILE builds; 0 otherwise). */
 	f32 frameMs() const { return frameMs_; }
 
 private:

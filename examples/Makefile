@@ -29,10 +29,10 @@ endif
 
 CFLAGS		=	-O2 -Wall -Wextra -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++17 -fno-exceptions -fno-rtti
-# make DEBUG=1 (passed down from the top Makefile too): the engine's development build, which
-# must match the library's (nucleus/debug.hpp).
-ifneq ($(strip $(DEBUG)),)
-CFLAGS		+=	-DNUCLEUS_DEBUG
+# make PROFILE=1 (passed down from the top Makefile too): the engine's profile build, which
+# must match the library's (nucleus/profile.hpp).
+ifneq ($(strip $(PROFILE)),)
+CFLAGS		+=	-DNUCLEUS_PROFILE
 endif
 LDFLAGS		=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
 

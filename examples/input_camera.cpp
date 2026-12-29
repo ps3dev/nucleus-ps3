@@ -61,7 +61,7 @@ protected:
 		const Stick left = input().leftStick();
 		const Point3 at = camera_.position();
 		DebugText &text = debugText();
-		s32 y = 2 * text.lineHeight();	// below the stats line of debug builds
+		s32 y = 2 * text.lineHeight();	// below the stats line of profile builds
 		text.setColor(1.0f, 1.0f, 0.6f);
 		y = text.print(0, y, input().connected() ? "input_camera" : "input_camera: no controller");
 		text.setColor(1.0f, 1.0f, 1.0f);

@@ -24,9 +24,9 @@ JOBS		:=	$(patsubst $(SRCDIR)/%.c,$(OUTDIR)/%.job,$(wildcard $(SRCDIR)/*.c))
 # JOB_OPT after spu_rules' JOB_CFLAGS (-Os): jobs are small, their inner loops want speed.
 JOB_OPT		?=	-O3
 CFLAGS		=	$(JOB_CFLAGS) $(JOB_OPT) -Wall -Wextra $(MACHDEP) $(LIBPSL1GHT_INC) -I$(CURDIR)/../include -I$(CURDIR)/../src -I$(CURDIR)
-# DEBUG=1 (passed on by the library Makefile): the jobs' timing and diagnostic counters too.
-ifneq ($(strip $(DEBUG)),)
-CFLAGS		+=	-DNUCLEUS_DEBUG
+# PROFILE=1 (passed on by the library Makefile): the jobs' timing and diagnostic counters too.
+ifneq ($(strip $(PROFILE)),)
+CFLAGS		+=	-DNUCLEUS_PROFILE
 endif
 
 .PHONY: all

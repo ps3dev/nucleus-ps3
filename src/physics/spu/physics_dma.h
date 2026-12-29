@@ -32,7 +32,7 @@ static inline void phys_wait(uint32_t tags)
 	mfc_read_tag_status_all();
 }
 
-#ifdef NUCLEUS_DEBUG
+#ifdef NUCLEUS_PROFILE
 #define PHYS_START()		const uint32_t phys_start = spu_read_decrementer()
 #define PHYS_TICKS()		(phys_start - spu_read_decrementer())
 #else
