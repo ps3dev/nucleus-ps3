@@ -6,3 +6,8 @@ samples/*/build/
 *.self
 *.pkg
 *.map
+
+# pictures and dumps the samples write (/app_home/ under ps3run)
+samples/*/nucleus-*
+samples/*/crate-game-*.png
+samples/*/lamplighter-*.png

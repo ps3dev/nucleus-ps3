@@ -23,7 +23,7 @@
 //   R3: reset camera   Cross: floor texture   Circle: filter   Square: anisotropy   Start: quit
 //   Triangle: the mip level test panels repeat their texture 1, 48 or 160 times, which shows
 //   the smallest levels up close (48: magenta and white, 160: white)
-//   Select: screenshot to /host_root/tmp/nucleus-tex-<n>.ppm (make PROFILE=1)
+//   Select: screenshot to /app_home/nucleus-tex-<n>.ppm (make PROFILE=1)
 //   --shots: takes a screenshot at each repeat by itself at the start (for checking from the host)
 //   D-pad up: present mode (fifo: every frame at 60 Hz / latest: uncapped, for measuring)
 
@@ -82,7 +82,7 @@ const char *filterName(TextureFilter f)
 }
 
 // Path of a file next to the program, from argv[0]. Under ps3run argv[0] is
-// "/app_home/<host path of the .self>" with the host's separators; installed, it is e.g.
+// "/app_home/<path of the .self in the served directory>"; installed, it is e.g.
 // "/dev_hdd0/game/<id>/USRDIR/EBOOT.BIN". Empty when argv[0] has no directory part.
 void siblingPath(char *out, size_t outSize, const char *argv0, const char *relative)
 {
@@ -310,7 +310,7 @@ private:
 		return r;
 	}
 
-	// The frame on screen to /host_root/tmp/nucleus-tex-<n>.ppm.
+	// The frame on screen to /app_home/nucleus-tex-<n>.ppm.
 	void screenshot()
 	{
 		Renderer &r = renderer();
@@ -322,7 +322,7 @@ private:
 			return;
 		}
 		char path[64];
-		snprintf(path, sizeof(path), "/host_root/tmp/nucleus-tex-%u.ppm", ++shotCount_);
+		snprintf(path, sizeof(path), "/app_home/nucleus-tex-%u.ppm", ++shotCount_);
 		FILE *f = fopen(path, "wb");
 		bool written = f != nullptr;
 		if (f) {

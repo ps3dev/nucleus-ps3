@@ -19,7 +19,7 @@
 //   bodies sank into the floor, how fast they still move, the PPU's places against the SPUs', and
 //   what a line through the bodies takes;
 //   writes the last frame to <dir>nucleus-physics-<scene>-<spu|ppu>.png, then quits.
-//   <dir>: where to, with a trailing slash (default /host_root/tmp/)
+//   <dir>: where to, with a trailing slash (default /app_home/, under ps3run the program's own directory)
 
 #include <math.h>
 #include <stdio.h>
@@ -491,7 +491,7 @@ private:
 	u32 benchStep_ = 0;
 	f32 nodesMs_ = 0.0f;
 	Sums sums_;
-	const char *dir_ = "/host_root/tmp/";
+	const char *dir_ = "/app_home/";
 };
 
 } // namespace

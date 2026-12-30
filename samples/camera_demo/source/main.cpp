@@ -21,7 +21,7 @@
 //   rendered deferred, deferred-spu lit by the GPU and deferred-spu lit by the SPUs, and each
 //   light buffer goes to <dir>nucleus-<n>-<mode>-light.argb (Scene::dumpLighting; the SPU
 //   frame adds its G-buffer and lights). <dir>: the program's first argument, by default
-//   /host_root/tmp/ (the host's /tmp under ps3run).
+//   /app_home/ (under ps3run the program's own directory).
 //   --bench: a fixed benchmark tour for comparing builds (profile builds only, make PROFILE=1;
 //   ignored otherwise): every light on, the animation frozen, the camera visits kBenchStops views; at
 //   each it runs every lighting mode for kBenchLines perf lines, prints "bench: <view> <mode>
@@ -1774,7 +1774,7 @@ private:
 	PostProcess post_;
 	u32 postMode_ = 0;	// 0: tone mapping + bloom, 1: + FXAA, 2: + MLAA, 3: tone mapping, 4: off
 	bool paused_ = false;
-	char dumpDir_[256] = "/host_root/tmp/";
+	char dumpDir_[256] = "/app_home/";
 	s32 dumpStep_ = -1;	// the dump's step, -1: not dumping
 	u32 dumpWait_ = 0;
 	u32 shotCount_ = 0;

@@ -10,7 +10,7 @@
 //   --demo: the game plays by itself, for two rounds, prints a "crate_game:" line every ten
 //   seconds, and quits. In profile builds it also writes pictures to <dir>crate-game-<n>.png.
 //   <a number>: seconds after which the demo ends at the latest
-//   <dir>: where to, with a trailing slash (default /host_root/tmp/)
+//   <dir>: where to, with a trailing slash (default /app_home/, under ps3run the program's own directory)
 //
 // round.cpp has the rules and the physics, landscape.cpp the hills, content.cpp the textures and
 // sounds. Here are the picture, the sound and the pad.
@@ -550,7 +550,7 @@ private:
 
 	bool demo_ = false;
 	bool picture_ = false, timed_ = false;
-	const char *dir_ = "/host_root/tmp/";
+	const char *dir_ = "/app_home/";
 	f32 mostSpuMs_ = 0.0f, mostPpuMs_ = 0.0f, mostCpuMs_ = 0.0f, mostGpuMs_ = 0.0f;
 	u32 mostContacts_ = 0;
 	u32 lastStep_ = 0;			// 0: plays its rounds to the end

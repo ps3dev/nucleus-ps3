@@ -438,7 +438,7 @@ load the shaders it needs.
 	   cone (x y z w); without the shadowed spots (forward passes).
 
 	\param renderer The renderer.
-	\param prefix A directory and name start, such as "/host_root/tmp/lights-".
+	\param prefix A directory and name start, such as "/app_home/lights-".
 	\return Result::Ok; ErrInvalidArgument when the last frame was not deferred; ErrOutOfMemory;
 	ErrFileWrite; ErrNotInBuild in builds without NUCLEUS_PROFILE (profile.hpp), where it does nothing.
 	*/

@@ -106,8 +106,8 @@ draw, for finding the draw that faults.
 
 Each sample builds a `.self`: `make run` loads it with `ps3load`, `make pkg` builds a package
 for the XMB. Each shows its controls on screen and lists them at the top of its `main.cpp`.
-Under ps3run `/app_home` is not the program's directory: build paths from `argv[0]`, as
-`texture_demo` does.
+Under ps3run `/app_home` is the program's directory, or the one given with `--serve`: build paths
+to the program's files from `argv[0]`, as `texture_demo` does. Screenshots go to `/app_home/`.
 
 ## Documentation
 

@@ -15,7 +15,7 @@
 //   the square, with the lamps' shadows and without, writes a picture of each and quits
 //   --no-lamp-shadows: the four lamps about the square throw none, as the others
 //   <a number>: seconds after which the demo ends at the latest
-//   <dir>: where to, with a trailing slash (default /host_root/tmp/)
+//   <dir>: where to, with a trailing slash (default /app_home/, under ps3run the program's own directory)
 //
 // village.cpp has the layout, village_view.cpp its meshes, round.cpp the rules, guards.cpp what the
 // guards do, paths.cpp how they find their way, pilot.cpp plays for --demo (all of them tested on the
@@ -781,7 +781,7 @@ private:
 	f32 benchSum_ = 0.0f, benchMost_ = 0.0f;
 	u32 picture_ = 0;			// frames until one is taken; 0: none is
 	u32 timed_ = 0;
-	const char *dir_ = "/host_root/tmp/";
+	const char *dir_ = "/app_home/";
 	f32 mostCpuMs_ = 0.0f, mostGpuMs_ = 0.0f, mostSpuMs_ = 0.0f, mostRulesMs_ = 0.0f, sumGpuMs_ = 0.0f;
 	u32 frames_ = 0, late_ = 0;
 	u32 lastStep_ = 0;			// 0: to the end of the game
